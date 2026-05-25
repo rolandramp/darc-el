@@ -79,7 +79,7 @@ The upload response now reports per-file outcomes in `files` with `status` value
 `parsed` or `error`. Batch uploads can complete with `status: "partial"` when at least one
 file succeeds and one or more files fail.
 
-The current Neo4j connection used by the app inside Docker is `bolt://neo4j-kg:7687`, with credentials controlled by `NEO4J_USER` and `NEO4J_PASS`.
+The current Neo4j connection used by the app inside Docker is `bolt://darc-el-neo4j-kg:7687`, with credentials controlled by `NEO4J_USER` and `NEO4J_PASS`.
 
 ## Document Management
 

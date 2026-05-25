@@ -9,7 +9,7 @@ from pydantic import BaseModel, model_validator
 
 
 class Neo4jDocumentService(BaseModel):
-    uri: str = "bolt://neo4j-kg:7687"
+    uri: str = "bolt://darc-el-neo4j-kg:7687"
     user: str = "neo4j"
     password: str = ""
 
@@ -19,7 +19,7 @@ class Neo4jDocumentService(BaseModel):
         if not isinstance(data, dict):
             return data
 
-        uri = str(data.get("uri") or os.getenv("NEO4J_URI", "bolt://neo4j-kg:7687")).strip() or "bolt://neo4j-kg:7687"
+        uri = str(data.get("uri") or os.getenv("NEO4J_URI", "bolt://darc-el-neo4j-kg:7687")).strip() or "bolt://darc-el-neo4j-kg:7687"
         user = str(data.get("user") or os.getenv("NEO4J_USER", "neo4j")).strip() or "neo4j"
         password = str(data.get("password") or os.getenv("NEO4J_PASS", "")).strip()
 

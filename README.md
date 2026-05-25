@@ -25,7 +25,7 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
 - Docker installed and running
 - Docker Compose v2 (`docker compose`) or the legacy `docker-compose` command
 - A configured `.env` file for backend, UI, Neo4j, and optional LLM provider keys
-- Neo4j runs as part of the compose stack at `bolt://neo4j-kg:7687`
+- Neo4j runs as part of the compose stack at `bolt://darc-el-neo4j-kg:7687`
 
 ## Project Structure
 
@@ -70,7 +70,7 @@ flowchart TD
     User --> UI
     User --> API
     UI -->|BACKEND_BASE_URL| API
-    API -->|bolt://neo4j-kg:7687| KG
+    API -->|bolt://darc-el-neo4j-kg:7687| KG
     API -->|Ollama model calls| OLL
     API -->|llama.cpp model calls| LLAMA
     API -->|openrouter provider calls| OR
@@ -109,7 +109,7 @@ Copy `.env.example` to `.env` and set the runtime values for the UI and backend 
 
 NEO4J_USER=neo4j
 NEO4J_PASS=your_neo4j_password
-NEO4J_URI=bolt://neo4j-kg:7687
+NEO4J_URI=bolt://darc-el-neo4j-kg:7687
 PDF_ZLIB_MAX_OUTPUT_LENGTH=200000000
 
 Optional provider keys:

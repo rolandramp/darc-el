@@ -41,11 +41,11 @@ services:
       retries: 5
       start_period: 20s
 
-  neo4j-kg:
+  darc-el-neo4j-kg:
     build:
       context: ./dockerimage/neo4j
       dockerfile: Dockerfile
-    container_name: neo4j-kg
+    container_name: darc-el-neo4j-kg
     ports:
       - "7687:7687"
       - "7474:7474"
@@ -57,24 +57,24 @@ services:
       - NEO4J_AUTH=neo4j/pass4neo
     volumes:
       - ./dockerimage/neo4j/data:/var/lib/neo4j/import
-      - neo4j_data:/data
-      - neo4j_logs:/logs
+      - darc-el-neo4j-data:/data
+      - darc-el-neo4j-logs:/logs
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:7474/ || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 5
       start_period: 30s
-  ollama-backend:
+  darc-el-ollama-backend:
     build:
       context: ./dockerimage/ollama
       dockerfile: Dockerfile
-    container_name: ollama-llm
+    container_name: darc-el-ollama-llm
     environment:
       - OLLAMA_MODEL=ministral-3:3b
       - OLLAMA_EMBED=nomic-embed-text
     volumes:
-      - ollama_data:/root/.ollama
+      - darc-el-ollama-data:/root/.ollama
     ports:
       - "6543:11434"
     healthcheck:
@@ -83,12 +83,12 @@ services:
       timeout: 5s
       retries: 5
       start_period: 600s
-  llama-cpp-backend:
+  darc-el-llama-cpp-backend:
     profiles: ["gpu"]
     build:
       context: dockerimage/llama-cpp
       dockerfile: Dockerfile
-    container_name: llama-cpp-llm
+    container_name: darc-el-llama-cpp-llm
     restart: unless-stopped
     ports:
       - "1235:8080"
@@ -103,7 +103,7 @@ services:
               capabilities: ["gpu"]
     # Persistent volume for downloaded models: map to the image cache dir used by llama.cpp
     volumes:
-      - llamacpp_models:/root/.cache/llama.cpp
+      - darc-el-llamacpp-models:/root/.cache/llama.cpp
     environment:
       - HF_HOME=/root/.cache/llama.cpp
     # Pass only the server networking arguments; model selection now comes from app-side config.
@@ -116,7 +116,7 @@ services:
       start_period: 120s
 
 volumes:
-  ollama_data:
-  neo4j_data:
-  neo4j_logs:
-  llamacpp_models:
+  darc-el-ollama-data:
+  darc-el-neo4j-data:
+  darc-el-neo4j-logs:
+  darc-el-llamacpp-models:
