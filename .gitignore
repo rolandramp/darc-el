@@ -4,3 +4,5 @@ dist/
 zotero_group_items.json
 __pycache__/
 **/data/**
+.agents/*
+skills-lock.json

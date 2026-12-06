@@ -177,3 +177,7 @@ For UI local runtime and integration settings, see [`darc-el-ui/README.md`](darc
 
 - Keep `.env` private. Do not commit real API keys.
 - Dependencies are installed from each service's `pyproject.toml` during image build.
+
+atributes
+
+overpotential, activation, economic viability, stability
