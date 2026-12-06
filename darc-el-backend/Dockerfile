@@ -8,7 +8,8 @@ RUN apt-get update \
 
 WORKDIR /app
 
-RUN pip install --no-cache-dir --upgrade pip \
+# CVE-2025-47273: setuptools <78.1.1 allows path traversal / arbitrary file write.
+RUN pip install --no-cache-dir --upgrade pip "setuptools>=78.1.1" \
     && pip install --no-cache-dir uv
 
 COPY darc-el-backend/pyproject.toml ./pyproject.toml
