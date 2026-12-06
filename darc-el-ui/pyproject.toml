@@ -16,6 +16,8 @@ dependencies = [
   "Django>=6.1.4",
   "httpx>=0.29.0",
   "python-dotenv>=1.2.4",
+  # Security floor: resolve urllib3 to a patched release if it is pulled in.
+  "urllib3>=2.8.0",
 ]
 
 [project.optional-dependencies]
