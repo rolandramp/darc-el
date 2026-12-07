@@ -25,6 +25,15 @@ class MainOrchestrationTests(unittest.TestCase):
     def setUp(self):
         registry_config = main.load_llm_registry_config(str(LLM_CONFIG_PATH))
         api_module.initialize_app_state(main.app, registry_config)
+        # Upload tests must not reach the real embed server.
+        self.embedding_service = MagicMock()
+        self.embedding_service.model_name = "nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0"
+        self.embedding_service.embed_records.return_value = 1
+        embedding_patcher = patch.object(
+            api_routes, "EmbeddingService", return_value=self.embedding_service
+        )
+        self.embedding_service_class = embedding_patcher.start()
+        self.addCleanup(embedding_patcher.stop)
 
     @patch("main.load_dotenv")
     def test_health_endpoint_returns_ok(self, load_dotenv_mock):
@@ -149,12 +158,84 @@ class MainOrchestrationTests(unittest.TestCase):
         document_service.ingest_upload.assert_any_call("paper-a.pdf", "application/pdf", b"pdf-bytes")
         document_service.ingest_upload.assert_any_call("notes.txt", "text/plain", b"Beta")
         document_service.ingest_records.assert_called_once_with([record_one, record_two])
+        self.embedding_service.embed_records.assert_called_once_with([record_one, record_two])
+        self.assertEqual(payload["embedding"]["status"], "completed")
 
         with TestClient(main.app) as client:
             status_response = client.get("/upload/status")
 
         self.assertEqual(status_response.status_code, 200)
         self.assertEqual(status_response.json()["state"], "completed")
+
+    @patch("main.load_dotenv")
+    def test_upload_endpoint_stores_chunks_when_embedding_fails(self, load_dotenv_mock):
+        record = DocumentIngestionRecord(
+            file_name="notes.txt",
+            content_type="text/plain",
+            source_type="text",
+            text="Beta",
+            chunks=[DocumentChunk(index=0, text="Beta", embedding=[0.5])],
+            parser_name="utf-8-text",
+        )
+        document_service = MagicMock()
+        document_service.ingest_upload.return_value = record
+        document_service.ingest_records.return_value = [{"file_name": "notes.txt"}]
+        self.embedding_service.embed_records.side_effect = RuntimeError("Connection refused")
+
+        with patch.object(api_routes, "DocumentService", return_value=document_service):
+            with TestClient(main.app) as client:
+                response = client.post(
+                    "/upload", files=[("files", ("notes.txt", b"Beta", "text/plain"))]
+                )
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["status"], "completed")
+        self.assertEqual(payload["embedding"]["status"], "failed")
+        self.assertIn("Connection refused", payload["embedding"]["error"])
+        document_service.ingest_records.assert_called_once_with([record])
+        # Partial vectors from a failed run are cleared, never half-written.
+        self.assertIsNone(record.chunks[0].embedding)
+
+    @patch("main.load_dotenv")
+    def test_search_endpoint_embeds_query_and_returns_chunks(self, load_dotenv_mock):
+        self.embedding_service.embed_query.return_value = [0.1, 0.2]
+        document_service = MagicMock()
+        document_service.search_chunks.return_value = [
+            {"file_name": "a.pdf", "chunk_index": 0, "text": "Alpha", "score": 0.9}
+        ]
+
+        with patch.object(api_routes, "DocumentService", return_value=document_service):
+            with TestClient(main.app) as client:
+                response = client.post("/search", json={"query": " graphs ", "top_k": 3})
+
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["query"], "graphs")
+        self.assertEqual(payload["results"][0]["file_name"], "a.pdf")
+        self.embedding_service.embed_query.assert_called_once_with("graphs")
+        document_service.search_chunks.assert_called_once_with([0.1, 0.2], 3)
+        self.embedding_service_class.assert_called_with(
+            llm_client_service=main.app.state.llm_client_service
+        )
+
+    @patch("main.load_dotenv")
+    def test_search_endpoint_rejects_blank_query(self, load_dotenv_mock):
+        with TestClient(main.app) as client:
+            response = client.post("/search", json={"query": "   "})
+
+        self.assertEqual(response.status_code, 400)
+        self.embedding_service.embed_query.assert_not_called()
+
+    @patch("main.load_dotenv")
+    def test_search_endpoint_reports_embedding_failure(self, load_dotenv_mock):
+        self.embedding_service.embed_query.side_effect = RuntimeError("Connection refused")
+
+        with TestClient(main.app) as client:
+            response = client.post("/search", json={"query": "graphs"})
+
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("Query embedding failed", response.json()["detail"])
 
     @patch("main.load_dotenv")
     def test_upload_endpoint_reports_errors_for_unsupported_file_types(self, load_dotenv_mock):

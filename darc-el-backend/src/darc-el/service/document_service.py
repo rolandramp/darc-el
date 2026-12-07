@@ -62,6 +62,10 @@ class DocumentService(BaseModel):
         neo4j_service = Neo4jDocumentService()
         return neo4j_service.delete_document(file_name)
 
+    def search_chunks(self, query_embedding: list[float], top_k: int) -> list[dict[str, Any]]:
+        neo4j_service = Neo4jDocumentService()
+        return neo4j_service.search_chunks(query_embedding, top_k)
+
     def _detect_type(self, file_name: str, content_type: str | None) -> str:
         if content_type in self.supported_types:
             return self.supported_types[content_type]

@@ -36,6 +36,7 @@ docker compose up -d --build --force-recreate darc-el-backend
 - `POST /llm/default-model` sends a prompt to the configured default model.
 - `POST /download` triggers literature download processing.
 - `POST /upload` ingests uploaded documents.
+- `POST /search` returns the document chunks most similar to a query.
 - `POST /ocr` transcribes PDFs and images with OvisOCR3 (does not write to Neo4j).
 - `GET /documents` lists ingested documents.
 - `DELETE /documents/{file_name}` deletes all ingested records for a file name.
@@ -51,7 +52,9 @@ served by the CPU-only `darc-el-embed-backend` llama.cpp container
 (`http://darc-el-embed-backend:8080`). Request embeddings by model name
 (`get_client(model_name=embedding_model)`), not via `get_llama_cpp_client()`,
 which resolves to the chat model. Nomic Embed expects `search_document: ` /
-`search_query: ` prefixes on inputs.
+`search_query: ` prefixes on inputs; `EmbeddingService`
+([`src/darc-el/service/embedding_service.py`](src/darc-el/service/embedding_service.py))
+adds them, so go through it rather than calling the client directly.
 
 ## Default Model Prompt Endpoint
 
@@ -78,7 +81,14 @@ The API extracts text and metadata, chunks the text, and writes the result to Ne
 
 - one `Document` node per file
 - one `DocumentMetadata` node per file
-- one `DocumentChunk` node per chunk
+- one `DocumentChunk` node per chunk, with its vector in `embedding`
+
+Before writing to Neo4j, every chunk is embedded with the default embedding model and
+stored in the `document_chunk_embedding` vector index (cosine, 768 dimensions for Nomic
+Embed, created on first use). The response's `embedding` field reports the outcome. If
+the embed server is unreachable, the documents are still stored, without vectors,
+`embedding.status` is `failed`, and they will not appear in search results until
+re-uploaded.
 
 For PDFs with large compressed content streams, the parser decompression limit is configurable
 through `PDF_ZLIB_MAX_OUTPUT_LENGTH` (default: `200000000` bytes).
@@ -88,6 +98,17 @@ The upload response now reports per-file outcomes in `files` with `status` value
 file succeeds and one or more files fail.
 
 The current Neo4j connection used by the app inside Docker is `bolt://darc-el-neo4j-kg:7687`, with credentials controlled by `NEO4J_USER` and `NEO4J_PASS`.
+
+## Semantic Search
+
+Use `POST /search` with JSON `{"query": "...", "top_k": 5}` (`top_k` 1-100, default 5).
+The query is embedded with the `search_query: ` prefix and matched against the chunk
+vector index. Each result carries `file_name`, `source_type`, `chunk_index`, `text` and a
+cosine `score`. An empty result list means no chunks have vectors yet.
+
+Changing the embedding model means re-embedding: vectors from different models are not
+comparable, and the index keeps its original dimensions. Drop it with
+`DROP INDEX document_chunk_embedding` and re-upload the documents.
 
 ## OCR
 

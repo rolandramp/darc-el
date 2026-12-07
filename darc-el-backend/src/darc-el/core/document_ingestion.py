@@ -9,6 +9,8 @@ from pydantic import BaseModel, Field
 class DocumentChunk(BaseModel):
     index: int
     text: str
+    # Set by EmbeddingService before the chunk is written to Neo4j.
+    embedding: list[float] | None = None
 
 
 class DocumentIngestionRecord(BaseModel):

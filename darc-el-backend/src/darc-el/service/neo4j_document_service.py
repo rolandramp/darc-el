@@ -7,6 +7,8 @@ from typing import Any
 from core.document_ingestion import DocumentIngestionRecord
 from pydantic import BaseModel, model_validator
 
+CHUNK_VECTOR_INDEX = "document_chunk_embedding"
+
 
 class Neo4jDocumentService(BaseModel):
     uri: str = "bolt://darc-el-neo4j-kg:7687"
@@ -39,12 +41,90 @@ class Neo4jDocumentService(BaseModel):
         if not records:
             return []
 
+        dimensions = self._embedding_dimensions(records)
         driver = self._create_driver()
         try:
             with driver.session() as session:
+                if dimensions:
+                    session.run(self._vector_index_statement(dimensions)).consume()
                 return [session.execute_write(self._write_record, record) for record in records]
         finally:
             driver.close()
+
+    def search_chunks(self, query_embedding: list[float], top_k: int) -> list[dict[str, Any]]:
+        """Return the ``top_k`` chunks closest to ``query_embedding`` (cosine)."""
+        driver = self._create_driver()
+        try:
+            with driver.session() as session:
+                if not session.execute_read(self._vector_index_exists):
+                    return []
+                return session.execute_read(self._query_chunks, query_embedding, top_k)
+        finally:
+            driver.close()
+
+    @staticmethod
+    def _embedding_dimensions(records: list[DocumentIngestionRecord]) -> int:
+        dimensions = {
+            len(chunk.embedding)
+            for record in records
+            for chunk in record.chunks
+            if chunk.embedding is not None
+        }
+        if len(dimensions) > 1:
+            raise ValueError(f"Chunks carry embeddings of mixed sizes: {sorted(dimensions)}")
+        return dimensions.pop() if dimensions else 0
+
+    @staticmethod
+    def _vector_index_statement(dimensions: int) -> str:
+        # Index names and options cannot be parameters in Cypher; both values
+        # here are a module constant and an int, so interpolation is safe.
+        # IF NOT EXISTS keeps the first index: switching to a model with other
+        # dimensions requires dropping the index and re-embedding every chunk.
+        return (
+            f"CREATE VECTOR INDEX {CHUNK_VECTOR_INDEX} IF NOT EXISTS "
+            "FOR (c:DocumentChunk) ON c.embedding "
+            "OPTIONS {indexConfig: {"
+            f"`vector.dimensions`: {int(dimensions)}, "
+            "`vector.similarity_function`: 'cosine'}}"
+        )
+
+    @staticmethod
+    def _vector_index_exists(tx) -> bool:
+        result = tx.run(
+            "SHOW VECTOR INDEXES YIELD name WHERE name = $name RETURN count(*) AS n",
+            name=CHUNK_VECTOR_INDEX,
+        )
+        record = result.single()
+        return bool(record and record["n"])
+
+    @staticmethod
+    def _query_chunks(tx, query_embedding: list[float], top_k: int) -> list[dict[str, Any]]:
+        result = tx.run(
+            """
+            CALL db.index.vector.queryNodes($index_name, $top_k, $embedding)
+            YIELD node, score
+            MATCH (d:Document)-[:HAS_CHUNK]->(node)
+            RETURN d.file_name AS file_name,
+                   d.source_type AS source_type,
+                   node.index AS chunk_index,
+                   node.text AS text,
+                   score
+            ORDER BY score DESC
+            """,
+            index_name=CHUNK_VECTOR_INDEX,
+            top_k=top_k,
+            embedding=query_embedding,
+        )
+        return [
+            {
+                "file_name": row.get("file_name") or "",
+                "source_type": row.get("source_type") or "",
+                "chunk_index": int(row.get("chunk_index") or 0),
+                "text": row.get("text") or "",
+                "score": float(row.get("score") or 0.0),
+            }
+            for row in result
+        ]
 
     def list_documents(self) -> list[dict[str, Any]]:
         driver = self._create_driver()
@@ -86,7 +166,8 @@ class Neo4jDocumentService(BaseModel):
             UNWIND $chunks AS chunk
               CREATE (c:DocumentChunk)
               SET c.index = chunk.index,
-                  c.text = chunk.text
+                  c.text = chunk.text,
+                  c.embedding = chunk.embedding
               CREATE (d)-[:HAS_CHUNK]->(c)
             RETURN d.file_name AS file_name, d.source_type AS source_type, count(*) AS chunk_link_count
             """,
@@ -96,7 +177,10 @@ class Neo4jDocumentService(BaseModel):
             parser_name=record.parser_name,
             text=record.text,
             metadata=metadata_properties,
-            chunks=[{"index": chunk.index, "text": chunk.text} for chunk in record.chunks],
+            chunks=[
+                {"index": chunk.index, "text": chunk.text, "embedding": chunk.embedding}
+                for chunk in record.chunks
+            ],
         )
         summary = result.single() if hasattr(result, "single") else None
         return {
@@ -104,6 +188,7 @@ class Neo4jDocumentService(BaseModel):
             "source_type": record.source_type,
             "status": "completed",
             "chunk_count": len(record.chunks),
+            "embedded_chunk_count": sum(1 for chunk in record.chunks if chunk.embedding is not None),
             "neo4j": dict(summary) if summary is not None else {},
         }
 

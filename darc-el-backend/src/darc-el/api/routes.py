@@ -14,6 +14,7 @@ from service.document_service import (  # type: ignore[import-not-found]
     UnsupportedDocumentTypeError,
 )
 from service.download_service import ZoteroDownloadService
+from service.embedding_service import EmbeddingService
 from service.ocr_service import (
     OcrService,
     UnsupportedOcrInputError,
@@ -22,6 +23,11 @@ from service.ocr_service import (
 from starlette.concurrency import run_in_threadpool
 
 router = APIRouter()
+
+
+class SearchRequest(BaseModel):
+    query: str = Field(description="Natural-language search text.")
+    top_k: int = Field(default=5, ge=1, le=100, description="Number of chunks to return.")
 
 
 class DefaultModelPromptRequest(BaseModel):
@@ -304,6 +310,26 @@ async def upload_documents(
                 }
             )
 
+    embedding_result: dict[str, Any] = {"status": "skipped", "chunk_count": 0}
+    if records:
+        # Embedding failures do not block ingestion: the text is still stored and
+        # the documents can be re-uploaded once the embed server is back.
+        try:
+            embedding_service = EmbeddingService(
+                llm_client_service=request.app.state.llm_client_service
+            )
+            embedded_count = await run_in_threadpool(embedding_service.embed_records, records)
+            embedding_result = {
+                "status": "completed",
+                "model": embedding_service.model_name,
+                "chunk_count": embedded_count,
+            }
+        except Exception as exc:
+            for record in records:
+                for chunk in record.chunks:
+                    chunk.embedding = None
+            embedding_result = {"status": "failed", "chunk_count": 0, "error": str(exc)}
+
     neo4j_results: list[dict[str, Any]] = []
     if records:
         try:
@@ -328,6 +354,8 @@ async def upload_documents(
         response_status = "completed"
         upload_state = "completed"
         message = f"Uploaded {parsed_count} file(s)."
+    if embedding_result["status"] == "failed":
+        message += " Embedding failed; chunks were stored without vectors."
 
     _set_upload_status(
         request,
@@ -343,7 +371,47 @@ async def upload_documents(
         "parsed_count": parsed_count,
         "failed_count": failed_count,
         "files": file_results,
+        "embedding": embedding_result,
         "neo4j": neo4j_results,
+    }
+
+
+@router.post(
+    "/search",
+    summary="Semantic search over document chunks",
+    description=(
+        "Embeds the query with the configured embedding model and returns the most "
+        "similar document chunks from the Neo4j vector index."
+    ),
+    response_description="Matching chunks ordered by cosine similarity.",
+    responses={
+        400: {"description": "The query is empty."},
+        502: {"description": "The embedding server or Neo4j failed."},
+    },
+)
+async def search_documents(request: Request, search_request: SearchRequest) -> dict[str, Any]:
+    query = search_request.query.strip()
+    if not query:
+        raise HTTPException(status_code=400, detail="query must not be empty")
+
+    try:
+        embedding_service = EmbeddingService(llm_client_service=request.app.state.llm_client_service)
+        query_embedding = await run_in_threadpool(embedding_service.embed_query, query)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Query embedding failed: {exc}") from exc
+
+    try:
+        results = await run_in_threadpool(
+            DocumentService().search_chunks, query_embedding, search_request.top_k
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Vector search failed: {exc}") from exc
+
+    return {
+        "query": query,
+        "model": embedding_service.model_name,
+        "top_k": search_request.top_k,
+        "results": results,
     }
 
 

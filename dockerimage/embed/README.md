@@ -49,10 +49,11 @@ Nomic Embed requires task instruction prefixes:
 - Indexed chunks: `search_document: <text>`
 - Search queries: `search_query: <text>`
 
-Omitting the prefixes silently degrades retrieval quality. The backend does not
-call the embeddings endpoint yet; apply the prefixes when RAG is wired in, and
-select the client with `get_client(model_name=embedding_model)` rather than
-`get_llama_cpp_client()` (the latter returns the chat model).
+Omitting the prefixes silently degrades retrieval quality. The backend applies
+them in `darc-el-backend/src/darc-el/service/embedding_service.py`, the one
+place that calls this server: `POST /upload` embeds chunks and `POST /search`
+embeds queries. Do not call the endpoint from elsewhere without going through
+`EmbeddingService`.
 
 ## Run standalone
 
