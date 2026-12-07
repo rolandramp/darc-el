@@ -73,24 +73,24 @@ services:
       timeout: 10s
       retries: 5
       start_period: 30s
-  darc-el-ollama-backend:
-    build:
-      context: ./dockerimage/ollama
-      dockerfile: Dockerfile
-    container_name: darc-el-ollama-llm
-    environment:
-      - OLLAMA_MODEL=ministral-3:3b
-      - OLLAMA_EMBED=nomic-embed-text
-    volumes:
-      - darc-el-ollama-data:/root/.ollama
-    ports:
-      - "6543:11434"
-    healthcheck:
-      test: ["CMD-SHELL", "ollama list | grep ministral-3:3b || exit 1"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 600s
+  #darc-el-ollama-backend:
+  #  build:
+  #    context: ./dockerimage/ollama
+  #    dockerfile: Dockerfile
+  #  container_name: darc-el-ollama-llm
+  #  environment:
+  #    - OLLAMA_MODEL=ministral-3:3b
+  #    - OLLAMA_EMBED=nomic-embed-text
+  #  volumes:
+  #    - darc-el-ollama-data:/root/.ollama
+  #  ports:
+  #    - "6543:11434"
+  #  healthcheck:
+  #    test: ["CMD-SHELL", "ollama list | grep ministral-3:3b || exit 1"]
+  #    interval: 10s
+  #    timeout: 5s
+  #    retries: 5
+  #    start_period: 600s
   darc-el-ocr-backend:
     # OCR is a separate profile on purpose: two llama.cpp servers competing for
     # the same GPU can exhaust VRAM on small cards. Start it explicitly with
