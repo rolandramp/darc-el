@@ -1,9 +1,9 @@
 COMPOSE ?= docker compose
-SERVICE ?= darc-el
+SERVICE ?= darc-el-backend
 UI_SERVICE ?= darc-el-ui
 OUTPUT_FILE ?= zotero_group_items.json
 
-.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell ocr-up ocr-logs ocr-shell lint lint-fix clean
+.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell lint lint-fix clean
 
 help:
 	@echo "Available targets:"
@@ -19,9 +19,15 @@ help:
 	@echo "  make shell         - Open a shell in $(SERVICE)"
 	@echo "  make ui-logs       - Follow $(UI_SERVICE) logs"
 	@echo "  make ui-shell      - Open a shell in $(UI_SERVICE)"
-	@echo "  make gpu-up        - Start the GPU profile (llama-cpp-backend)"
-	@echo "  make gpu-logs      - Follow llama-cpp-backend logs"
-	@echo "  make gpu-shell     - Open a shell in llama-cpp-backend"
+	@echo "  make gpu-up        - Start the GPU profile (darc-el-llama-cpp-backend)"
+	@echo "  make gpu-logs      - Follow darc-el-llama-cpp-backend logs"
+	@echo "  make gpu-shell     - Open a shell in darc-el-llama-cpp-backend"
+	@echo "  make embed-up      - Start the CPU embeddings server (nomic-embed-text-v1.5)"
+	@echo "  make embed-logs    - Follow darc-el-embed-backend logs"
+	@echo "  make embed-shell   - Open a shell in darc-el-embed-backend"
+	@echo "  make ollama-up     - Start the legacy Ollama fallback profile"
+	@echo "  make ollama-logs   - Follow darc-el-ollama-backend logs"
+	@echo "  make ollama-shell  - Open a shell in darc-el-ollama-backend"
 	@echo "  make ocr-up        - Start the OCR profile (OvisOCR3 llama.cpp server)"
 	@echo "  make ocr-logs      - Follow darc-el-ocr-backend logs"
 	@echo "  make ocr-shell     - Open a shell in darc-el-ocr-backend"
@@ -63,13 +69,31 @@ ui-shell:
 	$(COMPOSE) run --rm $(UI_SERVICE) sh
 
 gpu-up:
-	$(COMPOSE) --profile gpu up --build llama-cpp-backend
+	$(COMPOSE) --profile gpu up --build darc-el-llama-cpp-backend
 
 gpu-logs:
-	$(COMPOSE) logs -f llama-cpp-backend
+	$(COMPOSE) logs -f darc-el-llama-cpp-backend
 
 gpu-shell:
-	$(COMPOSE) --profile gpu run --rm llama-cpp-backend sh
+	$(COMPOSE) --profile gpu run --rm darc-el-llama-cpp-backend sh
+
+embed-up:
+	$(COMPOSE) up --build darc-el-embed-backend
+
+embed-logs:
+	$(COMPOSE) logs -f darc-el-embed-backend
+
+embed-shell:
+	$(COMPOSE) run --rm darc-el-embed-backend sh
+
+ollama-up:
+	$(COMPOSE) --profile ollama up --build darc-el-ollama-backend
+
+ollama-logs:
+	$(COMPOSE) logs -f darc-el-ollama-backend
+
+ollama-shell:
+	$(COMPOSE) --profile ollama run --rm darc-el-ollama-backend sh
 
 ocr-up:
 	$(COMPOSE) --profile ocr up --build darc-el-ocr-backend

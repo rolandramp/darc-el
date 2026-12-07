@@ -73,24 +73,28 @@ services:
       timeout: 10s
       retries: 5
       start_period: 30s
-  #darc-el-ollama-backend:
-  #  build:
-  #    context: ./dockerimage/ollama
-  #    dockerfile: Dockerfile
-  #  container_name: darc-el-ollama-llm
-  #  environment:
-  #    - OLLAMA_MODEL=ministral-3:3b
-  #    - OLLAMA_EMBED=nomic-embed-text
-  #  volumes:
-  #    - darc-el-ollama-data:/root/.ollama
-  #  ports:
-  #    - "6543:11434"
-  #  healthcheck:
-  #    test: ["CMD-SHELL", "ollama list | grep ministral-3:3b || exit 1"]
-  #    interval: 10s
-  #    timeout: 5s
-  #    retries: 5
-  #    start_period: 600s
+  darc-el-ollama-backend:
+    # Legacy fallback. The default embedding provider is now the CPU llama.cpp
+    # server (`darc-el-embed-backend`); start this profile explicitly when you
+    # need Ollama: `docker compose --profile ollama up -d darc-el-ollama-backend`.
+    profiles: ["ollama"]
+    build:
+      context: ./dockerimage/ollama
+      dockerfile: Dockerfile
+    container_name: darc-el-ollama-llm
+    environment:
+      - OLLAMA_MODEL=ministral-3:3b
+      - OLLAMA_EMBED=nomic-embed-text
+    volumes:
+      - darc-el-ollama-data:/root/.ollama
+    ports:
+      - "6543:11434"
+    healthcheck:
+      test: ["CMD-SHELL", "ollama list | grep ministral-3:3b || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 600s
   darc-el-ocr-backend:
     # OCR is a separate profile on purpose: two llama.cpp servers competing for
     # the same GPU can exhaust VRAM on small cards. Start it explicitly with
@@ -174,6 +178,57 @@ services:
       timeout: 10s
       retries: 3
       start_period: 120s
+
+  darc-el-embed-backend:
+    # Embeddings run on CPU on purpose: the GPU is already saturated by the
+    # Ministral server (27,648-token unified KV cache) and OCR. Nomic Embed is
+    # a 137M-parameter BERT encoder (~146 MB at Q8_0), so CPU is plenty.
+    build:
+      context: ./dockerimage/embed
+      dockerfile: Dockerfile
+      args:
+        LLAMA_CPP_IMAGE: ${EMBED_LLAMA_CPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}
+    container_name: darc-el-embed-llm
+    restart: unless-stopped
+    ports:
+      - "8201:8080"
+    volumes:
+      # Share the llama.cpp GGUF cache so every local model lives in one volume.
+      - darc-el-llamacpp-models:/root/.cache/llama.cpp
+    environment:
+      - HF_HOME=/root/.cache/llama.cpp
+    command:
+      - "-hf"
+      - "nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0"
+      - "--embedding"
+      - "--pooling"
+      - "mean"
+      # These GGUF files default to 2048 tokens in llama.cpp; the full
+      # 8192-token context needs Dynamic NTK-aware RoPE scaling, which this
+      # server does not use. Backend chunks are ~300 tokens, so 2048 is ample.
+      - "-c"
+      - "2048"
+      - "-b"
+      - "2048"
+      # Match the physical micro-batch to the logical batch; otherwise llama.cpp
+      # caps n_batch at the default n_ubatch (512) and warns.
+      - "-ub"
+      - "2048"
+      # Half the physical cores: bulk ingestion would otherwise saturate the
+      # CPU and starve Neo4j and the backend. Measured ~2,900 tokens/s at 12.
+      - "-t"
+      - "6"
+      - "--port"
+      - "8080"
+      - "--host"
+      - "0.0.0.0"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # First start downloads ~146 MB of weights into the shared volume.
+      start_period: 300s
 
 volumes:
   darc-el-ollama-data:

@@ -46,6 +46,13 @@ The backend initializes a shared OpenAI-compatible client registry at startup.
 Client registrations are read from [`../config/llm_models.yaml`](../config/llm_models.yaml), where each model defines provider and base URL.
 For `openrouter` providers, the backend uses the dedicated OpenRouter SDK client path during registration.
 
+The default embedding model is `nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0`,
+served by the CPU-only `darc-el-embed-backend` llama.cpp container
+(`http://darc-el-embed-backend:8080`). Request embeddings by model name
+(`get_client(model_name=embedding_model)`), not via `get_llama_cpp_client()`,
+which resolves to the chat model. Nomic Embed expects `search_document: ` /
+`search_query: ` prefixes on inputs.
+
 ## Default Model Prompt Endpoint
 
 Use `POST /llm/default-model` with JSON payload:

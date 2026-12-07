@@ -50,7 +50,7 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
 
 ## System Architecture
 
-DARC-EL runs as a compose-managed multi-service stack. The backend orchestrates document upload and ingestion, OCR transcription, document management operations, and LLM provider routing through a shared registry configured in `config/llm_models.yaml`, while the Django UI consumes backend APIs for monitoring and interaction workflows.
+DARC-EL runs as a compose-managed multi-service stack. The backend orchestrates document upload and ingestion, OCR transcription, document management operations, and LLM/embedding provider routing through a shared registry configured in `config/llm_models.yaml`, while the Django UI consumes backend APIs for monitoring and interaction workflows.
 
 The diagram below shows the deployment topology and service boundaries.
 
@@ -62,9 +62,10 @@ flowchart TD
         UI[darc-el-ui\nDjango UI]
         API[darc-el-backend\nFastAPI Backend]
         KG[neo4j-kg\nNeo4j Graph]
-        OLL[ollama-backend\nContainer: ollama-llm]
-        LLAMA[llama-cpp-backend\nContainer: llama-cpp-llm\nGPU profile optional]
+        LLAMA[llama-cpp-backend\nContainer: darc-el-llama-cpp-llm\nMinistral chat\nGPU profile]
+        EMB[embed-backend\nContainer: darc-el-embed-llm\nnomic-embed-text-v1.5\nCPU]
         OCR[darc-el-ocr-backend\nContainer: darc-el-ocr-llm\nOvisOCR3 0.8B\nOCR profile]
+        OLL[ollama-backend\nContainer: darc-el-ollama-llm\nLegacy fallback\nollama profile]
     end
 
     OR[OpenRouter Cloud]
@@ -73,8 +74,9 @@ flowchart TD
     User --> API
     UI -->|BACKEND_BASE_URL| API
     API -->|bolt://darc-el-neo4j-kg:7687| KG
-    API -->|Ollama model calls| OLL
-    API -->|llama.cpp model calls| LLAMA
+    API -->|llama.cpp chat calls| LLAMA
+    API -->|embedding calls| EMB
+    API -.->|legacy fallback| OLL
     API -->|POST /ocr| OCR
     API -->|openrouter provider calls| OR
 ```
@@ -99,8 +101,8 @@ flowchart TD
 	OCRS -->|rasterise PDF, cap image tokens| OCRP[OvisOCR3 Provider\nllama.cpp multimodal]
 
 	API -->|POST /llm/default-model| LLM
-	LLM --> OLLP[Ollama Provider]
-	LLM --> LLMP[llama.cpp Provider]
+	LLM --> LLMP[llama.cpp Provider\nchat + embeddings]
+	LLM -.-> OLLP[Ollama Provider\nlegacy fallback]
 	LLM --> ORP[OpenRouter Provider]
 
 	STATUS --> CFG[GET /health, /status, /upload/status, /llm/status]
@@ -125,7 +127,9 @@ ANTHROPIC_API_KEY=
 OPENAI_API_KEY=
 
 The UI container uses `BACKEND_BASE_URL=http://darc-el-backend:8000` by default in `docker-compose.yml`.
-LLM model registration is read from `config/llm_models.yaml`; keep provider-model mappings in that YAML file.
+LLM and embedding model registration is read from `config/llm_models.yaml`; the
+default embedding model is `nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0`, served by
+the CPU-only `darc-el-embed-backend` container on port 8201.
 
 ## 2. Build with Docker Compose
 
@@ -170,6 +174,16 @@ volume, so allow up to a few minutes before `GET /health` on port 8200 responds.
 The backend does not depend on this profile; `POST /ocr` returns an actionable
 error until the container is running.
 
+The default embedding provider is the CPU llama.cpp server
+`darc-el-embed-backend` (nomic-embed-text-v1.5, ~146 MB). It starts with the
+default stack and shares the `darc-el-llamacpp-models` volume. Ollama is kept
+only as a legacy fallback behind its own profile:
+
+```bash
+docker compose --profile ollama up -d darc-el-ollama-backend
+# or: make ollama-up
+```
+
 ## 4. Verify Output
 
 After starting the stack, verify UI and service functionality:
@@ -186,7 +200,8 @@ After starting the stack, verify UI and service functionality:
 - DARC-EL UI (Django): http://localhost:8081
 - Neo4j Browser: http://localhost:7474
 - Neo4j Bolt: bolt://localhost:7687
-- Ollama API: http://localhost:6543
+- Embedding API (nomic-embed-text-v1.5, CPU): http://localhost:8201
+- Ollama API (legacy fallback, `ollama` profile): http://localhost:6543
 - OCR API (OvisOCR3, `ocr` profile): http://localhost:8200
 
 For backend endpoints, LLM client configuration, upload behavior, linting, and upload test scripts, see [`darc-el-backend/README.md`](darc-el-backend/README.md).

@@ -1,20 +1,25 @@
 default_provider: llama_cpp
 default_model: "mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M"
-default_embedding_model: "nomic-embed-text"
+default_embedding_model: "nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0"
 provider_defaults:
   ollama: "ministral-3:3b"
   llama_cpp: "mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M"
   openrouter: "openrouter/auto"
 models:
+  # Legacy fallback, only reachable when the `ollama` Compose profile is up.
   "ministral-3:3b":
     provider: ollama
-    base_url: http://ollama-llm:11434
+    base_url: http://darc-el-ollama-backend:11434
   "nomic-embed-text":
     provider: ollama
-    base_url: http://ollama-llm:11434
+    base_url: http://darc-el-ollama-backend:11434
   "mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M":
     provider: llama_cpp
-    base_url: http://llama-cpp-backend:8080
+    base_url: http://darc-el-llama-cpp-backend:8080
+  # Default embedding provider: CPU-only llama.cpp server (see dockerimage/embed).
+  "nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0":
+    provider: llama_cpp
+    base_url: http://darc-el-embed-backend:8080
   # OvisOCR3 runs in its own compose profile ("ocr"). The backend can start
   # without it; /ocr reports a clear error until the profile is running.
   "ATH-MaaS/OvisOCR3-GGUF:Q4_K_M":
