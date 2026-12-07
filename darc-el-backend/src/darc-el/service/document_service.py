@@ -81,6 +81,12 @@ class DocumentService(BaseModel):
         raise UnsupportedDocumentTypeError(f"Unsupported document type: {content_type or file_name}")
 
     def _parse_pdf(self, data: bytes) -> tuple[dict[str, Any], str, str]:
+        metadata, page_texts = self.extract_pdf_pages(data)
+        text_parts = [page_text for page_text in page_texts if page_text]
+        return metadata, "\n".join(text_parts).strip(), "pypdf"
+
+    def extract_pdf_pages(self, data: bytes) -> tuple[dict[str, Any], list[str]]:
+        """Return PDF metadata and the pypdf text of every page, in page order."""
         from pypdf import PdfReader
         from pypdf import filters as pypdf_filters
 
@@ -89,17 +95,12 @@ class DocumentService(BaseModel):
             pypdf_filters.ZLIB_MAX_OUTPUT_LENGTH = configured_limit
 
         reader = PdfReader(io.BytesIO(data))
-        text_parts: list[str] = []
-        for page in reader.pages:
-            page_text = page.extract_text() or ""
-            if page_text:
-                text_parts.append(page_text)
-
+        page_texts = [page.extract_text() or "" for page in reader.pages]
         metadata = {
             "page_count": len(reader.pages),
             "pdf_metadata": self._stringify_metadata(reader.metadata or {}),
         }
-        return metadata, "\n".join(text_parts).strip(), "pypdf"
+        return metadata, page_texts
 
     def _pdf_zlib_max_output_length(self) -> int:
         configured = os.getenv(self.pdf_zlib_max_output_length_env_name, "").strip()

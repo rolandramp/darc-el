@@ -6,6 +6,7 @@ from service.llm_client_service import LLMRegistryFileConfig, OpenAIClientServic
 
 __all__ = [
     "create_default_download_status",
+    "create_default_extraction_status",
     "create_default_upload_status",
     "initialize_app_state",
     "router",
@@ -33,7 +34,16 @@ def create_default_upload_status() -> dict[str, object | None]:
     }
 
 
+def create_default_extraction_status() -> dict[str, object | None]:
+    return {
+        "state": "idle",
+        "updated_at": None,
+        "message": "No extraction has been requested yet.",
+    }
+
+
 def initialize_app_state(app: FastAPI, registry_config: LLMRegistryFileConfig) -> None:
     app.state.download_status = create_default_download_status()
     app.state.upload_status = create_default_upload_status()
+    app.state.extraction_status = create_default_extraction_status()
     app.state.llm_client_service = OpenAIClientService(registry_config=registry_config)

@@ -9,3 +9,4 @@ skills-lock.json
 .scratch/
 .ruff_cache/
 .claude/
+extracted/

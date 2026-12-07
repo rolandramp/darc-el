@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+import asyncio
+import os
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 from core.completion_text import extract_completion_text
 from core.document_ingestion import DocumentIngestionRecord
 from core.download_request import DownloadRequest
+from core.extraction import BatchExtractionRequest, ExtractionMethod, FileOutcome
 from core.ocr_request import OcrMode
 from fastapi import APIRouter, Body, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
@@ -15,6 +19,7 @@ from service.document_service import (  # type: ignore[import-not-found]
 )
 from service.download_service import ZoteroDownloadService
 from service.embedding_service import EmbeddingService
+from service.markdown_extraction_service import MarkdownExtractionService
 from service.ocr_service import (
     OcrService,
     UnsupportedOcrInputError,
@@ -47,6 +52,25 @@ def _set_download_status(request: Request, **updates: object | None) -> None:
 
 def _set_upload_status(request: Request, **updates: object | None) -> None:
     request.app.state.upload_status.update(updates)
+
+
+EXTRACTION_SOURCE_ROOT_ENV = "EXTRACTION_SOURCE_ROOT"
+EXTRACTION_OUTPUT_ROOT_ENV = "EXTRACTION_OUTPUT_ROOT"
+DEFAULT_EXTRACTION_SOURCE_ROOT = "/app/data"
+DEFAULT_EXTRACTION_OUTPUT_ROOT = "/app/extracted"
+RECENT_OUTCOME_LIMIT = 20
+
+
+def _resolve_under_root(root_env: str, default_root: str, relative: str, label: str) -> Path:
+    """Resolve a client-supplied folder inside a server-configured root, or reject it."""
+    root = Path(os.getenv(root_env, "").strip() or default_root).resolve()
+    candidate = (root / relative.strip()).resolve()
+    if not candidate.is_relative_to(root):
+        raise HTTPException(
+            status_code=400,
+            detail=f"{label} must stay inside the configured root ({root_env})",
+        )
+    return candidate
 
 
 @router.get(
@@ -514,3 +538,119 @@ async def ocr_documents(
         "failed_count": failed_count,
         "results": results,
     }
+
+
+@router.post(
+    "/extract/batch",
+    status_code=202,
+    summary="Extract PDFs to Markdown",
+    description=(
+        "Starts a background job that turns every PDF in `source_dir` into Markdown, one file per "
+        "PDF and method, at `<output_dir>/<method>/<stem>.md`. Paths are relative to the "
+        "EXTRACTION_SOURCE_ROOT and EXTRACTION_OUTPUT_ROOT folders. Existing files are skipped "
+        "unless `overwrite` is true. Poll GET /extract/status for progress."
+    ),
+    response_description="The started job.",
+    responses={
+        400: {"description": "A folder escapes its root, or the source folder does not exist."},
+        409: {"description": "An extraction job is already running."},
+    },
+)
+async def extract_batch(request: Request, payload: BatchExtractionRequest) -> dict[str, Any]:
+    status_state = request.app.state.extraction_status
+    if status_state.get("state") == "running":
+        raise HTTPException(status_code=409, detail="An extraction job is already running")
+
+    source_dir = _resolve_under_root(
+        EXTRACTION_SOURCE_ROOT_ENV, DEFAULT_EXTRACTION_SOURCE_ROOT, payload.source_dir, "source_dir"
+    )
+    output_dir = _resolve_under_root(
+        EXTRACTION_OUTPUT_ROOT_ENV, DEFAULT_EXTRACTION_OUTPUT_ROOT, payload.output_dir, "output_dir"
+    )
+    if not source_dir.is_dir():
+        raise HTTPException(status_code=400, detail=f"Source folder not found: {source_dir}")
+
+    ocr_service = None
+    if ExtractionMethod.OCR in payload.methods:
+        ocr_service = OcrService(llm_client_service=request.app.state.llm_client_service)
+    service = MarkdownExtractionService(ocr_service=ocr_service)
+
+    methods = [method.value for method in payload.methods]
+    status_state.clear()
+    status_state.update(
+        state="running",
+        started_at=_now_iso(),
+        updated_at=_now_iso(),
+        finished_at=None,
+        source_dir=str(source_dir),
+        output_dir=str(output_dir),
+        methods=methods,
+        overwrite=payload.overwrite,
+        done=0,
+        total=None,
+        current=None,
+        recent=[],
+        summary=None,
+        message="Extraction started.",
+    )
+
+    def on_progress(outcome: FileOutcome, done: int, total: int) -> None:
+        recent = [outcome.model_dump(mode="json"), *status_state.get("recent", [])]
+        status_state.update(
+            done=done,
+            total=total,
+            current=f"{outcome.method.value}:{outcome.source}",
+            recent=recent[:RECENT_OUTCOME_LIMIT],
+            updated_at=_now_iso(),
+        )
+
+    async def run_job() -> None:
+        try:
+            report = await run_in_threadpool(
+                service.extract_directory,
+                source_dir,
+                output_dir,
+                payload.methods,
+                payload.overwrite,
+                on_progress,
+            )
+        except Exception as exc:
+            status_state.update(
+                state="failed",
+                finished_at=_now_iso(),
+                updated_at=_now_iso(),
+                message=f"Extraction failed: {exc}",
+            )
+            return
+        summary = report.summary()
+        status_state.update(
+            state="completed",
+            finished_at=_now_iso(),
+            updated_at=_now_iso(),
+            current=None,
+            summary=summary,
+            message=(
+                f"{summary['written']} written, {summary['skipped']} skipped, "
+                f"{summary['failed']} failed. Full report: {output_dir / '_report.json'}"
+            ),
+        )
+
+    # Keep a reference so the task is not garbage-collected mid-run.
+    request.app.state.extraction_task = asyncio.create_task(run_job())
+    return {
+        "status": "started",
+        "source_dir": str(source_dir),
+        "output_dir": str(output_dir),
+        "methods": methods,
+        "overwrite": payload.overwrite,
+    }
+
+
+@router.get(
+    "/extract/status",
+    summary="Get extraction status",
+    description="Progress of the current or last PDF-to-Markdown extraction job.",
+    response_description="Extraction job status.",
+)
+def extract_status(request: Request) -> dict[str, Any]:
+    return dict(request.app.state.extraction_status)

@@ -156,6 +156,61 @@ vision encoder on CPU. CUDA flash attention produces degraded Qwen3.5/Qwen3-VL
 image embeddings (llama.cpp issue #29629), which changes OCR output on
 table-heavy pages. Do not remove that flag to "speed up" OCR.
 
+## Extraction to Markdown
+
+Turns a folder of PDFs into Markdown files, one per PDF and method, for later
+LLM-only analysis. There are two methods:
+
+- `pypdf` extracts the embedded text layer. It is fast and needs no extra container.
+- `ocr` runs each page through OvisOCR3 in Markdown mode. It is slow and needs the `ocr` compose profile.
+
+Output layout:
+
+```
+<output_dir>/
+  pypdf/<pdf stem>.md
+  ocr/<pdf stem>.md
+  _report.json          # per-file outcome of the last run
+```
+
+Each file starts with YAML frontmatter (`source`, `method`, `page_count`, `title` or
+`model` where known, `extracted_at`), then `# <stem>` and one `## Page N` section per page.
+
+- **Reruns skip** PDFs that already have a `.md` file unless `overwrite` is set, so
+  an interrupted OCR run continues where it stopped.
+- **Files are written atomically**, so a crash never leaves a partial file behind.
+- **If the OCR server is unreachable**, the rest of the OCR files are marked failed
+  without being attempted.
+
+### Via the API
+
+The compose file mounts `./data` read-only at `/app/data`
+(`EXTRACTION_SOURCE_ROOT`) and `./extracted` at `/app/extracted`
+(`EXTRACTION_OUTPUT_ROOT`). The folders in a request are relative to those roots and
+may not escape them.
+
+```bash
+curl -X POST localhost:8000/extract/batch -H 'Content-Type: application/json' \
+  -d '{"output_dir": "run1", "methods": ["pypdf", "ocr"], "overwrite": false}'
+curl localhost:8000/extract/status
+```
+
+The job runs in the background, and only one job can run at a time (409 otherwise).
+`GET /extract/status` reports `state`, `done`/`total`, the current file, the most recent
+outcomes and a final summary.
+
+### Via the CLI (host)
+
+```bash
+cd darc-el-backend
+python src/extract_cli.py --source ../data --out ../extracted --method pypdf
+python src/extract_cli.py --source ../data --out ../extracted --method ocr \
+  --ocr-base-url http://localhost:8200      # OCR container's host port
+```
+
+`--method` accepts `pypdf`, `ocr` or `both`. Add `--overwrite` to re-extract. Once the
+package is installed, the same command is available as `extract-pdfs`.
+
 ## Document Management
 
 The backend document workflow is implemented through `DocumentService` and persists records using Neo4j.

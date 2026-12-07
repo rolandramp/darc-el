@@ -35,6 +35,7 @@ dependencies = [
 
 [project.scripts]
 zotero-download = "main:main"
+extract-pdfs = "extract_cli:main"
 
 [project.optional-dependencies]
 dev = [
@@ -54,10 +55,10 @@ select = ["E", "F", "I"]
 ignore = ["E501"]
 
 [tool.hatch.build.targets.wheel]
-include = ["src/main.py"]
+include = ["src/main.py", "src/extract_cli.py"]
 
 [tool.hatch.build.targets.wheel.sources]
 "src" = ""
 
 [tool.hatch.build.targets.sdist]
-include = ["src/main.py", "README.md", "pyproject.toml"]
+include = ["src/main.py", "src/extract_cli.py", "README.md", "pyproject.toml"]

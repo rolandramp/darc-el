@@ -8,6 +8,11 @@ services:
       - "8000:8000"
     env_file:
       - .env
+    volumes:
+      # PDF-to-Markdown extraction (POST /extract/batch): PDFs are read from
+      # EXTRACTION_SOURCE_ROOT, Markdown is written under EXTRACTION_OUTPUT_ROOT.
+      - ./data:/app/data:ro
+      - ./extracted:/app/extracted
     healthcheck:
       # python:slim has no curl; probe the endpoint with the interpreter that
       # is actually in the image (same approach as the UI healthcheck).
