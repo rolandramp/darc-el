@@ -3,7 +3,7 @@ SERVICE ?= darc-el
 UI_SERVICE ?= darc-el-ui
 OUTPUT_FILE ?= zotero_group_items.json
 
-.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell lint lint-fix clean
+.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell ocr-up ocr-logs ocr-shell lint lint-fix clean
 
 help:
 	@echo "Available targets:"
@@ -22,6 +22,9 @@ help:
 	@echo "  make gpu-up        - Start the GPU profile (llama-cpp-backend)"
 	@echo "  make gpu-logs      - Follow llama-cpp-backend logs"
 	@echo "  make gpu-shell     - Open a shell in llama-cpp-backend"
+	@echo "  make ocr-up        - Start the OCR profile (OvisOCR3 llama.cpp server)"
+	@echo "  make ocr-logs      - Follow darc-el-ocr-backend logs"
+	@echo "  make ocr-shell     - Open a shell in darc-el-ocr-backend"
 	@echo "  make lint          - Run static analysis with Ruff"
 	@echo "  make lint-fix      - Run Ruff with auto-fixes"
 	@echo "  make clean  - Remove generated output file"
@@ -67,6 +70,15 @@ gpu-logs:
 
 gpu-shell:
 	$(COMPOSE) --profile gpu run --rm llama-cpp-backend sh
+
+ocr-up:
+	$(COMPOSE) --profile ocr up --build darc-el-ocr-backend
+
+ocr-logs:
+	$(COMPOSE) logs -f darc-el-ocr-backend
+
+ocr-shell:
+	$(COMPOSE) --profile ocr run --rm darc-el-ocr-backend sh
 
 lint:
 	ruff check darc-el-backend/src darc-el-backend/tests darc-el-ui

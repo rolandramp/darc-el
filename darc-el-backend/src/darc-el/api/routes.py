@@ -3,15 +3,23 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+from core.completion_text import extract_completion_text
 from core.document_ingestion import DocumentIngestionRecord
 from core.download_request import DownloadRequest
-from fastapi import APIRouter, Body, File, HTTPException, Request, UploadFile
+from core.ocr_request import OcrMode
+from fastapi import APIRouter, Body, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 from service.document_service import (  # type: ignore[import-not-found]
     DocumentService,
     UnsupportedDocumentTypeError,
 )
 from service.download_service import ZoteroDownloadService
+from service.ocr_service import (
+    OcrService,
+    UnsupportedOcrInputError,
+    describe_ocr_unavailable,
+)
+from starlette.concurrency import run_in_threadpool
 
 router = APIRouter()
 
@@ -33,47 +41,6 @@ def _set_download_status(request: Request, **updates: object | None) -> None:
 
 def _set_upload_status(request: Request, **updates: object | None) -> None:
     request.app.state.upload_status.update(updates)
-
-
-def _extract_completion_text(completion: Any) -> str:
-    choices = completion.get("choices") if isinstance(completion, dict) else getattr(completion, "choices", None)
-    if not choices:
-        output_text = completion.get("output_text") if isinstance(completion, dict) else getattr(completion, "output_text", None)
-        return str(output_text or "")
-
-    first_choice = choices[0]
-    if isinstance(first_choice, dict):
-        message = first_choice.get("message")
-        text = first_choice.get("text")
-    else:
-        message = getattr(first_choice, "message", None)
-        text = getattr(first_choice, "text", None)
-
-    if isinstance(message, dict):
-        content = message.get("content")
-    else:
-        content = getattr(message, "content", None)
-
-    if isinstance(content, str):
-        return content
-
-    if isinstance(content, list):
-        text_parts: list[str] = []
-        for item in content:
-            if isinstance(item, dict):
-                item_text = item.get("text")
-                if isinstance(item_text, str):
-                    text_parts.append(item_text)
-            else:
-                item_text = getattr(item, "text", None)
-                if isinstance(item_text, str):
-                    text_parts.append(item_text)
-        if text_parts:
-            return "\n".join(text_parts)
-
-    if isinstance(text, str):
-        return text
-    return ""
 
 
 @router.get(
@@ -225,7 +192,7 @@ def prompt_default_model(
     try:
         client = llm_client_service.get_client(model_name=model_name)
         completion = client.chat.completions.create(**payload)
-        response_text = _extract_completion_text(completion)
+        response_text = extract_completion_text(completion)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Default model invocation failed: {exc}") from exc
 
@@ -377,4 +344,105 @@ async def upload_documents(
         "failed_count": failed_count,
         "files": file_results,
         "neo4j": neo4j_results,
+    }
+
+
+@router.post(
+    "/ocr",
+    summary="Transcribe documents with OvisOCR3",
+    description=(
+        "Rasterises PDFs or accepts images, then runs each page through the OvisOCR3 "
+        "llama.cpp server (compose profile 'ocr'). Output depends on the selected task mode: "
+        "plain text, Markdown, structured JSON, layout JSON, or key-value JSON. "
+        "This endpoint does not write to Neo4j."
+    ),
+    response_description="Per-file OCR results, one entry per processed page.",
+    responses={
+        400: {"description": "No files were supplied."},
+        422: {"description": "Invalid mode, page selector, or missing KIE schema."},
+    },
+)
+async def ocr_documents(
+    request: Request,
+    files: list[UploadFile] = File(..., description="PDF or image files to transcribe."),
+    mode: OcrMode = Form(
+        OcrMode.MARKDOWN,
+        description="Task prompt to run: plain, markdown, structured, layout, kie_open, kie_schema.",
+    ),
+    pages: str | None = Form(
+        None,
+        description="Page selector for PDFs, e.g. '1-3,7'. Defaults to every page.",
+    ),
+    # Aliased so the public field name can be `schema_json` without shadowing
+    # the deprecated BaseModel.schema_json attribute.
+    response_schema: str | None = Form(
+        None,
+        alias="schema_json",
+        description=(
+            "JSON Schema document (type/properties) used by mode='kie_schema'. "
+            "Required for that mode. A flat field map is not a schema."
+        ),
+    ),
+) -> dict[str, Any]:
+    if not files:
+        raise HTTPException(status_code=400, detail="At least one file is required")
+
+    if mode == OcrMode.KIE_SCHEMA and not (response_schema or "").strip():
+        raise HTTPException(
+            status_code=422,
+            detail="mode 'kie_schema' requires a schema_json definition",
+        )
+
+    ocr_service = OcrService(llm_client_service=request.app.state.llm_client_service)
+
+    results: list[dict[str, Any]] = []
+    completed_count = 0
+    for upload_file in files:
+        file_name = upload_file.filename or "uploaded-file"
+        try:
+            data = await upload_file.read()
+            result = await run_in_threadpool(
+                ocr_service.ocr_document,
+                file_name=file_name,
+                content_type=upload_file.content_type,
+                data=data,
+                mode=mode,
+                pages=pages,
+                schema_json=response_schema,
+            )
+        except UnsupportedOcrInputError as exc:
+            results.append({"file_name": file_name, "status": "error", "error": str(exc)})
+        except ValueError as exc:
+            results.append({"file_name": file_name, "status": "error", "error": str(exc)})
+        except Exception as exc:  # pragma: no cover - depends on the OCR container
+            results.append(
+                {
+                    "file_name": file_name,
+                    "status": "error",
+                    "error": f"OCR failed: {describe_ocr_unavailable(exc)}",
+                }
+            )
+        else:
+            completed_count += 1
+            entry = result.model_dump(mode="json")
+            entry["status"] = "completed"
+            results.append(entry)
+
+    total_count = len(files)
+    failed_count = total_count - completed_count
+    if completed_count == 0:
+        response_status = "failed"
+    elif failed_count > 0:
+        response_status = "partial"
+    else:
+        response_status = "completed"
+
+    return {
+        "status": response_status,
+        "model": ocr_service.model_name,
+        "mode": mode.value,
+        "file_count": total_count,
+        "completed_count": completed_count,
+        "failed_count": failed_count,
+        "results": results,
     }

@@ -15,6 +15,11 @@ models:
   "mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M":
     provider: llama_cpp
     base_url: http://llama-cpp-backend:8080
+  # OvisOCR3 runs in its own compose profile ("ocr"). The backend can start
+  # without it; /ocr reports a clear error until the profile is running.
+  "ATH-MaaS/OvisOCR3-GGUF:Q4_K_M":
+    provider: llama_cpp
+    base_url: http://darc-el-ocr-backend:8080
   "gpt-4":
     provider: openai
     base_url: https://api.openai.com/v1

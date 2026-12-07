@@ -12,6 +12,7 @@ if str(SRC_ROOT) not in sys.path:
 
 api_routes = importlib.import_module("api.routes")
 api_module = importlib.import_module("api")
+ocr_request = importlib.import_module("core.ocr_request")
 document_ingestion = importlib.import_module("core.document_ingestion")
 DocumentChunk = document_ingestion.DocumentChunk
 DocumentIngestionRecord = document_ingestion.DocumentIngestionRecord
@@ -368,6 +369,125 @@ class MainOrchestrationTests(unittest.TestCase):
         load_dotenv_mock.assert_called_once()
         self.assertEqual(response.status_code, 400)
         self.assertEqual(response.json()["detail"], "prompt must not be empty")
+
+    @patch("main.load_dotenv")
+    def test_ocr_endpoint_returns_per_page_results(self, load_dotenv_mock):
+        ocr_result = ocr_request.OcrDocumentResult(
+            file_name="paper.pdf",
+            source_type="pdf",
+            mode=ocr_request.OcrMode.MARKDOWN,
+            model="ATH-MaaS/OvisOCR3-GGUF:Q4_K_M",
+            page_count=2,
+            pages=[
+                ocr_request.OcrPageResult(
+                    page_number=1,
+                    text="# Page one",
+                    finish_reason="stop",
+                    image_tokens=576,
+                ),
+                ocr_request.OcrPageResult(
+                    page_number=2,
+                    text="# Page two",
+                    finish_reason="stop",
+                    image_tokens=600,
+                ),
+            ],
+            text="# Page one\n\n# Page two",
+        )
+
+        ocr_service = MagicMock()
+        ocr_service.model_name = "ATH-MaaS/OvisOCR3-GGUF:Q4_K_M"
+        ocr_service.ocr_document.return_value = ocr_result
+
+        with patch.object(api_routes, "OcrService", return_value=ocr_service):
+            with TestClient(main.app) as client:
+                response = client.post(
+                    "/ocr",
+                    files=[("files", ("paper.pdf", b"%PDF-1.7", "application/pdf"))],
+                    data={"mode": "markdown"},
+                )
+
+        load_dotenv_mock.assert_called_once()
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["status"], "completed")
+        self.assertEqual(payload["mode"], "markdown")
+        self.assertEqual(payload["completed_count"], 1)
+        self.assertEqual(payload["failed_count"], 0)
+        self.assertEqual(payload["results"][0]["page_count"], 2)
+        self.assertEqual(
+            [page["page_number"] for page in payload["results"][0]["pages"]],
+            [1, 2],
+        )
+        self.assertEqual(payload["results"][0]["text"], "# Page one\n\n# Page two")
+
+        call_kwargs = ocr_service.ocr_document.call_args.kwargs
+        self.assertEqual(call_kwargs["file_name"], "paper.pdf")
+        self.assertEqual(call_kwargs["mode"], ocr_request.OcrMode.MARKDOWN)
+
+    @patch("main.load_dotenv")
+    def test_ocr_endpoint_reports_partial_failure(self, load_dotenv_mock):
+        ocr_result = ocr_request.OcrDocumentResult(
+            file_name="good.png",
+            source_type="image",
+            mode=ocr_request.OcrMode.PLAIN,
+            model="ATH-MaaS/OvisOCR3-GGUF:Q4_K_M",
+            page_count=1,
+            pages=[ocr_request.OcrPageResult(page_number=1, text="hi")],
+            text="hi",
+        )
+
+        ocr_service = MagicMock()
+        ocr_service.model_name = "ATH-MaaS/OvisOCR3-GGUF:Q4_K_M"
+        ocr_service.ocr_document.side_effect = [
+            ocr_result,
+            api_routes.UnsupportedOcrInputError("Unsupported OCR input: application/zip"),
+        ]
+
+        with patch.object(api_routes, "OcrService", return_value=ocr_service):
+            with TestClient(main.app) as client:
+                response = client.post(
+                    "/ocr",
+                    files=[
+                        ("files", ("good.png", b"png", "image/png")),
+                        ("files", ("bad.zip", b"zip", "application/zip")),
+                    ],
+                    data={"mode": "plain"},
+                )
+
+        load_dotenv_mock.assert_called_once()
+        self.assertEqual(response.status_code, 200)
+        payload = response.json()
+        self.assertEqual(payload["status"], "partial")
+        self.assertEqual(payload["completed_count"], 1)
+        self.assertEqual(payload["failed_count"], 1)
+        self.assertEqual(payload["results"][1]["status"], "error")
+        self.assertIn("Unsupported OCR input", payload["results"][1]["error"])
+
+    @patch("main.load_dotenv")
+    def test_ocr_endpoint_requires_schema_for_kie_schema_mode(self, load_dotenv_mock):
+        with TestClient(main.app) as client:
+            response = client.post(
+                "/ocr",
+                files=[("files", ("paper.pdf", b"%PDF-1.7", "application/pdf"))],
+                data={"mode": "kie_schema"},
+            )
+
+        load_dotenv_mock.assert_called_once()
+        self.assertEqual(response.status_code, 422)
+        self.assertIn("schema_json", response.json()["detail"])
+
+    @patch("main.load_dotenv")
+    def test_ocr_endpoint_rejects_unknown_mode(self, load_dotenv_mock):
+        with TestClient(main.app) as client:
+            response = client.post(
+                "/ocr",
+                files=[("files", ("paper.pdf", b"%PDF-1.7", "application/pdf"))],
+                data={"mode": "figure_captioning"},
+            )
+
+        load_dotenv_mock.assert_called_once()
+        self.assertEqual(response.status_code, 422)
 
     def test_require_env_exits_when_missing(self):
         with patch.dict("os.environ", {}, clear=True):

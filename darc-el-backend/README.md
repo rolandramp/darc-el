@@ -36,6 +36,7 @@ docker compose up -d --build --force-recreate darc-el-backend
 - `POST /llm/default-model` sends a prompt to the configured default model.
 - `POST /download` triggers literature download processing.
 - `POST /upload` ingests uploaded documents.
+- `POST /ocr` transcribes PDFs and images with OvisOCR3 (does not write to Neo4j).
 - `GET /documents` lists ingested documents.
 - `DELETE /documents/{file_name}` deletes all ingested records for a file name.
 
@@ -80,6 +81,52 @@ The upload response now reports per-file outcomes in `files` with `status` value
 file succeeds and one or more files fail.
 
 The current Neo4j connection used by the app inside Docker is `bolt://darc-el-neo4j-kg:7687`, with credentials controlled by `NEO4J_USER` and `NEO4J_PASS`.
+
+## OCR
+
+`POST /ocr` runs uploaded PDFs or images through
+[`ATH-MaaS/OvisOCR3`](https://huggingface.co/ATH-MaaS/OvisOCR3), a 0.8B
+Qwen3.5 vision-language model served by llama.cpp in its own container.
+
+Request (multipart/form-data):
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `files` | yes | One or more PDF, PNG, JPEG, WEBP, or TIFF files. |
+| `mode` | no | `markdown` (default), `plain`, `structured`, `layout`, `kie_open`, `kie_schema`. |
+| `pages` | no | PDF page selector such as `1-3,7`. Defaults to every page. |
+| `schema_json` | only for `kie_schema` | JSON schema definition to fill. |
+
+Each page is rasterised with pypdfium2 at 200 DPI, downscaled if needed to stay
+within the 4096-image-token budget, and sent as a single-image chat completion.
+`mode` selects one of the task prompts vendored in
+[`src/darc-el/core/ocr_prompts.py`](src/darc-el/core/ocr_prompts.py) from the
+model repository. Responses report `finish_reason` per page so truncated
+generations are visible.
+
+`schema_json` for `kie_schema` must be a real JSON Schema document
+(`{"type": "object", "properties": {...}}`). A flat `{"field": "string"}` map is
+not a schema and the model will copy the type names into its output. Output is
+returned as raw model text with no JSON repair or validation, matching the model
+card: if a mode asks for JSON, check it downstream.
+
+The model is not part of the default compose stack. Start it first:
+
+```bash
+docker compose --profile ocr up -d darc-el-ocr-backend
+```
+
+Without it, `POST /ocr` returns a per-file error explaining that the container is
+unreachable. The OCR model registration lives in
+[`../config/llm_models.yaml`](../config/llm_models.yaml) as
+`ATH-MaaS/OvisOCR3-GGUF:Q4_K_M` and appears in `GET /llm/status`.
+
+### llama.cpp caveat
+
+The OCR container starts llama.cpp with `--no-mmproj-offload`, which keeps the
+vision encoder on CPU. CUDA flash attention produces degraded Qwen3.5/Qwen3-VL
+image embeddings (llama.cpp issue #29629), which changes OCR output on
+table-heavy pages. Do not remove that flag to "speed up" OCR.
 
 ## Document Management
 

@@ -9,7 +9,15 @@ services:
     env_file:
       - .env
     healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
+      # python:slim has no curl; probe the endpoint with the interpreter that
+      # is actually in the image (same approach as the UI healthcheck).
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=5)",
+        ]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -83,6 +91,58 @@ services:
       timeout: 5s
       retries: 5
       start_period: 600s
+  darc-el-ocr-backend:
+    # OCR is a separate profile on purpose: two llama.cpp servers competing for
+    # the same GPU can exhaust VRAM on small cards. Start it explicitly with
+    # `docker compose --profile ocr up -d darc-el-ocr-backend`.
+    profiles: ["ocr"]
+    build:
+      context: ./dockerimage/ocr
+      dockerfile: Dockerfile
+      args:
+        LLAMA_CPP_IMAGE: ${OCR_LLAMA_CPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda}
+    container_name: darc-el-ocr-llm
+    restart: unless-stopped
+    ports:
+      - "8200:8080"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: ["gpu"]
+    volumes:
+      - darc-el-ocr-models:/root/.cache/llama.cpp
+    environment:
+      - HF_HOME=/root/.cache/llama.cpp
+    command:
+      - "-hf"
+      - "prithivMLmods/ATH-MaaS-OvisOCR3-GGUF:Q4_K_M"
+      # Vision tower stays on CPU: CUDA flash attention corrupts Qwen3.5 image
+      # embeddings (llama.cpp issue #29629). See dockerimage/ocr/README.md.
+      - "--no-mmproj-offload"
+      - "--jinja"
+      - "-c"
+      - "32768"
+      # llama.cpp warns that Qwen-VL grounding accuracy degrades below 1024 image
+      # tokens. A 200 DPI page lands near 3800, so this only lifts very small
+      # inputs; it never fights the 4096 cap.
+      - "--image-min-tokens"
+      - "1024"
+      - "--image-max-tokens"
+      - "4096"
+      - "--port"
+      - "8080"
+      - "--host"
+      - "0.0.0.0"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # First start downloads ~750 MB of weights into the volume.
+      start_period: 600s
   darc-el-llama-cpp-backend:
     profiles: ["gpu"]
     build:
@@ -120,3 +180,4 @@ volumes:
   darc-el-neo4j-data:
   darc-el-neo4j-logs:
   darc-el-llamacpp-models:
+  darc-el-ocr-models:

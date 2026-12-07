@@ -44,12 +44,13 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
 
 - UI pages for home, monitor, document management, and model interaction
 - Document upload parsing, chunking, Neo4j ingestion, and document deletion workflows
+- OCR for PDFs and images through OvisOCR3 (plain text, Markdown, structured/layout JSON, key-value JSON)
 - Prompting through the default-model endpoint with provider routing via the shared model registry
 - Runtime observability through health and status endpoints exposed to the UI
 
 ## System Architecture
 
-DARC-EL runs as a compose-managed multi-service stack. The backend orchestrates document upload and ingestion, document management operations, and LLM provider routing through a shared registry configured in `config/llm_models.yaml`, while the Django UI consumes backend APIs for monitoring and interaction workflows.
+DARC-EL runs as a compose-managed multi-service stack. The backend orchestrates document upload and ingestion, OCR transcription, document management operations, and LLM provider routing through a shared registry configured in `config/llm_models.yaml`, while the Django UI consumes backend APIs for monitoring and interaction workflows.
 
 The diagram below shows the deployment topology and service boundaries.
 
@@ -63,6 +64,7 @@ flowchart TD
         KG[neo4j-kg\nNeo4j Graph]
         OLL[ollama-backend\nContainer: ollama-llm]
         LLAMA[llama-cpp-backend\nContainer: llama-cpp-llm\nGPU profile optional]
+        OCR[darc-el-ocr-backend\nContainer: darc-el-ocr-llm\nOvisOCR3 0.8B\nOCR profile]
     end
 
     OR[OpenRouter Cloud]
@@ -73,6 +75,7 @@ flowchart TD
     API -->|bolt://darc-el-neo4j-kg:7687| KG
     API -->|Ollama model calls| OLL
     API -->|llama.cpp model calls| LLAMA
+    API -->|POST /ocr| OCR
     API -->|openrouter provider calls| OR
 ```
 
@@ -91,6 +94,9 @@ flowchart TD
 	DOC -->|GET /documents| NEO[(Neo4j Graph)]
     DOC -->|DELETE /documents/:file_name\ndelete all matching file_name| NEO
 	DOC -->|ingest records| NEO
+
+	API -->|POST /ocr| OCRS[OcrService]
+	OCRS -->|rasterise PDF, cap image tokens| OCRP[OvisOCR3 Provider\nllama.cpp multimodal]
 
 	API -->|POST /llm/default-model| LLM
 	LLM --> OLLP[Ollama Provider]
@@ -151,6 +157,19 @@ To start up everthing with GPU:
 docker compose --profile gpu up -d
 ```
 
+To start the OCR service (OvisOCR3, separate profile so it does not compete with
+the Ministral container for VRAM):
+
+```bash
+docker compose --profile ocr up -d darc-el-ocr-backend
+# or: make ocr-up
+```
+
+The first start downloads roughly 750 MB of weights into the `darc-el-ocr-models`
+volume, so allow up to a few minutes before `GET /health` on port 8200 responds.
+The backend does not depend on this profile; `POST /ocr` returns an actionable
+error until the container is running.
+
 ## 4. Verify Output
 
 After starting the stack, verify UI and service functionality:
@@ -168,6 +187,7 @@ After starting the stack, verify UI and service functionality:
 - Neo4j Browser: http://localhost:7474
 - Neo4j Bolt: bolt://localhost:7687
 - Ollama API: http://localhost:6543
+- OCR API (OvisOCR3, `ocr` profile): http://localhost:8200
 
 For backend endpoints, LLM client configuration, upload behavior, linting, and upload test scripts, see [`darc-el-backend/README.md`](darc-el-backend/README.md).
 
