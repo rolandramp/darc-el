@@ -23,6 +23,12 @@ from pydantic import BaseModel, Field
 from service.analysis_methods import MethodBuilder
 from service.analysis_run_service import AnalysisRunService
 from service.analysis_store import AnalysisStore
+from service.benchmark_service import (
+    BenchmarkReport,
+    BenchmarkService,
+    documents_to_csv,
+    rows_to_csv,
+)
 from service.document_service import (  # type: ignore[import-not-found]
     DocumentService,
     UnsupportedDocumentTypeError,
@@ -39,7 +45,7 @@ from service.ocr_service import (
     UnsupportedOcrInputError,
     describe_ocr_unavailable,
 )
-from service.prompt_set_service import resolve_prompts_dir
+from service.prompt_set_service import excluded_dois, load_prompt_sets, resolve_prompts_dir
 from service.prompt_trial_service import PromptTrialRequest, PromptTrialService
 from service.property_asker import PropertyAsker
 from service.rendition_index_service import RenditionIndexService
@@ -1012,3 +1018,58 @@ async def index_renditions(request: Request, payload: RenditionIndexRequest) -> 
         "summary": counts,
         "outcomes": [outcome.model_dump(mode="json") for outcome in outcomes],
     }
+
+
+class BenchmarkRequest(BaseModel):
+    run_ids: list[str] | None = Field(
+        default=None,
+        description="Runs to score; empty = the newest completed run per method x Rendition x model.",
+    )
+
+
+def build_benchmark_service(store: AnalysisStore) -> BenchmarkService:
+    truth = _server_ground_truth()
+    if truth is None:
+        raise FileNotFoundError(f"no Ground Truth at {resolve_ground_truth_path()}")
+    excluded = excluded_dois(load_prompt_sets(resolve_prompts_dir()).values())
+    return BenchmarkService(store, truth, excluded)
+
+
+@router.post(
+    "/benchmark",
+    summary="Benchmark Analysis Runs against the Ground Truth",
+    description=(
+        "Scores each run x Property: Reported precision/recall/F1/accuracy, value precision and "
+        "recall within ±5 % (Overpotential, Stability), and the unverified-evidence rate. "
+        "Few-shot example Documents are left out. `?format=csv` returns the metrics table, "
+        "`?format=documents.csv` the per-Document scores."
+    ),
+    responses={
+        400: {"description": "Unknown run or nothing to benchmark."},
+        404: {"description": "No Ground Truth file."},
+        502: {"description": "Neo4j failed."},
+    },
+)
+def benchmark_runs(payload: BenchmarkRequest, format: str = "json") -> Any:
+    if format not in {"json", "csv", "documents.csv"}:
+        raise HTTPException(status_code=400, detail="format must be json, csv or documents.csv")
+
+    def score(store: AnalysisStore) -> BenchmarkReport:
+        try:
+            service = build_benchmark_service(store)
+            return service.benchmark(payload.run_ids or service.latest_run_ids())
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    report = _with_store(score)
+    if format == "json":
+        return report.model_dump(mode="json")
+    content = rows_to_csv(report) if format == "csv" else documents_to_csv(report)
+    name = "benchmark.csv" if format == "csv" else "benchmark_documents.csv"
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )

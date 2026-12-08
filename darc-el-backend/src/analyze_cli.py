@@ -8,6 +8,7 @@ Examples (from darc-el-backend/, with the gpu compose profile up):
     python src/analyze_cli.py index --rendition ocr --embed-base-url http://localhost:8201
     python src/analyze_cli.py run --method retrieval --rendition ocr \\
         --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
+    python src/analyze_cli.py benchmark --latest
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 PACKAGE_ROOT = Path(__file__).resolve().parent / "darc-el"
@@ -139,6 +141,29 @@ def build_parser() -> argparse.ArgumentParser:
     index.add_argument("--dois", default="", help="Comma-separated DOIs (default: every Document)")
     index.add_argument("--overwrite", action="store_true", help="Re-index indexed Documents")
     index.add_argument("--llm-config-path", default=str(REPO_ROOT / "config" / "llm_models.yaml"))
+
+    benchmark = commands.add_parser(
+        "benchmark", help="Score Analysis Runs against the Ground Truth"
+    )
+    _add_common(benchmark)
+    benchmark.add_argument("--runs", default="", help="Comma-separated run ids (default: --latest)")
+    benchmark.add_argument(
+        "--latest",
+        action="store_true",
+        help="The newest completed run per method x Rendition x model",
+    )
+    benchmark.add_argument("--prompts-dir", default=str(REPO_ROOT / "config" / "prompts"))
+    benchmark.add_argument(
+        "--neo4j-uri",
+        default="bolt://localhost:7687",
+        help="Neo4j holding the runs (user/password from NEO4J_USER/NEO4J_PASS or .env)",
+    )
+    benchmark.add_argument(
+        "--out",
+        default=str(REPO_ROOT / "extracted" / "benchmarks"),
+        help="Folder for benchmark_<time>.json, .csv and _documents.csv",
+    )
+    benchmark.add_argument("--json", action="store_true", help="Print the full report as JSON")
     return parser
 
 
@@ -432,6 +457,49 @@ def cmd_index(args: argparse.Namespace) -> int:
     return 1 if failed else 0
 
 
+def cmd_benchmark(args: argparse.Namespace) -> int:
+    from service.benchmark_service import (
+        BenchmarkService,
+        documents_to_csv,
+        format_report,
+        rows_to_csv,
+    )
+    from service.neo4j_analysis_store import Neo4jAnalysisStore
+    from service.prompt_set_service import excluded_dois, load_prompt_sets
+
+    truth = _load_ground_truth(args.ground_truth)
+    if truth is None:
+        return 2
+    try:
+        store = Neo4jAnalysisStore(_connection(args))
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    try:
+        service = BenchmarkService(
+            store, truth, excluded_dois(load_prompt_sets(args.prompts_dir).values())
+        )
+        run_ids = _split(args.runs) or service.latest_run_ids()
+        report = service.benchmark(run_ids)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    finally:
+        _close(store)
+
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    base = out / f"benchmark_{stamp}"
+    base.with_suffix(".json").write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    base.with_suffix(".csv").write_text(rows_to_csv(report), encoding="utf-8")
+    Path(f"{base}_documents.csv").write_text(documents_to_csv(report), encoding="utf-8")
+    print(report.model_dump_json(indent=2) if args.json else format_report(report))
+    print()
+    print(f"Report: {base.with_suffix('.json')}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -442,6 +510,7 @@ def main(argv: list[str] | None = None) -> int:
         "trial": cmd_trial,
         "run": cmd_run,
         "index": cmd_index,
+        "benchmark": cmd_benchmark,
     }
     return commands[args.command](args)
 
