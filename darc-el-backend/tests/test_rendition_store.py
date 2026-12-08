@@ -1,0 +1,86 @@
+import tempfile
+import unittest
+from pathlib import Path
+
+from core.property_analysis import Rendition
+from service.rendition_store import Page, RenditionStore, cut_back_matter, split_pages
+
+from tests.fakes import markdown
+
+
+class SplitPagesTest(unittest.TestCase):
+    def test_pages_without_frontmatter_and_title(self):
+        pages = split_pages(markdown({1: "Intro text.", 2: "Results: η = 300 mV."}))
+        self.assertEqual(
+            [(p.number, p.text) for p in pages], [(1, "Intro text."), (2, "Results: η = 300 mV.")]
+        )
+
+    def test_no_page_markers_gives_no_pages(self):
+        self.assertEqual(split_pages("just text"), [])
+
+
+def pages(*texts):
+    return [Page(number=i, text=t) for i, t in enumerate(texts, start=1)]
+
+
+class CutBackMatterTest(unittest.TestCase):
+    def test_cuts_from_heading_in_second_half(self):
+        kept, start = cut_back_matter(
+            pages("a", "b", "c", "conclusion text\n## Acknowledgements\nthanks", "[1] ref")
+        )
+        self.assertEqual(start, 4)
+        self.assertEqual([p.text for p in kept], ["a", "b", "c", "conclusion text"])
+
+    def test_plain_line_heading_as_written_by_pypdf(self):
+        kept, start = cut_back_matter(pages("a", "b", "Notes and references\n1 A. Author"))
+        self.assertEqual(start, 3)
+        self.assertEqual(len(kept), 2)
+
+    def test_heading_at_page_start_drops_the_page(self):
+        kept, _ = cut_back_matter(pages("a", "b", "References\n[1] x"))
+        self.assertEqual([p.number for p in kept], [1, 2])
+
+    def test_heading_in_first_half_is_ignored(self):
+        kept, start = cut_back_matter(pages("References\nfront", "b", "c", "d"))
+        self.assertIsNone(start)
+        self.assertEqual(len(kept), 4)
+
+    def test_word_inside_sentence_is_not_a_heading(self):
+        kept, start = cut_back_matter(pages("a", "see the references for details"))
+        self.assertIsNone(start)
+
+
+class RenditionStoreTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        ocr = self.root / "ocr"
+        ocr.mkdir()
+        (ocr / "10.1039_D3MH02090H.md").write_text(
+            markdown({1: "a", 2: "", 3: "c", 4: "References\n[1]"}), encoding="utf-8"
+        )
+        (ocr / "10.21203_rs.3.rs-9014110_v1.md").write_text(markdown({1: "x"}), encoding="utf-8")
+        (ocr / "notes.md").write_text("not a paper", encoding="utf-8")
+        self.store = RenditionStore(
+            root=self.root,
+            doi_overrides={"10.21203_rs.3.rs-9014110_v1": "10.21203/rs.3.rs-9014110/v1"},
+        )
+
+    def test_available_maps_dois_to_files(self):
+        available = self.store.available(Rendition.OCR)
+        self.assertEqual(set(available), {"10.1039/d3mh02090h", "10.21203/rs.3.rs-9014110/v1"})
+        self.assertEqual(self.store.available(Rendition.PYPDF), {})
+
+    def test_read_drops_empty_pages_and_back_matter(self):
+        document = self.store.read("10.1039/D3MH02090H", Rendition.OCR)
+        self.assertEqual([p.number for p in document.pages], [1, 3])
+        self.assertEqual(document.back_matter_from, 4)
+
+    def test_read_missing_rendition(self):
+        with self.assertRaises(FileNotFoundError):
+            self.store.read("10.1039/D3MH02090H", Rendition.PYPDF)
+
+
+if __name__ == "__main__":
+    unittest.main()

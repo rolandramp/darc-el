@@ -8,6 +8,7 @@ from typing import Any
 
 from core.completion_text import extract_completion_text
 from core.document_ingestion import DocumentIngestionRecord
+from core.doi import load_doi_overrides, resolve_doi_overrides_path
 from core.download_request import DownloadRequest
 from core.extraction import BatchExtractionRequest, ExtractionMethod, FileOutcome
 from core.ocr_request import OcrMode
@@ -19,12 +20,17 @@ from service.document_service import (  # type: ignore[import-not-found]
 )
 from service.download_service import ZoteroDownloadService
 from service.embedding_service import EmbeddingService
+from service.ground_truth_service import load_ground_truth, resolve_ground_truth_path
 from service.markdown_extraction_service import MarkdownExtractionService
 from service.ocr_service import (
     OcrService,
     UnsupportedOcrInputError,
     describe_ocr_unavailable,
 )
+from service.prompt_set_service import resolve_prompts_dir
+from service.prompt_trial_service import PromptTrialRequest, PromptTrialService
+from service.property_asker import PropertyAsker
+from service.rendition_store import RenditionStore
 from starlette.concurrency import run_in_threadpool
 
 router = APIRouter()
@@ -654,3 +660,53 @@ async def extract_batch(request: Request, payload: BatchExtractionRequest) -> di
 )
 def extract_status(request: Request) -> dict[str, Any]:
     return dict(request.app.state.extraction_status)
+
+
+def build_prompt_trial_service(request: Request) -> PromptTrialService:
+    """Prompt Trial wiring from the server's configured paths and LLM registry."""
+    llm_client_service = request.app.state.llm_client_service
+
+    def asker_factory(model: str | None) -> PropertyAsker:
+        name = model or llm_client_service.default_model
+        return PropertyAsker(llm_client_service.get_client(model_name=name), name)
+
+    ground_truth_path = resolve_ground_truth_path()
+    return PromptTrialService(
+        store=RenditionStore(
+            root=_resolve_under_root(
+                EXTRACTION_OUTPUT_ROOT_ENV, DEFAULT_EXTRACTION_OUTPUT_ROOT, "", "output root"
+            ),
+            doi_overrides=load_doi_overrides(resolve_doi_overrides_path()),
+        ),
+        prompts_dir=resolve_prompts_dir(),
+        asker_factory=asker_factory,
+        ground_truth=load_ground_truth(ground_truth_path) if ground_truth_path.exists() else None,
+    )
+
+
+@router.post(
+    "/analysis/trial",
+    summary="Prompt Trial",
+    description=(
+        "Runs one Prompt Set on one Document's Markdown Rendition and returns the Property "
+        "Finding next to the Ground Truth, with the answer for every page. Nothing is stored. "
+        "Use it to tailor the Prompt Sets in config/prompts/."
+    ),
+    response_description="Finding, expected Ground Truth values and per-page answers.",
+    responses={
+        400: {"description": "Unknown method or invalid Prompt Set."},
+        404: {"description": "The Document has no Markdown Rendition of that kind."},
+        502: {"description": "The chat model could not be reached or gave no usable answer."},
+    },
+)
+async def prompt_trial(request: Request, payload: PromptTrialRequest) -> dict[str, Any]:
+    try:
+        service = build_prompt_trial_service(request)
+        result = await run_in_threadpool(service.run, payload)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Prompt Trial failed: {exc}") from exc
+    return result.model_dump(mode="json")

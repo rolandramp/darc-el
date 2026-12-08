@@ -1,0 +1,214 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import api
+from api import routes
+from core.property_analysis import AnalysisMethod, Property, Rendition
+from fastapi.testclient import TestClient
+from service.ground_truth_service import parse_ground_truth_rows
+from service.prompt_trial_service import (
+    PromptTrialRequest,
+    PromptTrialService,
+    format_trial,
+)
+from service.property_asker import PropertyAsker
+from service.rendition_store import RenditionStore
+
+import analyze_cli
+import main
+from tests.fakes import FakeChatClient, last_passage, markdown
+from tests.paths import REPO_ROOT
+
+PROMPTS_DIR = REPO_ROOT / "config" / "prompts"
+LLM_CONFIG_PATH = REPO_ROOT / "config" / "llm_models.yaml"
+
+GROUND_TRUTH = parse_ground_truth_rows(
+    [
+        ("doi", "Material", "Overpotential (mV)", "Stability test (h)", "Economic Viability"),
+        ("10.1039/D3MH02090H", "S-FeCo", 310, 275, None),
+        (None, "S-Co", 333, None, None),
+    ]
+)
+
+
+def reply(messages, _):
+    if "PAGE-2" in last_passage(messages):
+        return {
+            "reported": True,
+            "values": [
+                {
+                    "evidence": "overpotential of 310 mV",
+                    "quantity": "overpotential_mV",
+                    "value": 310,
+                    "unit": "mV",
+                    "material": "S-FeCo",
+                    "conditions": "10 mA cm-2",
+                }
+            ],
+        }
+    return {"reported": False, "values": []}
+
+
+class TrialFixture(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / "ocr").mkdir()
+        (self.root / "ocr" / "10.1039_D3MH02090H.md").write_text(
+            markdown(
+                {
+                    1: "PAGE-1 introduction",
+                    2: "PAGE-2 S-FeCo shows an overpotential of 310 mV at 10 mA cm-2.",
+                    3: "PAGE-3 conclusion",
+                    4: "References\n[1] someone",
+                }
+            ),
+            encoding="utf-8",
+        )
+        self.client = FakeChatClient(reply)
+
+    def service(self):
+        return PromptTrialService(
+            store=RenditionStore(root=self.root),
+            prompts_dir=PROMPTS_DIR,
+            asker_factory=lambda model: PropertyAsker(self.client, model or "default-model"),
+            ground_truth=GROUND_TRUTH,
+        )
+
+
+class PromptTrialServiceTest(TrialFixture):
+    def test_trial_compares_with_ground_truth(self):
+        result = self.service().run(
+            PromptTrialRequest(doi="10.1039/D3MH02090H", property=Property.OVERPOTENTIAL)
+        )
+        self.assertEqual(result.doi, "10.1039/d3mh02090h")
+        self.assertEqual(result.model, "default-model")
+        self.assertRegex(result.prompt_version, r"^v1\+")
+        self.assertEqual(result.back_matter_from, 4)
+        self.assertEqual([p.page for p in result.pages], [1, 2, 3])
+        self.assertTrue(result.finding.reported)
+        self.assertTrue(result.finding.verified)
+        self.assertEqual(result.expected.values, {"overpotential_mV": [310.0, 333.0]})
+        self.assertFalse(result.used_as_example)
+
+        report = format_trial(result)
+        self.assertIn("✓ p2 overpotential_mV = 310 mV", report)
+        self.assertIn("overpotential_mV: 310, 333", report)
+
+    def test_property_without_ground_truth_column(self):
+        result = self.service().run(
+            PromptTrialRequest(doi="10.1039/d3mh02090h", property=Property.ACTIVATION_ENERGY)
+        )
+        self.assertFalse(result.expected.known)
+        self.assertIn("no column", format_trial(result))
+
+    def test_retrieval_not_available_yet(self):
+        with self.assertRaises(ValueError):
+            self.service().run(
+                PromptTrialRequest(
+                    doi="10.1039/d3mh02090h",
+                    property=Property.OVERPOTENTIAL,
+                    method=AnalysisMethod.RETRIEVAL,
+                )
+            )
+
+    def test_missing_rendition(self):
+        with self.assertRaises(FileNotFoundError):
+            self.service().run(
+                PromptTrialRequest(
+                    doi="10.1039/d3mh02090h",
+                    property=Property.OVERPOTENTIAL,
+                    rendition=Rendition.PYPDF,
+                )
+            )
+
+
+class PromptTrialRouteTest(TrialFixture):
+    def setUp(self):
+        super().setUp()
+        api.initialize_app_state(main.app, main.load_llm_registry_config(str(LLM_CONFIG_PATH)))
+        for target in (
+            patch("main.load_dotenv"),
+            patch.object(routes, "build_prompt_trial_service", lambda request: self.service()),
+        ):
+            target.start()
+            self.addCleanup(target.stop)
+        self.http = TestClient(main.app)
+
+    def test_trial_endpoint(self):
+        response = self.http.post(
+            "/analysis/trial", json={"doi": "10.1039/D3MH02090H", "property": "overpotential"}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertTrue(body["finding"]["reported"])
+        self.assertTrue(body["finding"]["verified"])
+        self.assertEqual(body["expected"]["values"], {"overpotential_mV": [310.0, 333.0]})
+
+    def test_missing_rendition_is_404(self):
+        response = self.http.post(
+            "/analysis/trial",
+            json={"doi": "10.1039/D3MH02090H", "property": "overpotential", "rendition": "pypdf"},
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_unknown_property_is_422(self):
+        response = self.http.post(
+            "/analysis/trial", json={"doi": "10.1039/D3MH02090H", "property": "activity"}
+        )
+        self.assertEqual(response.status_code, 422)
+
+    def test_model_failure_is_502(self):
+        self.client = FakeChatClient(lambda messages, n: "not json")
+        response = self.http.post(
+            "/analysis/trial", json={"doi": "10.1039/D3MH02090H", "property": "overpotential"}
+        )
+        self.assertEqual(response.status_code, 502)
+
+
+class AnalyzeCliTest(TrialFixture):
+    def test_trial_command(self):
+        with (
+            patch.object(
+                analyze_cli,
+                "_asker_factory",
+                lambda args: lambda model: PropertyAsker(self.client, "cli-model"),
+            ),
+            patch.object(analyze_cli, "_load_ground_truth", lambda path: GROUND_TRUTH),
+            patch("builtins.print") as printed,
+        ):
+            code = analyze_cli.main(
+                [
+                    "trial",
+                    "--doi",
+                    "10.1039/D3MH02090H",
+                    "--property",
+                    "overpotential",
+                    "--extracted-root",
+                    str(self.root),
+                    "--prompts-dir",
+                    str(PROMPTS_DIR),
+                ]
+            )
+        self.assertEqual(code, 0)
+        output = "\n".join(str(call.args[0]) for call in printed.call_args_list if call.args)
+        self.assertIn("cli-model", output)
+        self.assertIn("overpotential_mV: 310, 333", output)
+
+    def test_documents_command(self):
+        with (
+            patch.object(analyze_cli, "_load_ground_truth", lambda path: GROUND_TRUTH),
+            patch("builtins.print") as printed,
+        ):
+            code = analyze_cli.main(["documents", "--extracted-root", str(self.root)])
+        self.assertEqual(code, 0)
+        rows = [str(call.args[0]) for call in printed.call_args_list if call.args]
+        self.assertTrue(rows[1].startswith("10.1039/d3mh02090h"))
+        self.assertIn("yes", rows[1])
+
+
+if __name__ == "__main__":
+    unittest.main()

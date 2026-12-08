@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
 
 import yaml
+
+DOI_OVERRIDES_PATH_ENV = "DOI_OVERRIDES_PATH"
+DEFAULT_DOI_OVERRIDES_PATH = "/app/config/doi_overrides.yaml"
 
 _DOI_PREFIX = re.compile(r"^10\.\d{4,9}$")
 _RESOLVER_PREFIX = re.compile(r"^(?:https?://)?(?:dx\.)?doi\.org/|^doi:\s*", re.IGNORECASE)
@@ -36,6 +40,10 @@ def doi_from_file_stem(stem: str, overrides: Mapping[str, str] | None = None) ->
     if not sep or not _DOI_PREFIX.match(prefix):
         raise ValueError(f"file name does not start with a DOI: {stem!r}")
     return normalize_doi(f"{prefix}/{suffix}")
+
+
+def resolve_doi_overrides_path() -> Path:
+    return Path(os.getenv(DOI_OVERRIDES_PATH_ENV, "").strip() or DEFAULT_DOI_OVERRIDES_PATH)
 
 
 def load_doi_overrides(path: str | Path) -> dict[str, str]:
