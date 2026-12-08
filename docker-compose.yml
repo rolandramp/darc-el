@@ -13,6 +13,11 @@ services:
       # EXTRACTION_SOURCE_ROOT, Markdown is written under EXTRACTION_OUTPUT_ROOT.
       - ./data:/app/data:ro
       - ./extracted:/app/extracted
+      # Property Analysis: Prompt Sets and DOI overrides are read on every request,
+      # so tailoring a prompt needs no image rebuild. The Ground Truth comes from
+      # /app/data/Literature_search.xlsx (GROUND_TRUTH_PATH).
+      - ./config/prompts:/app/config/prompts:ro
+      - ./config/doi_overrides.yaml:/app/config/doi_overrides.yaml:ro
     healthcheck:
       # python:slim has no curl; probe the endpoint with the interpreter that
       # is actually in the image (same approach as the UI healthcheck).
