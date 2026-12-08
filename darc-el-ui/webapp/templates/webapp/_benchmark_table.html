@@ -1,0 +1,43 @@
+<div class="table-wrap">
+    <table class="data-table numbers">
+        <thead>
+            <tr>
+                <th>Method / Rendition</th>
+                <th>Property</th>
+                <th title="Scored Documents">Docs</th>
+                <th title="Documents without a Finding (the analysis failed)">Missing</th>
+                <th title="Reported: precision">P</th>
+                <th title="Reported: recall">R</th>
+                <th title="Reported: F1">F1</th>
+                <th title="Reported: accuracy">Acc</th>
+                <th title="Share of Documents where the run says reported">Found</th>
+                <th title="Found values within ±5 % of a Ground Truth value">Value P</th>
+                <th title="Distinct Ground Truth values that were found">Value R</th>
+                <th title="Share of evidence quotes not found in the text">Unverified</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in rows %}
+            <tr>
+                <td><a href="{% url 'analysis_run' row.run_id %}">{{ row.method }}/{{ row.rendition }}</a></td>
+                <td>{{ row.property }}</td>
+                <td>{{ row.documents }}</td>
+                <td>{{ row.missing }}</td>
+                <td>{{ row.precision|floatformat:2|default:"-" }}</td>
+                <td>{{ row.recall|floatformat:2|default:"-" }}</td>
+                <td>{{ row.f1|floatformat:2|default:"-" }}</td>
+                <td>{{ row.accuracy|floatformat:2|default:"-" }}</td>
+                <td>{{ row.found_rate|floatformat:2|default:"-" }}</td>
+                <td>{{ row.value_precision|floatformat:2|default:"-" }}</td>
+                <td>{{ row.value_recall|floatformat:2|default:"-" }}</td>
+                <td>{{ row.unverified_rate|floatformat:2|default:"-" }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+<p class="note">
+    "-" means not measurable: no Ground Truth column for the Property (found rate only), or no
+    positive or negative case among the scored Documents. Hover a column header for its meaning.
+    {% if report.excluded_dois %}Few-shot example sources are not scored: {{ report.excluded_dois|join:", " }}.{% endif %}
+</p>

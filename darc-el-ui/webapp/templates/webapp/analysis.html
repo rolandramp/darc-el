@@ -1,0 +1,214 @@
+{% extends "webapp/base.html" %}
+
+{% block title %}DARC-EL UI Analysis{% endblock %}
+
+{% block head %}{% if refresh_seconds %}<meta http-equiv="refresh" content="{{ refresh_seconds }}">{% endif %}{% endblock %}
+
+{% block content %}
+<h1>Property Analysis</h1>
+<p>
+    Find Overpotential, Activation Energy, Stability and Economic Viability in the papers with two
+    Analysis Methods, and benchmark the results against the Ground Truth.
+    {% if refresh_seconds %}This page reloads every {{ refresh_seconds }} s while work is running.{% endif %}
+</p>
+
+{% for message in messages %}
+<section class="card notice">
+    <p class="{% if message.tags == 'error' %}error{% else %}success{% endif %}">{{ message }}</p>
+</section>
+{% endfor %}
+{% if action_error %}
+<section class="card notice"><p class="error">{{ action_error }}</p></section>
+{% endif %}
+
+<section class="card">
+    <div class="title-row">
+        <span>Pipeline</span>
+        <span class="pill">GET /pipeline/status</span>
+    </div>
+    {% if pipeline_status_error %}
+    <p class="error">{{ pipeline_status_error }}</p>
+    {% elif pipeline_status %}
+    <div class="kv-list">
+        <div class="kv-item">
+            <span class="kv-key">State</span>
+            <span class="status-badge {% if pipeline_status.state == 'completed' %}status-ok{% elif pipeline_status.state == 'failed' %}status-fail{% else %}status-warn{% endif %}">{{ pipeline_status.state }}</span>
+        </div>
+        {% if pipeline_status.pipeline_id %}
+        <div class="kv-item"><span class="kv-key">Pipeline</span><span class="kv-value">{{ pipeline_status.pipeline_id }} · started {{ pipeline_status.started_at|slice:":19" }}{% if pipeline_status.finished_at %} · finished {{ pipeline_status.finished_at|slice:":19" }}{% endif %}</span></div>
+        {% endif %}
+        {% if pipeline_status.state == 'running' %}
+        <div class="kv-item">
+            <span class="kv-key">Stage</span>
+            <span class="kv-value">{{ pipeline_status.stage }}{% if pipeline_status.total %}: {{ pipeline_status.done }} / {{ pipeline_status.total }}{% endif %}{% if pipeline_status.current %} · {{ pipeline_status.current }}{% endif %}</span>
+        </div>
+        {% if pipeline_status.total %}
+        <progress class="progress" value="{{ pipeline_status.done }}" max="{{ pipeline_status.total }}"></progress>
+        {% endif %}
+        {% endif %}
+        {% if pipeline_status.message %}
+        <div class="kv-item"><span class="kv-key">Message</span><span class="kv-value">{{ pipeline_status.message }}</span></div>
+        {% endif %}
+    </div>
+
+    {% if pipeline_status.stages %}
+    <h3 class="section-title">Stages</h3>
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead><tr><th>Stage</th><th>State</th><th>Result</th></tr></thead>
+            <tbody>
+                {% for stage in pipeline_status.stages %}
+                <tr>
+                    <td>{{ stage.name }}</td>
+                    <td><span class="status-badge {% if stage.state == 'completed' %}status-ok{% elif stage.state == 'failed' %}status-fail{% else %}status-warn{% endif %}">{{ stage.state }}</span></td>
+                    <td>{{ stage.message|default:"-" }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+
+    {% if pipeline_status.state == 'running' %}
+    <form method="post" class="inline-form form-actions">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="cancel_pipeline">
+        <button class="btn btn-danger" type="submit">Cancel pipeline</button>
+    </form>
+    {% endif %}
+    {% endif %}
+
+    {% if analysis_status.state == 'running' %}
+    <p class="note">
+        Analysis Run {{ analysis_status.run_id }} ({{ analysis_status.method }}/{{ analysis_status.rendition }})
+        is running: {{ analysis_status.done }} / {{ analysis_status.total }}{% if analysis_status.current %} · {{ analysis_status.current }}{% endif %}.
+    </p>
+    {% endif %}
+</section>
+
+{% if pipeline_benchmark %}
+<section class="card spaced">
+    <div class="title-row">
+        <span>Benchmark of the last pipeline</span>
+        <span class="pill">{{ pipeline_benchmark.created_at|slice:":19" }}</span>
+    </div>
+    {% include "webapp/_benchmark_table.html" with rows=pipeline_benchmark.rows report=pipeline_benchmark %}
+</section>
+{% endif %}
+
+<section class="card spaced">
+    <div class="title-row">
+        <span>Start the pipeline</span>
+        <span class="pill">POST /pipeline</span>
+    </div>
+    <p class="note">
+        Text Extraction → indexing → one Analysis Run per method × Rendition → Benchmark. Existing Markdown,
+        Chunks and Findings are reused, so a rerun only does the missing work.
+    </p>
+    <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="start_pipeline">
+        <div class="form-grid">
+            <fieldset class="check-group">
+                <legend>Methods</legend>
+                {% for key, label in methods %}
+                <label><input type="checkbox" name="methods" value="{{ key }}" checked> {{ label }}</label>
+                {% endfor %}
+            </fieldset>
+            <fieldset class="check-group">
+                <legend>Renditions</legend>
+                {% for key, label in renditions %}
+                <label><input type="checkbox" name="renditions" value="{{ key }}" {% if key == 'ocr' %}checked{% endif %}> {{ label }}</label>
+                {% endfor %}
+            </fieldset>
+            <fieldset class="check-group">
+                <legend>Properties</legend>
+                {% for key, label in properties %}
+                <label><input type="checkbox" name="properties" value="{{ key }}" checked> {{ label }}</label>
+                {% endfor %}
+            </fieldset>
+            <fieldset class="check-group">
+                <legend>Options</legend>
+                <label><input type="checkbox" name="benchmark" checked> Benchmark at the end</label>
+                <label><input type="checkbox" name="overwrite_extraction"> Re-extract Markdown</label>
+                <label><input type="checkbox" name="overwrite_index"> Re-index Chunks</label>
+                <label><input type="checkbox" name="overwrite_findings"> Ask again (ignore stored Findings)</label>
+            </fieldset>
+        </div>
+        <p>
+            <label for="dois">DOIs (optional, one per line; empty = every Ground Truth paper with a PDF)</label>
+            <textarea id="dois" class="input" name="dois" rows="3" placeholder="10.1039/D3MH02090H"></textarea>
+        </p>
+        <p>
+            <label for="model">Chat model (optional; empty = the default model)</label>
+            <input id="model" class="input" type="text" name="model">
+        </p>
+        <button class="btn" type="submit" {% if running %}disabled title="Something is already running"{% endif %}>Start pipeline</button>
+    </form>
+</section>
+
+<section class="card spaced">
+    <div class="title-row">
+        <span>Analysis Runs</span>
+        <span class="pill">GET /analysis/runs</span>
+    </div>
+    {% if runs_error %}
+    <p class="error">{{ runs_error }}</p>
+    {% elif runs %}
+    <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="benchmark">
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th><span class="sr-only">Select</span></th>
+                        <th>Run</th>
+                        <th>Method / Rendition</th>
+                        <th>Model</th>
+                        <th>State</th>
+                        <th>Started</th>
+                        <th>Analysed / reused / failed</th>
+                        <th>Findings</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for run in runs %}
+                    <tr>
+                        <td><input type="checkbox" name="run_ids" value="{{ run.id }}" aria-label="Select run {{ run.id }}"></td>
+                        <td><a href="{% url 'analysis_run' run.id %}">{{ run.id }}</a></td>
+                        <td>{{ run.method }}/{{ run.rendition }}</td>
+                        <td class="wrap">{{ run.model }}</td>
+                        <td><span class="status-badge {% if run.state == 'completed' %}status-ok{% elif run.state == 'failed' %}status-fail{% else %}status-warn{% endif %}">{{ run.state }}</span></td>
+                        <td>{{ run.started_at|slice:":16" }}</td>
+                        <td>{{ run.summary.analysed }} / {{ run.summary.reused }} / {{ run.summary.failed }}</td>
+                        <td><a href="{% url 'analysis_run_csv' run.id %}">CSV</a></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <p class="form-actions">
+            <button class="btn" type="submit">Benchmark selected runs</button>
+            <span class="note">None selected: the newest completed run per method × Rendition × model.</span>
+        </p>
+    </form>
+    {% else %}
+    <p>No Analysis Runs yet.</p>
+    {% endif %}
+</section>
+
+{% if benchmark %}
+<section class="card spaced" id="benchmark">
+    <div class="title-row">
+        <span>Benchmark</span>
+        <span class="pill">POST /benchmark</span>
+    </div>
+    {% include "webapp/_benchmark_table.html" with rows=benchmark.rows report=benchmark %}
+    <p class="form-actions">
+        <a class="btn btn-link" href="{% url 'benchmark_csv' %}?runs={{ benchmark_run_ids }}">Download metrics CSV</a>
+        <a class="btn btn-link" href="{% url 'benchmark_csv' %}?runs={{ benchmark_run_ids }}&amp;format=documents">Download per-Document CSV</a>
+    </p>
+</section>
+{% endif %}
+{% endblock %}

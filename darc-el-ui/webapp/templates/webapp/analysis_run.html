@@ -1,0 +1,85 @@
+{% extends "webapp/base.html" %}
+
+{% block title %}DARC-EL UI Run {{ run_id }}{% endblock %}
+
+{% block content %}
+<p><a href="{% url 'analysis' %}">← Property Analysis</a></p>
+<h1>Analysis Run {{ run_id }}</h1>
+
+{% if run_error %}
+<section class="card"><p class="error">{{ run_error }}</p></section>
+{% else %}
+<section class="card">
+    <div class="kv-list">
+        <div class="kv-item"><span class="kv-key">Method / Rendition</span><span class="kv-value">{{ run.method }}/{{ run.rendition }}</span></div>
+        <div class="kv-item"><span class="kv-key">Model</span><span class="kv-value">{{ run.model }}</span></div>
+        <div class="kv-item"><span class="kv-key">Settings</span><span class="kv-value">{{ run.settings|default:"-" }}</span></div>
+        <div class="kv-item"><span class="kv-key">State</span><span class="kv-value">{{ run.state }} · {{ run.message|default:"" }}</span></div>
+        <div class="kv-item"><span class="kv-key">Started / finished</span><span class="kv-value">{{ run.started_at|slice:":19" }} / {{ run.finished_at|slice:":19"|default:"-" }}</span></div>
+        <div class="kv-item"><span class="kv-key">Prompt Sets</span><span class="kv-value">{% for prop, version in run.prompt_versions.items %}{{ prop }} {{ version }}{% if not forloop.last %} · {% endif %}{% endfor %}</span></div>
+    </div>
+    <p class="form-actions">
+        <a class="btn btn-link" href="{% url 'analysis_run_csv' run_id %}">Download Findings CSV</a>
+    </p>
+</section>
+
+<section class="card spaced">
+    <div class="title-row">
+        <span>Property Findings ({{ findings|length }})</span>
+        <span class="pill">GET /analysis/runs/{{ run_id }}/findings</span>
+    </div>
+    <p class="filters">
+        Property:
+        <a href="?" class="{% if not property_filter %}active{% endif %}">all</a>
+        {% for key, label in properties %}
+        · <a href="?property={{ key }}" class="{% if property_filter == key %}active{% endif %}">{{ label }}</a>
+        {% endfor %}
+    </p>
+    <p class="note">✓ the evidence quote was found word for word in the paper; ✗ it was not (the value may be invented or the quote paraphrased).</p>
+    {% if findings %}
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr><th>Document</th><th>Property</th><th>Reported</th><th>Values or statement, with evidence</th></tr>
+            </thead>
+            <tbody>
+                {% for finding in findings %}
+                <tr>
+                    <td class="nowrap">{{ finding.doi }}</td>
+                    <td>{{ finding.property }}</td>
+                    <td>{% if finding.reported %}<span class="status-badge status-ok">yes</span>{% else %}<span class="status-badge status-warn">no</span>{% endif %}</td>
+                    <td>
+                        {% for value in finding.values %}
+                        <div class="finding-value">
+                            <strong>{% if value.value is not None %}{{ value.value|floatformat:"-3" }} {{ value.unit|default:"" }}{% else %}(no number){% endif %}</strong>
+                            <span class="muted">{{ value.quantity }}{% if value.material %} · {{ value.material }}{% endif %}{% if value.conditions %} · {{ value.conditions }}{% endif %}</span>
+                            <blockquote class="quote">
+                                <span class="{% if value.evidence.verified %}success{% else %}error{% endif %}">{% if value.evidence.verified %}✓{% else %}✗{% endif %}</span>
+                                {% if value.evidence.page %}p{{ value.evidence.page }}{% endif %}
+                                “{{ value.evidence.quote }}”
+                            </blockquote>
+                        </div>
+                        {% endfor %}
+                        {% if finding.statement %}
+                        <div class="finding-value">
+                            <strong>{{ finding.statement.text }}</strong>
+                            <blockquote class="quote">
+                                <span class="{% if finding.statement.evidence.verified %}success{% else %}error{% endif %}">{% if finding.statement.evidence.verified %}✓{% else %}✗{% endif %}</span>
+                                {% if finding.statement.evidence.page %}p{{ finding.statement.evidence.page }}{% endif %}
+                                “{{ finding.statement.evidence.quote }}”
+                            </blockquote>
+                        </div>
+                        {% endif %}
+                        {% if not finding.values and not finding.statement %}<span class="muted">-</span>{% endif %}
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% else %}
+    <p>No Findings{% if property_filter %} for this Property{% endif %}.</p>
+    {% endif %}
+</section>
+{% endif %}
+{% endblock %}
