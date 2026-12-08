@@ -176,9 +176,7 @@ python src/analyze_cli.py pipeline --renditions ocr,pypdf \
 
 or `POST http://localhost:8000/pipeline` and poll `GET /pipeline/status`. Prompt tailoring,
 all commands and endpoints, the Prompt Set format and the metrics are described in
-[`darc-el-backend/README.md`](darc-el-backend/README.md#property-analysis). Terms are
-defined in [`GLOSSARY.md`](GLOSSARY.md), and the DOI-based Document identity in
-[ADR 0001](docs/adr/0001-doi-identity-and-rendition-chunks.md).
+[`darc-el-backend/README.md`](darc-el-backend/README.md#property-analysis).
 
 ## 1. Configure Environment Variables
 
