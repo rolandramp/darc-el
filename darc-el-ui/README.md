@@ -49,8 +49,38 @@ docker compose up -d --build --force-recreate darc-el-ui
 - Monitor page: `/monitor`
 - Document page: `/document`
 - Model page: `/model`
+- Analysis page: `/analysis` (Property Analysis), with one page per run at `/analysis/runs/<id>/`
 
-The UI now includes a top menu with `Monitor`, `Document`, and `Model` items.
+The UI includes a top menu with `Monitor`, `Document`, `Model` and `Analysis` items.
 The document page is separate and forwards selected files to the backend `POST /upload` endpoint using multipart form data with the `files` field.
 The document page also reads document records from `GET /documents` and supports delete actions through `DELETE /documents/{file_name}`.
 The model page is separate and sends prompts to backend `POST /llm/default-model` for default model interaction.
+
+## Analysis Page
+
+The analysis page is the UI for Property Analysis (see
+[`../darc-el-backend/README.md`](../darc-el-backend/README.md#property-analysis)):
+
+- **Pipeline:** start the full pipeline (`POST /pipeline`) with a choice of methods,
+  Renditions, Properties, DOIs, chat model and overwrite options; follow its stage and
+  progress (`GET /pipeline/status`; the page reloads every 5 s while work runs); cancel
+  it; see the Benchmark of the last pipeline.
+- **Analysis Runs:** every stored run (`GET /analysis/runs`) with its state and counts,
+  a Findings CSV download, and a page per run that lists each Property Finding with its
+  values, material, conditions, evidence quote, page and whether the quote was verified,
+  filterable by Property.
+- **Benchmark:** score the selected runs, or the newest completed run per method ×
+  Rendition × model when none is selected (`POST /benchmark`), with the metrics and
+  per-Document CSV downloads.
+
+CSV downloads go through the UI (`/analysis/runs/<id>/findings.csv`,
+`/analysis/benchmark.csv?runs=a,b[&format=documents]`), because the browser cannot reach
+the backend's compose host name.
+
+## Tests
+
+```bash
+python manage.py test webapp
+```
+
+The tests replace the backend with a fake, so no backend needs to run.

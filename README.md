@@ -6,7 +6,12 @@ DARC-EL Data-driven Assessment of Reporting Completeness in Electrocatalysis Lit
 
 Reliable evaluation of electrocatalysts requires consistent reporting of key properties such as activity, overpotential, and long-term stability, yet these metrics are frequently incomplete or inconsistently documented in the literature. This project's goal is to develop a GenAI-powered automated pipeline to systematically analyze a large body of electrocatalysis literature, extract key properties, and quantify how often essential information is missing. A benchmark on prompt-engineered and retrieval-augmented LLM approaches using a ground-truth dataset will be done, then the best-performing method will be applied to a broad corpus of papers. The system identifies underreporting trends and variations across journals and publication years, providing data-driven insights into the evolution of reporting practices in electrocatalysis.
 
-The API now also accepts document uploads for ingestion into Neo4j. Uploaded files are parsed by type, extracted into a transport object, chunked for later retrieval, and stored as separate graph nodes.
+The backend implements both approaches as **Property Analysis**: it finds four Properties
+(Overpotential, Activation Energy, Stability and Economic Viability) in each paper, using two
+Analysis Methods (few-shot prompting and retrieval-augmented prompting), and benchmarks
+both against a hand-labelled Ground Truth. See [Property Analysis](#property-analysis).
+
+The API also accepts document uploads for ingestion into Neo4j. Uploaded files are parsed by type, extracted into a transport object, chunked for later retrieval, and stored as separate graph nodes.
 
 Backend implementation details, API endpoint behavior, and upload internals are documented in `darc-el-backend/README.md`.
 UI runtime, Django configuration, and frontend integration details are documented in `darc-el-ui/README.md`.
@@ -32,6 +37,10 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
 - `darc-el-backend/` contains the FastAPI backend, its `pyproject.toml`, and backend Dockerfile
 - `darc-el-ui/` contains the Django web UI, its `pyproject.toml`, and UI Dockerfile
 - `docker-compose.yml` builds and runs backend + UI together with Neo4j and LLM providers
+- `config/` holds the model registry (`llm_models.yaml`), the Prompt Sets (`prompts/`) and
+  DOI overrides for Property Analysis
+- `data/` holds the PDFs and the Ground Truth (`Literature_search.xlsx`); `extracted/` the
+  Markdown Renditions, run exports and benchmark reports (both are git-ignored)
 - `.env` stores runtime environment variables
 - `.env.example` provides a safe template without secrets
 
@@ -42,6 +51,10 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
 
 ## Current Functional Focus
 
+- Property Analysis: few-shot (`prompted`) and RAG (`retrieval`) extraction of
+  Overpotential, Activation Energy, Stability and Economic Viability, with evidence quotes,
+  a Benchmark against the Ground Truth and a one-command pipeline (API + CLI)
+- PDF-to-Markdown extraction with pypdf or OCR (Markdown Renditions)
 - UI pages for home, monitor, document management, and model interaction
 - Document upload parsing, chunking, Neo4j ingestion, and document deletion workflows
 - OCR for PDFs and images through OvisOCR3 (plain text, Markdown, structured/layout JSON, key-value JSON)
@@ -110,6 +123,62 @@ flowchart TD
 
 Backend API endpoint details and upload internals are maintained in `darc-el-backend/README.md`.
 UI runtime and integration behavior are maintained in `darc-el-ui/README.md`.
+
+## Property Analysis
+
+For each paper and Property, the result is a **Property Finding**: whether the paper
+reports the Property, which values (with unit, material and conditions), and for each
+value an evidence quote and page from the paper. Quotes are checked against the text, so
+invented numbers show up as `verified: false`.
+
+```mermaid
+flowchart LR
+    PDF[PDFs
+data/] -->|pypdf or OCR| MD[Markdown Renditions
+extracted/pypdf, extracted/ocr]
+    MD -->|page by page
+few-shot prompt| P[prompted]
+    MD -->|chunk + embed
+Neo4j| CH[Rendition Chunks]
+    CH -->|top-8 chunks per Property
+same prompt| R[retrieval]
+    P --> F[(Property Findings
+Neo4j + CSV)]
+    R --> F
+    F --> B[Benchmark
+vs. Ground Truth
+Literature_search.xlsx]
+```
+
+- **Two methods, same prompts.** Each Property has one Prompt Set
+  (`config/prompts/<property>.yaml`): instructions, few-shot examples and search
+  queries. `prompted` sends every page of a paper to the chat model; `retrieval` sends
+  only the 8 chunks most similar to the Property's queries.
+- **2 x 2 Benchmark.** Each method runs on both Markdown Renditions (pypdf and OCR).
+  The Benchmark reports, per run and Property: precision/recall of "reported", the share
+  of found values within ±5 % of the Ground Truth (and of Ground Truth values found), and
+  the share of quotes that are not in the paper.
+- **Everything is reused.** Markdown, chunks and Findings are kept and reused, so a run
+  continues after an interruption, and changing one prompt only recomputes that
+  Property.
+- **Models run on premises.** Ministral 3B (chat, llama.cpp), nomic-embed-text-v1.5
+  (embeddings) and OvisOCR3 (OCR); the chat model is a run parameter.
+
+Quick start, with the stack running (`docker compose --profile gpu up -d`, plus the
+`ocr` profile when PDFs still need OCR):
+
+```bash
+cd darc-el-backend
+python src/analyze_cli.py pipeline --renditions ocr,pypdf \
+  --ocr-base-url http://localhost:8200 --llm-base-url http://localhost:1235 \
+  --embed-base-url http://localhost:8201
+```
+
+or `POST http://localhost:8000/pipeline` and poll `GET /pipeline/status`. Prompt tailoring,
+all commands and endpoints, the Prompt Set format and the metrics are described in
+[`darc-el-backend/README.md`](darc-el-backend/README.md#property-analysis). Terms are
+defined in [`GLOSSARY.md`](GLOSSARY.md), and the DOI-based Document identity in
+[ADR 0001](docs/adr/0001-doi-identity-and-rendition-chunks.md).
 
 ## 1. Configure Environment Variables
 
@@ -212,7 +281,3 @@ For UI local runtime and integration settings, see [`darc-el-ui/README.md`](darc
 
 - Keep `.env` private. Do not commit real API keys.
 - Dependencies are installed from each service's `pyproject.toml` during image build.
-
-atributes
-
-overpotential, activation, economic viability, stability

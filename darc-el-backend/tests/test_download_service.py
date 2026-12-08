@@ -135,7 +135,9 @@ class DownloadServiceTests(unittest.TestCase):
 
         fake_result = type("FakeResult", (), {"single": lambda self: {"file_name": "paper.pdf"}})()
         fake_tx = type("FakeTx", (), {"run": lambda self, *args, **kwargs: fake_result})()
-        fake_session = type("FakeSession", (), {"__enter__": lambda self: self, "__exit__": lambda self, exc_type, exc, tb: False, "execute_write": lambda self, func, item: func(fake_tx, item)})()
+        # Schema statements (constraints, legacy migration) return no rows.
+        empty_result = type("EmptyResult", (), {"consume": lambda self: None, "__iter__": lambda self: iter(())})()
+        fake_session = type("FakeSession", (), {"__enter__": lambda self: self, "__exit__": lambda self, exc_type, exc, tb: False, "run": lambda self, *args, **kwargs: empty_result, "execute_write": lambda self, func, item: func(fake_tx, item)})()
         fake_driver = type("FakeDriver", (), {"session": lambda self: fake_session, "close": lambda self: None})()
 
         service = Neo4jDocumentService(uri="bolt://example:7687", user="neo4j", password="secret")

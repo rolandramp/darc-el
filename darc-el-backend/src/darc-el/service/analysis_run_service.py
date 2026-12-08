@@ -1,0 +1,210 @@
+"""Analysis Runs: one Analysis Method over a set of Documents and Properties.
+
+A run reuses a stored Finding with the same inputs (finding_key) unless asked to
+overwrite, so an interrupted or repeated run only asks the model for what's missing,
+and a changed Prompt Set only recomputes its own Property.
+"""
+
+from __future__ import annotations
+
+import time
+import uuid
+from collections.abc import Callable
+from datetime import datetime, timezone
+from pathlib import Path
+
+from core.doi import normalize_doi
+from core.property_analysis import (
+    AnalysisRun,
+    AnalysisRunRequest,
+    FindingOutcome,
+    Property,
+    StoredFinding,
+    finding_key,
+)
+from service.analysis_methods import MethodBuilder
+from service.analysis_store import AnalysisStore
+from service.ground_truth_service import GroundTruth
+from service.prompt_set_service import PromptSet, load_prompt_sets
+from service.prompted_method import PromptedMethod
+from service.property_asker import AskError, PropertyAsker
+from service.rendition_store import RenditionStore
+from service.retrieval_method import RetrievalMethod
+
+# Problems with one Document x Property; the run goes on. Anything else (model or
+# database unreachable) fails the run.
+FINDING_ERRORS = (AskError, FileNotFoundError, ValueError)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class RunCancelled(Exception):
+    pass
+
+
+class AnalysisRunService:
+    def __init__(
+        self,
+        renditions: RenditionStore,
+        prompts_dir: Path,
+        asker_factory: Callable[[str | None], PropertyAsker],
+        store: AnalysisStore,
+        ground_truth: GroundTruth | None = None,
+        methods: MethodBuilder | None = None,
+    ) -> None:
+        self.renditions = renditions
+        self.prompts_dir = prompts_dir
+        self.asker_factory = asker_factory
+        self.store = store
+        self.ground_truth = ground_truth
+        self.methods = methods or MethodBuilder(renditions)
+
+    # -- planning ---------------------------------------------------------
+
+    def plan(
+        self, request: AnalysisRunRequest
+    ) -> tuple[AnalysisRun, dict[Property, PromptSet], PropertyAsker]:
+        """Resolve Documents, Prompt Set versions and model; raises ValueError if nothing to do."""
+        self.methods.check(request.method)
+        properties = list(dict.fromkeys(request.properties))
+        prompt_sets = load_prompt_sets(self.prompts_dir, properties)
+        dois = self._documents(request)
+        if not dois:
+            raise ValueError(
+                f"no Documents to analyse: none has a {request.rendition.value} Rendition"
+            )
+        asker = self.asker_factory(request.model)
+        run = AnalysisRun(
+            id=uuid.uuid4().hex[:12],
+            method=request.method,
+            rendition=request.rendition,
+            model=asker.model,
+            settings=self.methods.settings(request.method),
+            properties=properties,
+            prompt_versions={prop: prompt_sets[prop].version_tag() for prop in properties},
+            dois=dois,
+            started_at=_now_iso(),
+            message="Run planned.",
+        )
+        return run, prompt_sets, asker
+
+    def _documents(self, request: AnalysisRunRequest) -> list[str]:
+        if request.dois:
+            return list(dict.fromkeys(normalize_doi(doi) for doi in request.dois))
+        available = self.renditions.available(request.rendition)
+        if self.ground_truth is None:
+            return sorted(available)
+        return [doi for doi in self.ground_truth.dois() if doi in available]
+
+    # -- execution --------------------------------------------------------
+
+    def execute(
+        self,
+        run: AnalysisRun,
+        prompt_sets: dict[Property, PromptSet],
+        asker: PropertyAsker,
+        overwrite: bool = False,
+        on_progress: Callable[[AnalysisRun, FindingOutcome], None] | None = None,
+        should_stop: Callable[[], bool] = lambda: False,
+    ) -> AnalysisRun:
+        """Analyse every Document x Property; the run's state and outcomes are saved as it goes."""
+        run.state, run.message = "running", "Run in progress."
+        self.store.save_run(run)
+        try:
+            method = self.methods.build(run.method, asker)
+            for doi in run.dois:
+                for prop in run.properties:
+                    if should_stop():
+                        raise RunCancelled
+                    outcome = self._one(run, method, doi, prompt_sets[prop], overwrite)
+                    run.outcomes.append(outcome)
+                    self.store.save_run(run)
+                    if on_progress:
+                        on_progress(run, outcome)
+        except RunCancelled:
+            run.state, run.message = "cancelled", "Run cancelled."
+        except Exception as exc:
+            run.state, run.message = "failed", f"Run failed: {exc}"
+        else:
+            summary = run.summary()
+            run.state = "completed"
+            run.message = (
+                f"{summary['analysed']} analysed, {summary['reused']} reused, "
+                f"{summary['failed']} failed."
+            )
+        run.finished_at = _now_iso()
+        self.store.save_run(run)
+        return run
+
+    def _one(
+        self,
+        run: AnalysisRun,
+        method: PromptedMethod | RetrievalMethod,
+        doi: str,
+        prompt_set: PromptSet,
+        overwrite: bool,
+    ) -> FindingOutcome:
+        prop = prompt_set.property
+        key = finding_key(
+            doi,
+            prop,
+            run.method,
+            run.rendition,
+            run.model,
+            run.prompt_versions[prop],
+            run.settings,
+        )
+        stored = None if overwrite else self.store.get_finding(key)
+        if stored is not None:
+            self.store.include_finding(run.id, key)
+            return FindingOutcome(
+                doi=doi,
+                property=prop,
+                status="reused",
+                key=key,
+                reported=stored.reported,
+                verified=stored.verified,
+            )
+
+        started = time.monotonic()
+        try:
+            result = method.find(doi, run.rendition, prompt_set)
+        except FINDING_ERRORS as exc:
+            return FindingOutcome(
+                doi=doi,
+                property=prop,
+                status="failed",
+                error=str(exc),
+                duration_s=round(time.monotonic() - started, 2),
+            )
+        duration = round(time.monotonic() - started, 2)
+        stored = StoredFinding(
+            **result.finding.model_dump(exclude={"verified"}),
+            key=key,
+            file_name=result.file_name,
+            method=run.method,
+            rendition=run.rendition,
+            model=run.model,
+            prompt_version=run.prompt_versions[prop],
+            settings=run.settings,
+            pages_asked=result.calls,
+            pages_failed=result.failed_calls,
+            duration_s=duration,
+            created_at=_now_iso(),
+        )
+        self.store.save_finding(run.id, stored)
+        return FindingOutcome(
+            doi=doi,
+            property=prop,
+            status="analysed",
+            key=key,
+            reported=stored.reported,
+            verified=stored.verified,
+            duration_s=duration,
+        )
+
+    def run(self, request: AnalysisRunRequest, **kwargs) -> AnalysisRun:
+        run, prompt_sets, asker = self.plan(request)
+        return self.execute(run, prompt_sets, asker, overwrite=request.overwrite, **kwargs)

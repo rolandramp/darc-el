@@ -1,0 +1,266 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+import api
+from api import routes
+from core.property_analysis import (
+    AnalysisMethod,
+    AnalysisRun,
+    Evidence,
+    Property,
+    PropertyValue,
+    Quantity,
+    Rendition,
+    Statement,
+    StoredFinding,
+)
+from fastapi.testclient import TestClient
+from service.analysis_store import InMemoryAnalysisStore
+from service.benchmark_service import (
+    BenchmarkService,
+    documents_to_csv,
+    format_report,
+    rows_to_csv,
+    value_matches,
+)
+from service.ground_truth_service import parse_ground_truth_rows
+
+import analyze_cli
+import main
+from tests.paths import REPO_ROOT
+
+A, B, C, X = "10.1000/a", "10.1000/b", "10.1000/c", "10.1000/example"
+
+GROUND_TRUTH = parse_ground_truth_rows(
+    [
+        ("doi", "Material", "Overpotential (mV)", "Stability test (h)", "Economic Viability"),
+        (A, "A1", 300, 100, None),
+        (None, "A2", 300, None, None),  # duplicate value: counted once
+        (None, "A3", 250, None, None),
+        (B, "B1", None, None, None),  # B reports nothing
+        (C, "C1", 400, None, "cheap"),
+        (X, "X1", 1, None, None),  # few-shot source: excluded
+    ]
+)
+
+
+def value(number, quantity=Quantity.OVERPOTENTIAL_MV, unit="mV", verified=True, normalized=True):
+    return PropertyValue(
+        quantity=quantity,
+        value=number,
+        unit=unit,
+        normalized_value=number if normalized else None,
+        evidence=Evidence(quote=str(number), page=1, verified=verified),
+    )
+
+
+def finding(run, doi, prop, reported, values=(), statement=None):
+    return StoredFinding(
+        doi=doi,
+        property=prop,
+        reported=reported,
+        values=list(values),
+        statement=statement,
+        key=f"{run}-{doi}-{prop.value}",
+        method=AnalysisMethod.PROMPTED,
+        rendition=Rendition.OCR,
+        model="m",
+        prompt_version="v1",
+    )
+
+
+def make_run(run_id, started_at, method=AnalysisMethod.PROMPTED, state="completed"):
+    return AnalysisRun(
+        id=run_id,
+        method=method,
+        rendition=Rendition.OCR,
+        model="m",
+        properties=[
+            Property.OVERPOTENTIAL,
+            Property.ECONOMIC_VIABILITY,
+            Property.ACTIVATION_ENERGY,
+        ],
+        prompt_versions={p: "v1" for p in Property},
+        dois=[A, B, C, X, "10.1000/not-in-ground-truth"],
+        started_at=started_at,
+        state=state,
+    )
+
+
+def populated_store():
+    store = InMemoryAnalysisStore()
+    run = make_run("r1", "2026-12-08T10:00:00")
+    store.save_run(run)
+    findings = [
+        # A: reported; 300 matches (twice in found, once in expected), 310 within 5 %,
+        # 999 wrong, one unscorable; expected 300 and 250 -> recall 1/2.
+        finding(
+            "r1",
+            A,
+            Property.OVERPOTENTIAL,
+            True,
+            [value(300), value(310, verified=False), value(999), value(5, normalized=False)],
+        ),
+        finding("r1", B, Property.OVERPOTENTIAL, True, [value(120)]),  # false positive
+        # C: Overpotential missing (failed in the run)
+        finding("r1", X, Property.OVERPOTENTIAL, True, [value(1)]),  # excluded
+        finding("r1", A, Property.ECONOMIC_VIABILITY, False),
+        finding("r1", B, Property.ECONOMIC_VIABILITY, False),
+        finding(
+            "r1",
+            C,
+            Property.ECONOMIC_VIABILITY,
+            True,
+            statement=Statement(text="cheap", evidence=Evidence(quote="cheap", verified=True)),
+        ),
+        finding("r1", A, Property.ACTIVATION_ENERGY, True),
+        finding("r1", B, Property.ACTIVATION_ENERGY, False),
+        finding("r1", C, Property.ACTIVATION_ENERGY, False),
+    ]
+    for item in findings:
+        store.save_finding("r1", item)
+    return store
+
+
+class ValueMatchesTest(unittest.TestCase):
+    def test_tolerance(self):
+        self.assertTrue(value_matches(310, 300))
+        self.assertTrue(value_matches(315, 300))
+        self.assertFalse(value_matches(316, 300))
+        self.assertTrue(value_matches(0, 0))
+        self.assertFalse(value_matches(0.1, 0))
+
+
+class BenchmarkServiceTest(unittest.TestCase):
+    def setUp(self):
+        self.service = BenchmarkService(populated_store(), GROUND_TRUTH, excluded_dois={X})
+        self.report = self.service.benchmark(["r1"])
+        self.rows = {row.property: row for row in self.report.rows}
+
+    def test_scored_documents_exclude_examples_and_unlabelled(self):
+        scored = {s.doi for s in self.report.documents}
+        self.assertEqual(scored, {A, B, C})
+        self.assertEqual(self.report.excluded_dois, [X])
+
+    def test_overpotential_reported_metrics(self):
+        row = self.rows[Property.OVERPOTENTIAL]
+        self.assertEqual((row.documents, row.missing), (3, 1))
+        self.assertEqual((row.tp, row.fp, row.fn, row.tn), (1, 1, 0, 0))
+        self.assertEqual(row.precision, 0.5)
+        self.assertEqual(row.recall, 1.0)
+        self.assertEqual(row.f1, 0.6667)
+        self.assertEqual(row.accuracy, 0.5)
+
+    def test_overpotential_value_metrics(self):
+        row = self.rows[Property.OVERPOTENTIAL]
+        # A: 300 and 310 match, 999 doesn't, 5 is unscorable; B: 120 doesn't.
+        self.assertEqual((row.values_found, row.values_unscorable, row.values_matched), (5, 1, 2))
+        self.assertEqual(row.value_precision, 0.5)
+        # Distinct expected values: A has 300, 250 (B none, C missing).
+        self.assertEqual((row.values_expected, row.values_expected_found), (2, 1))
+        self.assertEqual(row.value_recall, 0.5)
+        self.assertEqual((row.evidence, row.evidence_unverified), (5, 1))
+        self.assertEqual(row.unverified_rate, 0.2)
+
+    def test_economic_viability_reported_only(self):
+        row = self.rows[Property.ECONOMIC_VIABILITY]
+        self.assertTrue(row.ground_truth)
+        self.assertEqual((row.tp, row.fp, row.fn, row.tn), (1, 0, 0, 2))
+        self.assertEqual(row.accuracy, 1.0)
+        self.assertIsNone(row.value_precision)
+
+    def test_property_without_ground_truth_gets_found_rate_only(self):
+        row = self.rows[Property.ACTIVATION_ENERGY]
+        self.assertFalse(row.ground_truth)
+        self.assertIsNone(row.precision)
+        self.assertEqual(row.found_rate, 0.3333)
+        self.assertEqual(
+            {s.status for s in self.report.documents if s.property is Property.ACTIVATION_ENERGY},
+            {"no_ground_truth"},
+        )
+
+    def test_unknown_run_and_empty_selection(self):
+        with self.assertRaises(ValueError):
+            self.service.benchmark(["nope"])
+        with self.assertRaises(ValueError):
+            self.service.benchmark([])
+
+    def test_latest_picks_newest_completed_per_group(self):
+        store = InMemoryAnalysisStore()
+        for run in (
+            make_run("old", "2026-12-08T09:00:00"),
+            make_run("new", "2026-12-08T11:00:00"),
+            make_run("running", "2026-12-08T12:00:00", state="running"),
+            make_run("retrieval", "2026-12-08T10:00:00", method=AnalysisMethod.RETRIEVAL),
+        ):
+            store.save_run(run)
+        service = BenchmarkService(store, GROUND_TRUTH)
+        self.assertEqual(sorted(service.latest_run_ids()), ["new", "retrieval"])
+
+    def test_csv_and_table(self):
+        rows_csv = rows_to_csv(self.report).splitlines()
+        self.assertTrue(rows_csv[0].startswith("run_id,method,rendition,model,settings"))
+        self.assertEqual(len(rows_csv), 1 + 3)
+        self.assertEqual(len(documents_to_csv(self.report).splitlines()), 1 + 9)
+        table = format_report(self.report)
+        self.assertIn("prompted/ocr", table)
+        self.assertIn("excluded (few-shot sources): 10.1000/example", table)
+
+
+class BenchmarkRouteTest(unittest.TestCase):
+    def setUp(self):
+        api.initialize_app_state(
+            main.app, main.load_llm_registry_config(str(REPO_ROOT / "config" / "llm_models.yaml"))
+        )
+        store = populated_store()
+        for target in (
+            patch("main.load_dotenv"),
+            patch.object(routes, "build_analysis_store", lambda: store),
+            patch.object(
+                routes,
+                "build_benchmark_service",
+                lambda store: BenchmarkService(store, GROUND_TRUTH, {X}),
+            ),
+        ):
+            target.start()
+            self.addCleanup(target.stop)
+        self.http = TestClient(main.app)
+
+    def test_json_latest(self):
+        response = self.http.post("/benchmark", json={})
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(len(response.json()["rows"]), 3)
+
+    def test_csv_formats(self):
+        response = self.http.post("/benchmark?format=csv", json={"run_ids": ["r1"]})
+        self.assertTrue(response.headers["content-type"].startswith("text/csv"))
+        self.assertIn("value_precision", response.text)
+        response = self.http.post("/benchmark?format=documents.csv", json={"run_ids": ["r1"]})
+        self.assertIn("expected_matched", response.text)
+
+    def test_errors(self):
+        self.assertEqual(self.http.post("/benchmark?format=xml", json={}).status_code, 400)
+        self.assertEqual(self.http.post("/benchmark", json={"run_ids": ["nope"]}).status_code, 400)
+
+
+class BenchmarkCliTest(unittest.TestCase):
+    def test_writes_report_files(self):
+        store = populated_store()
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch.object(analyze_cli, "_load_ground_truth", lambda path: GROUND_TRUTH),
+            patch.object(analyze_cli, "_connection", lambda args: None),
+            patch("service.neo4j_analysis_store.Neo4jAnalysisStore", lambda connection: store),
+            patch("builtins.print"),
+        ):
+            code = analyze_cli.main(["benchmark", "--runs", "r1", "--out", tmp])
+            files = sorted(p.name for p in Path(tmp).iterdir())
+        self.assertEqual(code, 0)
+        self.assertEqual(len(files), 3)
+        self.assertTrue(any(name.endswith("_documents.csv") for name in files))
+
+
+if __name__ == "__main__":
+    unittest.main()

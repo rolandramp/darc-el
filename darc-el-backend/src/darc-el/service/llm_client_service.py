@@ -253,7 +253,9 @@ class OpenAIClientService(BaseModel):
 
         if selected_client is None:
             error = self._model_errors.get(selected_model, "Unknown client initialization error")
-            raise RuntimeError(f"Failed to initialize OpenAI client for model '{selected_model}': {error}")
+            raise RuntimeError(
+                f"Failed to initialize OpenAI client for model '{selected_model}': {error}"
+            )
         return selected_client
 
     def get_ollama_client(self) -> Any:

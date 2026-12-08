@@ -1,0 +1,90 @@
+"""Export a run's Property Findings as CSV: one row per value, one row for a Finding without values."""
+
+from __future__ import annotations
+
+import csv
+import io
+
+from core.property_analysis import AnalysisRun, StoredFinding
+
+CSV_COLUMNS = (
+    "run_id",
+    "doi",
+    "file_name",
+    "property",
+    "method",
+    "rendition",
+    "model",
+    "prompt_version",
+    "reported",
+    "finding_verified",
+    "quantity",
+    "value",
+    "unit",
+    "normalized_value",
+    "material",
+    "conditions",
+    "statement",
+    "page",
+    "evidence_verified",
+    "evidence",
+    "pages_asked",
+    "pages_failed",
+)
+
+
+def finding_rows(run_id: str, finding: StoredFinding) -> list[dict[str, object]]:
+    base = {
+        "run_id": run_id,
+        "doi": finding.doi,
+        "file_name": finding.file_name,
+        "property": finding.property.value,
+        "method": finding.method.value,
+        "rendition": finding.rendition.value,
+        "model": finding.model,
+        "prompt_version": finding.prompt_version,
+        "reported": finding.reported,
+        "finding_verified": finding.verified,
+        "pages_asked": finding.pages_asked,
+        "pages_failed": finding.pages_failed,
+    }
+    rows = [
+        {
+            **base,
+            "quantity": value.quantity.value,
+            "value": value.value,
+            "unit": value.unit,
+            "normalized_value": value.normalized_value,
+            "material": value.material,
+            "conditions": value.conditions,
+            "page": value.evidence.page,
+            "evidence_verified": value.evidence.verified,
+            "evidence": value.evidence.quote,
+        }
+        for value in finding.values
+    ]
+    if finding.statement:
+        rows.append(
+            {
+                **base,
+                "statement": finding.statement.text,
+                "page": finding.statement.evidence.page,
+                "evidence_verified": finding.statement.evidence.verified,
+                "evidence": finding.statement.evidence.quote,
+            }
+        )
+    return rows or [base]
+
+
+def findings_to_csv(run: AnalysisRun, findings: list[StoredFinding]) -> str:
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=CSV_COLUMNS, lineterminator="\n")
+    writer.writeheader()
+    for finding in sorted(findings, key=lambda f: (f.doi, f.property.value)):
+        for row in finding_rows(run.id, finding):
+            writer.writerow({column: _cell(row.get(column)) for column in CSV_COLUMNS})
+    return buffer.getvalue()
+
+
+def _cell(value: object) -> object:
+    return "" if value is None else value

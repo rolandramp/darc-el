@@ -8,6 +8,7 @@
     <link rel="icon" type="image/png" href="{% static 'webapp/images/darc-el.png' %}">
     <link rel="apple-touch-icon" href="{% static 'webapp/images/darc-el.png' %}">
     <link rel="stylesheet" href="{% static 'webapp/styles.css' %}">
+    {% block head %}{% endblock %}
 </head>
 <body>
     <main class="page">
@@ -20,6 +21,7 @@
                 <a href="{% url 'monitor' %}" class="{% if active_page == 'monitor' %}active{% endif %}">Monitor</a>
                 <a href="{% url 'document' %}" class="{% if active_page == 'document' %}active{% endif %}">Document</a>
                 <a href="{% url 'model_interaction' %}" class="{% if active_page == 'model' %}active{% endif %}">Model</a>
+                <a href="{% url 'analysis' %}" class="{% if active_page == 'analysis' %}active{% endif %}">Analysis</a>
             </div>
         </nav>
 

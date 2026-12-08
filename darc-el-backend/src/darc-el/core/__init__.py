@@ -3,7 +3,7 @@ from .document_ingestion import DocumentIngestionRecord as DocumentIngestionReco
 from .download_request import DownloadRequest as DownloadRequest
 
 __all__ = [
-	"DocumentChunk",
-	"DocumentIngestionRecord",
-	"DownloadRequest",
+    "DocumentChunk",
+    "DocumentIngestionRecord",
+    "DownloadRequest",
 ]

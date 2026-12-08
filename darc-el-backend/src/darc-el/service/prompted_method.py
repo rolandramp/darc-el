@@ -1,0 +1,167 @@
+"""Prompted Method: few-shot prompts over a Markdown Rendition, page by page, then merged."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from pathlib import Path
+
+from core.property_analysis import (
+    Evidence,
+    Property,
+    PropertyAnswer,
+    PropertyFinding,
+    PropertyValue,
+    Rendition,
+    Statement,
+)
+from pydantic import BaseModel, Field
+from service.chunk_store import RetrievedChunk
+from service.evidence import EvidenceChecker
+from service.prompt_set_service import PromptSet
+from service.property_asker import AskError, PropertyAsker
+from service.rendition_store import Page, RenditionDocument, RenditionStore
+from service.units import normalize_value
+
+
+class PageOutcome(BaseModel):
+    """What the model said about one page; kept for Prompt Trials and debugging."""
+
+    page: int
+    answer: PropertyAnswer | None = None
+    error: str | None = None
+
+
+class MethodResult(BaseModel):
+    """What an Analysis Method found for one Property in one Document, and how."""
+
+    finding: PropertyFinding
+    file_name: str = Field(description="PDF file name of the Document.")
+    calls: int = Field(description="Model calls made (pages for Prompted, 1 for Retrieval).")
+    failed_calls: int = 0
+    pages: list[PageOutcome] = Field(default_factory=list)
+    retrieved: list[RetrievedChunk] = Field(default_factory=list)
+    back_matter_from: int | None = None
+
+
+class _Source:
+    """A piece of text the model was shown, with its page, for checking quotes."""
+
+    def __init__(self, page: int, text: str) -> None:
+        self.page = page
+        self.checker = EvidenceChecker(text)
+
+
+def _evidence(quote: str, sources: list[_Source]) -> Evidence:
+    for source in sources:
+        if source.checker.contains(quote):
+            return Evidence(quote=quote, page=source.page, verified=True)
+    return Evidence(quote=quote, page=sources[0].page if len(sources) == 1 else None)
+
+
+def answer_to_finding(
+    doi: str, prop: Property, answer: PropertyAnswer, sources: list[tuple[int, str]]
+) -> PropertyFinding:
+    """Turn one model answer into a Finding; each quote is checked against the (page, text)
+    sources the model was shown and gets the page it was found on."""
+    checked = [_Source(page, text) for page, text in sources]
+    values = [
+        PropertyValue(
+            quantity=v.quantity,
+            value=v.value,
+            unit=v.unit,
+            normalized_value=normalize_value(v.quantity, v.value, v.unit),
+            material=v.material,
+            conditions=v.conditions,
+            evidence=_evidence(v.evidence, checked),
+        )
+        for v in answer.values
+    ]
+    statement = None
+    if answer.statement and answer.statement_evidence:
+        statement = Statement(
+            text=answer.statement, evidence=_evidence(answer.statement_evidence, checked)
+        )
+    return PropertyFinding(
+        doi=doi, property=prop, reported=answer.reported, values=values, statement=statement
+    )
+
+
+def _value_key(value: PropertyValue) -> tuple:
+    number = value.normalized_value if value.normalized_value is not None else value.value
+    rounded = round(number, 6) if number is not None else value.evidence.quote.casefold()
+    return (value.quantity, rounded, (value.material or "").strip().casefold())
+
+
+def merge_findings(doi: str, prop: Property, parts: list[PropertyFinding]) -> PropertyFinding:
+    """Union of the parts: Reported if any part is; values de-duplicated, verified ones first."""
+    values: dict[tuple, PropertyValue] = {}
+    for part in parts:
+        for value in part.values:
+            key = _value_key(value)
+            kept = values.get(key)
+            if kept is None or (value.evidence.verified and not kept.evidence.verified):
+                values[key] = value
+    statements = [part.statement for part in parts if part.statement]
+    statement = next((s for s in statements if s.evidence.verified), None) or next(
+        iter(statements), None
+    )
+    return PropertyFinding(
+        doi=doi,
+        property=prop,
+        reported=any(part.reported for part in parts),
+        values=list(values.values()),
+        statement=statement,
+    )
+
+
+class PromptedMethod:
+    def __init__(self, asker: PropertyAsker, renditions: RenditionStore) -> None:
+        self.asker = asker
+        self.renditions = renditions
+        self._document: RenditionDocument | None = None
+
+    def _read(self, doi: str, rendition: Rendition) -> RenditionDocument:
+        # A run asks about several Properties of the same Document in a row.
+        cached = self._document
+        if cached is None or cached.doi != doi or cached.rendition is not rendition:
+            cached = self._document = self.renditions.read(doi, rendition)
+        return cached
+
+    def find(
+        self,
+        doi: str,
+        rendition: Rendition,
+        prompt_set: PromptSet,
+        on_page: Callable[[PageOutcome], None] | None = None,
+    ) -> MethodResult:
+        document = self._read(doi, rendition)
+        prop = prompt_set.property
+        parts: list[PropertyFinding] = []
+        outcomes: list[PageOutcome] = []
+        for page in document.pages:
+            outcome = self._ask_page(prompt_set, page)
+            outcomes.append(outcome)
+            if outcome.answer is not None:
+                parts.append(
+                    answer_to_finding(
+                        document.doi, prop, outcome.answer, [(page.number, page.text)]
+                    )
+                )
+            if on_page:
+                on_page(outcome)
+        if not parts and outcomes:
+            raise AskError(f"no page of {document.doi} gave a usable answer: {outcomes[0].error}")
+        return MethodResult(
+            finding=merge_findings(document.doi, prop, parts),
+            file_name=Path(document.path).stem + ".pdf",
+            calls=len(outcomes),
+            failed_calls=sum(1 for o in outcomes if o.error),
+            pages=outcomes,
+            back_matter_from=document.back_matter_from,
+        )
+
+    def _ask_page(self, prompt_set: PromptSet, page: Page) -> PageOutcome:
+        try:
+            return PageOutcome(page=page.number, answer=self.asker.ask(prompt_set, page.text))
+        except AskError as exc:
+            return PageOutcome(page=page.number, error=str(exc))

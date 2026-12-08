@@ -1,0 +1,5 @@
+# File stem -> DOI, for corpus files whose DOI can't be read back from the file name.
+# File names are the DOI with "/" replaced by "_"; only the first "_" is turned back
+# into "/", so any DOI with "/" (or "_") in its suffix must be listed here.
+overrides:
+  "10.21203_rs.3.rs-9014110_v1": "10.21203/rs.3.rs-9014110/v1"

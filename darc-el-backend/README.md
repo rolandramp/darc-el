@@ -40,6 +40,16 @@ docker compose up -d --build --force-recreate darc-el-backend
 - `POST /ocr` transcribes PDFs and images with OvisOCR3 (does not write to Neo4j).
 - `GET /documents` lists ingested documents.
 - `DELETE /documents/{file_name}` deletes all ingested records for a file name.
+- `POST /extract/batch`, `GET /extract/status` turn PDFs into Markdown Renditions.
+
+Property Analysis (see [Property Analysis](#property-analysis)):
+
+- `POST /analysis/trial` runs one Prompt Set on one Document (Prompt Trial; nothing stored).
+- `POST /analysis/runs`, `GET /analysis/status`, `POST /analysis/runs/cancel` run an Analysis Run in the background.
+- `GET /analysis/runs`, `GET /analysis/runs/{id}`, `GET /analysis/runs/{id}/findings`, `GET /analysis/runs/{id}/findings.csv` read stored runs and Property Findings.
+- `POST /renditions/index` cuts, embeds and stores Rendition Chunks for the Retrieval Method.
+- `POST /benchmark` scores runs against the Ground Truth.
+- `POST /pipeline`, `GET /pipeline/status`, `POST /pipeline/cancel` run everything from PDFs to the Benchmark.
 
 ## Shared LLM Clients
 
@@ -79,9 +89,13 @@ Supported types in this implementation:
 
 The API extracts text and metadata, chunks the text, and writes the result to Neo4j as:
 
-- one `Document` node per file
+- one `Document` node per file, identified by its DOI when the file name carries one
+  (`10.1039_D3MH02090H.pdf` is `10.1039/d3mh02090h`, see `config/doi_overrides.yaml` for
+  stems that don't follow the pattern), otherwise by file name
 - one `DocumentMetadata` node per file
-- one `DocumentChunk` node per chunk, with its vector in `embedding`
+- one `DocumentChunk` node per chunk, with its vector in `embedding` and
+  `rendition: "upload"` (Property Analysis adds chunks of the Markdown Renditions,
+  tagged `ocr` or `pypdf`, to the same Documents; see [ADR 0001](../docs/adr/0001-doi-identity-and-rendition-chunks.md))
 
 Before writing to Neo4j, every chunk is embedded with the default embedding model and
 stored in the `document_chunk_embedding` vector index (cosine, 768 dimensions for Nomic
@@ -103,8 +117,9 @@ The current Neo4j connection used by the app inside Docker is `bolt://darc-el-ne
 
 Use `POST /search` with JSON `{"query": "...", "top_k": 5}` (`top_k` 1-100, default 5).
 The query is embedded with the `search_query: ` prefix and matched against the chunk
-vector index. Each result carries `file_name`, `source_type`, `chunk_index`, `text` and a
-cosine `score`. An empty result list means no chunks have vectors yet.
+vector index. Each result carries `file_name`, `source_type`, `doi`, `rendition`,
+`chunk_index`, `page` (Rendition chunks only), `text` and a cosine `score`. Results include
+uploaded and Rendition chunks. An empty result list means no chunks have vectors yet.
 
 Changing the embedding model means re-embedding: vectors from different models are not
 comparable, and the index keeps its original dimensions. Drop it with
@@ -209,7 +224,224 @@ python src/extract_cli.py --source ../data --out ../extracted --method ocr \
 ```
 
 `--method` accepts `pypdf`, `ocr` or `both`. Add `--overwrite` to re-extract. Once the
-package is installed, the same command is available as `extract-pdfs`.
+package is installed, the same command is available as `extract-pdfs`
+(and `analyze_cli.py` as `analyze`).
+
+## Property Analysis
+
+Finds four Properties in the Documents of the Ground Truth and measures how well that
+works:
+
+| Property | What counts | Scored on |
+| --- | --- | --- |
+| `overpotential` | η in mV (at a stated current density) | reported + values |
+| `activation_energy` | Eₐ in kJ/mol | found rate only (no Ground Truth column yet) |
+| `stability` | test duration (h), cycles, performance or catalyst loss (%) | reported + values |
+| `economic_viability` | a statement about cost, scalability or abundant materials | reported |
+
+The terms used here (Document, Markdown Rendition, Property Finding, Analysis Run, …) are
+defined in [`../GLOSSARY.md`](../GLOSSARY.md).
+
+### The two Analysis Methods
+
+- **`prompted`**: the Markdown Rendition is read page by page (back matter such as
+  References is cut). Each page goes to the chat model with the Property's few-shot
+  prompt; the values from all pages are merged.
+- **`retrieval`**: the Rendition is cut into page-bound chunks (1200 characters,
+  150 overlap), embedded and stored in Neo4j. For each Property, its retrieval queries
+  pick the 8 most similar chunks *of that Document and Rendition*. These go to the model
+  in reading order, with their page numbers, in one call with the same prompt.
+
+Both methods ask for JSON that matches a schema, with the evidence quote first. Each
+quote is then searched in the text: a value whose quote is not found word for word
+(after normalizing whitespace, dashes, LaTeX and punctuation) is kept, but marked
+`verified: false`. Values are converted to the base unit of their quantity (`V`→`mV`,
+`days`→`h`, `eV`→`kJ/mol`, …) for scoring.
+
+### Inputs
+
+| What | Where (host) | In the container | Override |
+| --- | --- | --- | --- |
+| PDFs | `data/*.pdf` | `/app/data` | `EXTRACTION_SOURCE_ROOT` |
+| Markdown Renditions | `extracted/{pypdf,ocr}/<stem>.md` | `/app/extracted` | `EXTRACTION_OUTPUT_ROOT` |
+| Ground Truth | `data/Literature_search.xlsx` | `/app/data/Literature_search.xlsx` | `GROUND_TRUTH_PATH` |
+| Prompt Sets | `config/prompts/<property>.yaml` | `/app/config/prompts` (mounted) | `PROMPTS_DIR` |
+| DOI overrides | `config/doi_overrides.yaml` | `/app/config/doi_overrides.yaml` (mounted) | `DOI_OVERRIDES_PATH` |
+
+**Ground Truth sheet.** A row with a DOI starts a paper; the rows below it, up to the
+next DOI, are further materials of the same paper. Columns are found by header name
+(`Overpotential (mV)`, `Stability test (h)`, `Activation energy (kJ/mol)`, …). A blank
+cell means "not reported". Adding an `Activation energy (kJ/mol)` column makes Eₐ
+scorable without code changes.
+
+### Prompt Sets
+
+One YAML file per Property:
+
+```yaml
+property: stability
+version: 1                 # raise by hand when the meaning of the prompt changes
+instructions: |-
+  You read a passage from an electrocatalysis paper and report ...
+examples:                  # few-shot pairs, shown before the real passage
+  - source_doi: 10.1039/C5CY00702J   # excluded from Benchmark scoring
+    text: |-
+      The catalyst stability in the six reactors varied around 40 ± 5 hours. ...
+    answer:
+      reported: true
+      values:
+        - quantity: duration_h
+          value: 40
+          unit: h
+          material: catalyst
+          conditions: methane steam reforming
+          evidence: "The catalyst stability in the six reactors varied around 40 ± 5 hours."
+retrieval_queries:          # search texts for the retrieval method
+  - long-term stability chronopotentiometry for h at mA cm-2
+```
+
+`source_doi: null` marks a constructed example, written to show a pattern that no
+unlabelled paper contains; it must be given explicitly. Economic Viability examples
+carry an `assessment` (`cost or price figure`, `cost comparison`,
+`precious-metal saving` or `none`): the model has to classify its answer the same way,
+and `none` always means not reported.
+
+Loading checks every example: its answer must fit the Property, and each `evidence`
+must be a quote from its `text`. A run records `v<version>+<content hash>`, so **any**
+edit to the file gives new Findings instead of reusing stored ones. The hash also covers
+`ANSWER_FORMAT` (`core/property_analysis.py`), the version of how prompts are put to
+the model. Take examples from
+papers that are *not* in the Ground Truth, or that paper is dropped from the Benchmark.
+
+### Tailoring a prompt (the trial loop)
+
+1. Pick a Document and Property, and run a Prompt Trial. It prints the Finding, every
+   value with its quote and page, whether each quote was verified, and the Ground Truth
+   values next to it:
+
+   ```bash
+   python src/analyze_cli.py trial --doi 10.1039/D3MH02090H --property stability \
+     --rendition ocr --llm-base-url http://localhost:1235
+   # retrieval: add --method retrieval --embed-base-url http://localhost:8201
+   ```
+
+2. Edit `config/prompts/stability.yaml`: rules, examples, or retrieval queries.
+3. Repeat until the trial looks right on a few Documents, then run and benchmark it
+   (below) to see that it holds for all of them.
+
+With the API, the same is `POST /analysis/trial` with
+`{"doi": "...", "property": "stability", "rendition": "ocr", "method": "prompted"}`.
+
+### Analysis Runs, the Benchmark and the pipeline (CLI)
+
+From `darc-el-backend/`, with the stack running. `--llm-base-url`, `--embed-base-url`
+and `--ocr-base-url` point to the host ports of the model containers. Without them, the
+URLs come from `config/llm_models.yaml`, whose host names only resolve inside compose.
+Findings, runs and chunks go to Neo4j at `bolt://localhost:7687`, with the credentials
+read from `.env`; `--no-store` keeps everything in memory.
+
+```bash
+# which Ground Truth Documents have which Rendition
+python src/analyze_cli.py documents
+
+# one Analysis Run: one method x one Rendition over Documents x Properties
+python src/analyze_cli.py run --method prompted --rendition ocr --llm-base-url http://localhost:1235
+python src/analyze_cli.py run --method retrieval --rendition ocr \
+  --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
+
+# index Rendition Chunks ahead of time (runs also index missing Documents themselves)
+python src/analyze_cli.py index --rendition ocr --embed-base-url http://localhost:8201
+
+# score the newest completed run per method x Rendition x model
+python src/analyze_cli.py benchmark --latest
+
+# everything: PDFs -> Markdown -> Chunks -> 4 runs -> Benchmark
+python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \
+  --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
+```
+
+Options that matter:
+
+- `--dois a,b` and `--properties overpotential,stability` narrow a run or the pipeline.
+  By default, every Ground Truth Document with the Rendition (or with a PDF, for the
+  pipeline) is used, with all four Properties.
+- `--model` picks a chat model from the registry; it is part of every Finding.
+- **Reuse:** a Finding is stored under a key made of DOI, Property, method, Rendition,
+  model, Prompt Set version and the method's settings. A run reuses a stored Finding
+  with the same key, so an interrupted run continues where it stopped, and two runs
+  that share Findings both point to them. `--overwrite` (pipeline:
+  `--overwrite-findings`, `--overwrite-index`, `--overwrite-extraction`) asks again.
+- **Output files:** `run` writes `extracted/runs/<id>.csv` (one row per value) and
+  `<id>.json`. `benchmark` writes `extracted/benchmarks/benchmark_<time>.json`, `.csv`
+  and `_documents.csv`. `pipeline` writes all of these to `extracted/pipeline/`.
+
+The pipeline skips work that already exists at every stage. If the OCR container is not
+running, OCR extraction fails fast with the command to start it, the runs for Documents
+without OCR Markdown are skipped, and the pipeline ends `partial`.
+
+### Via the API
+
+```bash
+curl -X POST localhost:8000/pipeline -H 'Content-Type: application/json' \
+  -d '{"renditions": ["ocr"], "methods": ["prompted", "retrieval"]}'
+curl localhost:8000/pipeline/status        # stage, progress, run ids, finally the benchmark table
+
+curl -X POST localhost:8000/analysis/runs -H 'Content-Type: application/json' \
+  -d '{"method": "retrieval", "rendition": "ocr", "properties": ["overpotential"]}'
+curl localhost:8000/analysis/status
+curl localhost:8000/analysis/runs/<id>/findings.csv
+
+curl -X POST 'localhost:8000/benchmark?format=csv' -H 'Content-Type: application/json' -d '{}'
+```
+
+Pipelines, Analysis Runs and extraction jobs run in the background, one at a time: a
+second request gets 409 while any of them is running. The retrieval method needs the
+embedding container and Neo4j. Without them, a request for it gets 400 and only
+`prompted` is available.
+
+### Benchmark metrics
+
+Per run x Property, over the Documents that are in the run and in the Ground Truth,
+minus the `source_doi` of the few-shot examples:
+
+| Column | Meaning |
+| --- | --- |
+| `tp fp fn tn`, `precision recall f1 accuracy` | Reported by the run vs. reported in the Ground Truth (a non-blank cell). |
+| `found_rate` | Share of Documents where the run says reported (the only metric without a Ground Truth column). |
+| `value_precision` | Found values that are within ±5 % of a Ground Truth value of the same quantity. Values that could not be converted are counted in `values_unscorable`, not here. |
+| `value_recall` | Distinct Ground Truth values per Document and quantity that some found value matches. |
+| `unverified_rate` | Share of evidence quotes not found in the text. |
+| `missing` | Documents x Property without a Finding (the analysis failed); they are not counted as "not reported". |
+
+### Stored in Neo4j
+
+```
+(Document {doi})-[:HAS_CHUNK]->(DocumentChunk {rendition, page, embedding})
+(Document {doi})-[:HAS_FINDING]->(PropertyFinding {key})<-[:INCLUDES]-(AnalysisRun {id})
+```
+
+`Document.doi`, `PropertyFinding.key` and `AnalysisRun.id` are unique. When the backend
+first connects to a database, it tags chunks without a rendition as `upload` and gives
+older Documents their DOI. Deleting a Document also deletes its Findings.
+
+### Code map
+
+| Module (`src/darc-el/`) | Role |
+| --- | --- |
+| `core/property_analysis.py` | Properties, methods, Renditions, Findings, runs, Finding keys |
+| `core/doi.py` | DOI from file stems, overrides |
+| `service/ground_truth_service.py` | Reads the Ground Truth sheet |
+| `service/prompt_set_service.py` | Loads and checks Prompt Sets |
+| `service/rendition_store.py` | Reads Markdown Renditions, splits pages, cuts back matter |
+| `service/property_asker.py` | Builds the few-shot messages and JSON schema, parses answers |
+| `service/evidence.py`, `service/units.py` | Quote verification, unit conversion |
+| `service/prompted_method.py`, `service/retrieval_method.py` | The two Analysis Methods |
+| `service/rendition_index_service.py`, `service/neo4j_chunk_store.py` | Rendition Chunks |
+| `service/analysis_run_service.py`, `service/neo4j_analysis_store.py` | Runs and stored Findings |
+| `service/prompt_trial_service.py` | Prompt Trials |
+| `service/benchmark_service.py` | Scoring |
+| `service/pipeline_service.py` | The full pipeline |
+| `src/analyze_cli.py` | The `analyze` CLI |
 
 ## Document Management
 

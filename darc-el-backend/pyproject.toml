@@ -16,6 +16,7 @@ dependencies = [
   "fastapi>=0.165.2",
   "httpx>=0.29.0",
   "neo4j>=6.4.1",
+  "openpyxl>=3.1.5",
   "openai>=3.65.0",
   "pillow>=13.0.0",
   "pydantic>=2.14.4",
@@ -36,6 +37,7 @@ dependencies = [
 [project.scripts]
 zotero-download = "main:main"
 extract-pdfs = "extract_cli:main"
+analyze = "analyze_cli:main"
 
 [project.optional-dependencies]
 dev = [
@@ -55,10 +57,10 @@ select = ["E", "F", "I"]
 ignore = ["E501"]
 
 [tool.hatch.build.targets.wheel]
-include = ["src/main.py", "src/extract_cli.py"]
+include = ["src/main.py", "src/extract_cli.py", "src/analyze_cli.py"]
 
 [tool.hatch.build.targets.wheel.sources]
 "src" = ""
 
 [tool.hatch.build.targets.sdist]
-include = ["src/main.py", "src/extract_cli.py", "README.md", "pyproject.toml"]
+include = ["src/main.py", "src/extract_cli.py", "src/analyze_cli.py", "README.md", "pyproject.toml"]

@@ -19,6 +19,7 @@ PACKAGE_ROOT = Path(__file__).resolve().parent / "darc-el"
 if str(PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(PACKAGE_ROOT))
 
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     repo_root = Path(__file__).resolve().parents[2]
@@ -41,9 +42,7 @@ configure_app(app)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    default_llm_config_path = (
-        Path(__file__).resolve().parents[2] / "config" / "llm_models.yaml"
-    )
+    default_llm_config_path = Path(__file__).resolve().parents[2] / "config" / "llm_models.yaml"
     parser = argparse.ArgumentParser(description="Run the DARC-EL service API")
     parser.add_argument(
         "--llm-config-path",

@@ -1,0 +1,148 @@
+import json
+import unittest
+
+from core.property_analysis import Property, Quantity
+from service.prompt_set_service import load_prompt_sets
+from service.property_asker import (
+    AskError,
+    PropertyAsker,
+    answer_schema,
+    build_messages,
+    parse_answer,
+)
+
+from tests.fakes import FakeChatClient
+from tests.paths import REPO_ROOT
+
+PROMPT_SETS = load_prompt_sets(REPO_ROOT / "config" / "prompts")
+OVERPOTENTIAL = PROMPT_SETS[Property.OVERPOTENTIAL]
+
+GOOD = {
+    "reported": True,
+    "values": [
+        {
+            "evidence": "η of 270 mV",
+            "quantity": "overpotential_mV",
+            "value": 270,
+            "unit": "mV",
+            "material": "NiFe",
+            "conditions": "10 mA cm-2",
+        }
+    ],
+}
+
+
+class AnswerSchemaTest(unittest.TestCase):
+    def test_quantities_limited_to_property(self):
+        schema = answer_schema(Property.STABILITY)
+        enum = schema["properties"]["values"]["items"]["properties"]["quantity"]["enum"]
+        self.assertEqual(
+            enum, ["duration_h", "cycles", "performance_loss_pct", "catalyst_loss_pct"]
+        )
+        self.assertNotIn("statement", schema["properties"])
+
+    def test_economic_viability_has_statement_not_values(self):
+        schema = answer_schema(Property.ECONOMIC_VIABILITY)
+        self.assertEqual(
+            schema["required"], ["statement_evidence", "statement", "assessment", "reported"]
+        )
+
+    def test_reported_comes_after_the_evidence(self):
+        schema = answer_schema(Property.OVERPOTENTIAL)
+        self.assertEqual(schema["required"], ["values", "reported"])
+
+
+class BuildMessagesTest(unittest.TestCase):
+    def test_few_shot_turns_then_passage(self):
+        messages = build_messages(OVERPOTENTIAL, "PAGE TEXT")
+        self.assertEqual(messages[0]["role"], "system")
+        self.assertIn(OVERPOTENTIAL.instructions, messages[0]["content"])
+        roles = [m["role"] for m in messages[1:]]
+        self.assertEqual(roles, ["user", "assistant"] * len(OVERPOTENTIAL.examples) + ["user"])
+        self.assertIn("PAGE TEXT", messages[-1]["content"])
+        first_answer = json.loads(messages[2]["content"])
+        self.assertTrue(first_answer["reported"])
+        example = OVERPOTENTIAL.examples[0].answer
+        self.assertEqual(first_answer["values"][0]["value"], example.values[0].value)
+
+
+class ParseAnswerTest(unittest.TestCase):
+    def test_no_assessment_means_not_reported(self):
+        raw = {
+            "statement_evidence": "an overpotential of only 195 mV",
+            "statement": "Low overpotential, so economically viable.",
+            "assessment": "none",
+            "reported": True,
+        }
+        answer = parse_answer(json.dumps(raw), Property.ECONOMIC_VIABILITY)
+        self.assertFalse(answer.reported)
+        self.assertIsNone(answer.statement)
+
+    def test_assessment_keeps_a_statement(self):
+        raw = {
+            "statement_evidence": "costs 12 $ per m²",
+            "statement": "Electrode material costs 12 $ per m².",
+            "assessment": "cost or price figure",
+            "reported": True,
+        }
+        answer = parse_answer(json.dumps(raw), Property.ECONOMIC_VIABILITY)
+        self.assertTrue(answer.reported)
+        self.assertEqual(answer.assessment, "cost or price figure")
+
+    def test_plain_json(self):
+        answer = parse_answer(json.dumps(GOOD), Property.OVERPOTENTIAL)
+        self.assertEqual(answer.values[0].quantity, Quantity.OVERPOTENTIAL_MV)
+
+    def test_fenced_json(self):
+        answer = parse_answer("```json\n" + json.dumps(GOOD) + "\n```", Property.OVERPOTENTIAL)
+        self.assertTrue(answer.reported)
+
+    def test_values_override_reported_false(self):
+        answer = parse_answer(json.dumps({**GOOD, "reported": False}), Property.OVERPOTENTIAL)
+        self.assertTrue(answer.reported)
+
+    def test_empty_statement_is_dropped(self):
+        raw = json.dumps({"reported": False, "statement": "", "statement_evidence": ""})
+        answer = parse_answer(raw, Property.ECONOMIC_VIABILITY)
+        self.assertIsNone(answer.statement)
+
+    def test_wrong_quantity_rejected(self):
+        with self.assertRaises(ValueError):
+            parse_answer(json.dumps(GOOD), Property.STABILITY)
+
+    def test_not_json_rejected(self):
+        with self.assertRaises(ValueError):
+            parse_answer("The overpotential is 270 mV.", Property.OVERPOTENTIAL)
+
+
+class PropertyAskerTest(unittest.TestCase):
+    def test_sends_json_schema(self):
+        client = FakeChatClient(lambda messages, n: GOOD)
+        answer = PropertyAsker(client, "m").ask(OVERPOTENTIAL, "text")
+        self.assertEqual(answer.values[0].value, 270)
+        payload = client.calls[0]
+        self.assertEqual(payload["model"], "m")
+        self.assertEqual(payload["temperature"], 0.0)
+        self.assertEqual(payload["response_format"]["type"], "json_schema")
+
+    def test_json_schema_can_be_switched_off(self):
+        client = FakeChatClient(lambda messages, n: GOOD)
+        PropertyAsker(client, "m", use_json_schema=False).ask(OVERPOTENTIAL, "text")
+        self.assertNotIn("response_format", client.calls[0])
+
+    def test_retries_once_with_feedback(self):
+        client = FakeChatClient(lambda messages, n: "nonsense" if n == 1 else GOOD)
+        answer = PropertyAsker(client, "m").ask(OVERPOTENTIAL, "text")
+        self.assertTrue(answer.reported)
+        self.assertEqual(len(client.calls), 2)
+        self.assertIn("not usable", client.calls[1]["messages"][-1]["content"])
+
+    def test_gives_up_after_retries(self):
+        client = FakeChatClient(lambda messages, n: "nonsense")
+        with self.assertRaises(AskError):
+            PropertyAsker(client, "m", retries=1).ask(OVERPOTENTIAL, "text")
+        self.assertEqual(len(client.calls), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

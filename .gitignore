@@ -10,3 +10,5 @@ skills-lock.json
 .ruff_cache/
 .claude/
 extracted/
+docs/
+GLOSSARY.md

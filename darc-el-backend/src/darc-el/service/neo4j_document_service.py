@@ -5,7 +5,7 @@ import os
 from typing import Any
 
 from core.document_ingestion import DocumentIngestionRecord
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, PrivateAttr, model_validator
 
 CHUNK_VECTOR_INDEX = "document_chunk_embedding"
 
@@ -21,7 +21,10 @@ class Neo4jDocumentService(BaseModel):
         if not isinstance(data, dict):
             return data
 
-        uri = str(data.get("uri") or os.getenv("NEO4J_URI", "bolt://darc-el-neo4j-kg:7687")).strip() or "bolt://darc-el-neo4j-kg:7687"
+        uri = (
+            str(data.get("uri") or os.getenv("NEO4J_URI", "bolt://darc-el-neo4j-kg:7687")).strip()
+            or "bolt://darc-el-neo4j-kg:7687"
+        )
         user = str(data.get("user") or os.getenv("NEO4J_USER", "neo4j")).strip() or "neo4j"
         password = str(data.get("password") or os.getenv("NEO4J_PASS", "")).strip()
 
@@ -31,11 +34,25 @@ class Neo4jDocumentService(BaseModel):
             "password": password,
         }
 
+    _doi_overrides: dict[str, str] | None = PrivateAttr(default=None)
+
     @model_validator(mode="after")
     def validate_password(self) -> "Neo4jDocumentService":
         if not self.password:
             raise ValueError("Missing Neo4j password")
         return self
+
+    def doi_overrides(self) -> dict[str, str]:
+        if self._doi_overrides is None:
+            from core.doi import load_doi_overrides, resolve_doi_overrides_path
+
+            self._doi_overrides = load_doi_overrides(resolve_doi_overrides_path())
+        return self._doi_overrides
+
+    def ensure_schema(self, session) -> None:
+        from service.neo4j_schema import ensure_schema
+
+        ensure_schema(session, self.uri, self.doi_overrides())
 
     def ingest_documents(self, records: list[DocumentIngestionRecord]) -> list[dict[str, Any]]:
         if not records:
@@ -45,6 +62,7 @@ class Neo4jDocumentService(BaseModel):
         driver = self._create_driver()
         try:
             with driver.session() as session:
+                self.ensure_schema(session)
                 if dimensions:
                     session.run(self._vector_index_statement(dimensions)).consume()
                 return [session.execute_write(self._write_record, record) for record in records]
@@ -106,6 +124,9 @@ class Neo4jDocumentService(BaseModel):
             MATCH (d:Document)-[:HAS_CHUNK]->(node)
             RETURN d.file_name AS file_name,
                    d.source_type AS source_type,
+                   d.doi AS doi,
+                   node.rendition AS rendition,
+                   node.page AS page,
                    node.index AS chunk_index,
                    node.text AS text,
                    score
@@ -119,6 +140,9 @@ class Neo4jDocumentService(BaseModel):
             {
                 "file_name": row.get("file_name") or "",
                 "source_type": row.get("source_type") or "",
+                "doi": row.get("doi"),
+                "rendition": row.get("rendition"),
+                "page": row.get("page"),
                 "chunk_index": int(row.get("chunk_index") or 0),
                 "text": row.get("text") or "",
                 "score": float(row.get("score") or 0.0),
@@ -150,10 +174,19 @@ class Neo4jDocumentService(BaseModel):
         return GraphDatabase.driver(self.uri, auth=(self.user, self.password))
 
     def _write_record(self, tx, record: DocumentIngestionRecord) -> dict[str, Any]:
+        from service.neo4j_schema import UPLOAD_RENDITION, doi_for_file_name
+
         metadata_properties = self._sanitize_properties(record.metadata)
+        doi = doi_for_file_name(record.file_name, self.doi_overrides())
+        # A Document is keyed by its DOI when the file name carries one (docs/adr/0001).
+        merge = (
+            "MERGE (d:Document {doi: $doi}) SET d.file_name = $file_name, d.source_type = $source_type"
+            if doi
+            else "MERGE (d:Document {file_name: $file_name, source_type: $source_type})"
+        )
         result = tx.run(
-            """
-            MERGE (d:Document {file_name: $file_name, source_type: $source_type})
+            merge
+            + """
             SET d.content_type = $content_type,
                 d.parser_name = $parser_name,
                 d.text = $text,
@@ -167,10 +200,13 @@ class Neo4jDocumentService(BaseModel):
               CREATE (c:DocumentChunk)
               SET c.index = chunk.index,
                   c.text = chunk.text,
-                  c.embedding = chunk.embedding
+                  c.embedding = chunk.embedding,
+                  c.rendition = $rendition
               CREATE (d)-[:HAS_CHUNK]->(c)
             RETURN d.file_name AS file_name, d.source_type AS source_type, count(*) AS chunk_link_count
             """,
+            doi=doi,
+            rendition=UPLOAD_RENDITION,
             file_name=record.file_name,
             source_type=record.source_type,
             content_type=record.content_type,
@@ -188,7 +224,9 @@ class Neo4jDocumentService(BaseModel):
             "source_type": record.source_type,
             "status": "completed",
             "chunk_count": len(record.chunks),
-            "embedded_chunk_count": sum(1 for chunk in record.chunks if chunk.embedding is not None),
+            "embedded_chunk_count": sum(
+                1 for chunk in record.chunks if chunk.embedding is not None
+            ),
             "neo4j": dict(summary) if summary is not None else {},
         }
 
@@ -237,12 +275,15 @@ class Neo4jDocumentService(BaseModel):
             MATCH (d:Document {file_name: $file_name})
             OPTIONAL MATCH (d)-[:HAS_CHUNK]->(c:DocumentChunk)
             OPTIONAL MATCH (d)-[:HAS_METADATA]->(m:DocumentMetadata)
+            OPTIONAL MATCH (d)-[:HAS_FINDING]->(f:PropertyFinding)
             WITH collect(DISTINCT d) AS docs,
                  collect(DISTINCT c) AS chunks,
-                 collect(DISTINCT m) AS metadata_nodes
-            WITH docs, chunks, metadata_nodes, size(docs) AS deleted_count
+                 collect(DISTINCT m) AS metadata_nodes,
+                 collect(DISTINCT f) AS findings
+            WITH docs, chunks, metadata_nodes, findings, size(docs) AS deleted_count
             FOREACH (node IN chunks | DETACH DELETE node)
             FOREACH (node IN metadata_nodes | DETACH DELETE node)
+            FOREACH (node IN findings | DETACH DELETE node)
             FOREACH (node IN docs | DETACH DELETE node)
             RETURN deleted_count
             """,

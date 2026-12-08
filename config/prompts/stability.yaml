@@ -1,0 +1,107 @@
+# Prompt Set: Stability. See overpotential.yaml for the conventions.
+#
+# v2: comparison catalysts count; "no significant decay" is a loss of 0 %, and a
+# retained share is turned into a loss (the Ground Truth records both that way);
+# shorter verbatim evidence.
+property: stability
+version: 2
+instructions: |-
+  You read a passage from an electrocatalysis paper and report the stability results
+  it gives for catalysts measured in this paper.
+
+  Stability is how long, or for how many cycles, a catalyst keeps its performance
+  under operation, and how much it degrades.
+
+  Rules:
+  - Report results for every material the authors tested themselves, including
+    comparison samples and commercial references (e.g. RuO₂, Pt/C). Ignore results
+    the passage attributes to other work (a citation such as [12] or "Xiao et al.").
+  - Only electrocatalytic operation counts (chronopotentiometry, chronoamperometry,
+    CV cycling during electrolysis). Not stability results: heating, drying,
+    annealing or "stabilizing" steps during synthesis; storage in air; spectra,
+    images or impedance plots that did not change; capacity or capacitance
+    retention of batteries and supercapacitors.
+  - Use one value per number, with one of these quantities:
+      duration_h            how long the stability test ran
+      cycles                number of CV or other cycles
+      performance_loss_pct  loss of activity, current or potential, in %
+      catalyst_loss_pct     loss or dissolution of catalyst material, in %
+  - performance_loss_pct needs a percentage written in the passage, with two
+    exceptions: if the passage explicitly says the performance did not decay
+    ("no significant degradation", "negligible decay", "no obvious attenuation"),
+    report 0; if it gives the share that was retained ("retains 92 % of its
+    initial current"), report 100 minus that share (8). "Stable" or "durable" alone
+    is not 0. A change of potential in mV is not a percentage: give no
+    performance_loss_pct for it. Never estimate a loss from a figure.
+  - Give the number and the unit exactly as written (h, min, days, ...); it is
+    converted later.
+  - Give the material and the conditions (technique, current density or potential,
+    electrolyte).
+  - The evidence is copied from the passage, character for character: a short span
+    (about 5 to 25 words) that contains the result. Do not rephrase, reorder or
+    shorten it, do not join separate sentences, and keep symbols as written.
+  - If the passage reports no stability result, answer reported = false.
+examples:
+  - source_doi: 10.1039/C5CY00702J
+    text: |-
+      The catalyst stability in the six reactors varied around 40 ± 5 hours. This corresponds rather well to the variation of the methane steam reforming rate of ±10% which can be attributed to slight differences in the reactor temperatures, catalyst loadings and reactant flow rates.
+    answer:
+      reported: true
+      values:
+        - quantity: duration_h
+          value: 40
+          unit: h
+          material: catalyst
+          conditions: methane steam reforming, six parallel reactors
+          evidence: "The catalyst stability in the six reactors varied around 40 ± 5 hours."
+  - source_doi: null
+    text: |-
+      The chronopotentiometric curve of CoFe-LDH/NF at 100 mA cm⁻² shows no significant potential increase after 150 h, whereas commercial IrO₂/NF retains only 81% of its initial current after 50 h. After 3000 CV cycles, the polarization curve of CoFe-LDH/NF almost overlaps with the initial one.
+    answer:
+      reported: true
+      values:
+        - quantity: duration_h
+          value: 150
+          unit: h
+          material: CoFe-LDH/NF
+          conditions: chronopotentiometry, 100 mA cm⁻²
+          evidence: "shows no significant potential increase after 150 h"
+        - quantity: performance_loss_pct
+          value: 0
+          unit: "%"
+          material: CoFe-LDH/NF
+          conditions: chronopotentiometry, 100 mA cm⁻², 150 h
+          evidence: "shows no significant potential increase after 150 h"
+        - quantity: duration_h
+          value: 50
+          unit: h
+          material: commercial IrO₂/NF
+          conditions: stability test
+          evidence: "retains only 81% of its initial current after 50 h"
+        - quantity: performance_loss_pct
+          value: 19
+          unit: "%"
+          material: commercial IrO₂/NF
+          conditions: current retention after 50 h
+          evidence: "retains only 81% of its initial current after 50 h"
+        - quantity: cycles
+          value: 3000
+          unit: cycles
+          material: CoFe-LDH/NF
+          conditions: CV cycling
+          evidence: "After 3000 CV cycles"
+  - source_doi: 10.1073/pnas.1903721117
+    text: |-
+      Precursor Loading on CNFs. Electrospun polyacrylonitrile nanofibers were stabilized in the air at 533 K for 6 h and then carbonized at 1,173 K for 2 h in argon (untreated CNFs).
+    answer:
+      reported: false
+  - source_doi: 10.1016/j.vacuum.2024.113582
+    text: |-
+      In order to rule out other possible phenomena, such as space charge capacitances of the electron-electrolyte interface, a DC bias of 0 V–0.5 V was applied with no significant changes to the Nyquist plot [62].
+    answer:
+      reported: false
+retrieval_queries:
+  - long-term stability chronopotentiometry for h at mA cm-2
+  - durability test cycles CV accelerated degradation
+  - activity retention after hours performance loss dissolution
+  - no significant decay of the potential after h stability test

@@ -2,29 +2,62 @@ from __future__ import annotations
 
 import asyncio
 import os
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from core.completion_text import extract_completion_text
 from core.document_ingestion import DocumentIngestionRecord
+from core.doi import load_doi_overrides, resolve_doi_overrides_path
 from core.download_request import DownloadRequest
 from core.extraction import BatchExtractionRequest, ExtractionMethod, FileOutcome
 from core.ocr_request import OcrMode
-from fastapi import APIRouter, Body, File, Form, HTTPException, Request, UploadFile
+from core.property_analysis import (
+    AnalysisRun,
+    AnalysisRunRequest,
+    FindingOutcome,
+    Rendition,
+)
+from fastapi import APIRouter, Body, File, Form, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
+from service.analysis_methods import MethodBuilder
+from service.analysis_run_service import AnalysisRunService
+from service.analysis_store import AnalysisStore
+from service.benchmark_service import (
+    BenchmarkReport,
+    BenchmarkService,
+    documents_to_csv,
+    rows_to_csv,
+)
 from service.document_service import (  # type: ignore[import-not-found]
     DocumentService,
     UnsupportedDocumentTypeError,
 )
 from service.download_service import ZoteroDownloadService
 from service.embedding_service import EmbeddingService
+from service.finding_export import findings_to_csv
+from service.ground_truth_service import load_ground_truth, resolve_ground_truth_path
 from service.markdown_extraction_service import MarkdownExtractionService
+from service.neo4j_analysis_store import Neo4jAnalysisStore
+from service.neo4j_chunk_store import Neo4jChunkStore
 from service.ocr_service import (
     OcrService,
     UnsupportedOcrInputError,
     describe_ocr_unavailable,
 )
+from service.pipeline_service import (
+    PipelineEvents,
+    PipelineReport,
+    PipelineRequest,
+    PipelineService,
+    StageReport,
+)
+from service.prompt_set_service import excluded_dois, load_prompt_sets, resolve_prompts_dir
+from service.prompt_trial_service import PromptTrialRequest, PromptTrialService
+from service.property_asker import PropertyAsker
+from service.rendition_index_service import RenditionIndexService
+from service.rendition_store import RenditionStore
 from starlette.concurrency import run_in_threadpool
 
 router = APIRouter()
@@ -224,7 +257,9 @@ def prompt_default_model(
         completion = client.chat.completions.create(**payload)
         response_text = extract_completion_text(completion)
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Default model invocation failed: {exc}") from exc
+        raise HTTPException(
+            status_code=502, detail=f"Default model invocation failed: {exc}"
+        ) from exc
 
     return {
         "status": "completed",
@@ -263,7 +298,9 @@ def delete_document(file_name: str) -> dict[str, Any]:
     document_service = DocumentService()
     result = document_service.delete_document(file_name)
     if not result.get("deleted"):
-        raise HTTPException(status_code=404, detail=f"No documents found for file name: {file_name}")
+        raise HTTPException(
+            status_code=404, detail=f"No documents found for file name: {file_name}"
+        )
     return result
 
 
@@ -419,7 +456,9 @@ async def search_documents(request: Request, search_request: SearchRequest) -> d
         raise HTTPException(status_code=400, detail="query must not be empty")
 
     try:
-        embedding_service = EmbeddingService(llm_client_service=request.app.state.llm_client_service)
+        embedding_service = EmbeddingService(
+            llm_client_service=request.app.state.llm_client_service
+        )
         query_embedding = await run_in_threadpool(embedding_service.embed_query, query)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Query embedding failed: {exc}") from exc
@@ -560,6 +599,8 @@ async def extract_batch(request: Request, payload: BatchExtractionRequest) -> di
     status_state = request.app.state.extraction_status
     if status_state.get("state") == "running":
         raise HTTPException(status_code=409, detail="An extraction job is already running")
+    if _pipeline_running(request):
+        raise HTTPException(status_code=409, detail="A pipeline is running")
 
     source_dir = _resolve_under_root(
         EXTRACTION_SOURCE_ROOT_ENV, DEFAULT_EXTRACTION_SOURCE_ROOT, payload.source_dir, "source_dir"
@@ -654,3 +695,579 @@ async def extract_batch(request: Request, payload: BatchExtractionRequest) -> di
 )
 def extract_status(request: Request) -> dict[str, Any]:
     return dict(request.app.state.extraction_status)
+
+
+def _pipeline_running(request: Request) -> bool:
+    status = getattr(request.app.state, "pipeline_status", None) or {}
+    return status.get("state") == "running"
+
+
+def _server_asker_factory(request: Request):
+    llm_client_service = request.app.state.llm_client_service
+
+    def asker_factory(model: str | None) -> PropertyAsker:
+        name = model or llm_client_service.default_model
+        return PropertyAsker(llm_client_service.get_client(model_name=name), name)
+
+    return asker_factory
+
+
+def _server_renditions() -> RenditionStore:
+    return RenditionStore(
+        root=_resolve_under_root(
+            EXTRACTION_OUTPUT_ROOT_ENV, DEFAULT_EXTRACTION_OUTPUT_ROOT, "", "output root"
+        ),
+        doi_overrides=load_doi_overrides(resolve_doi_overrides_path()),
+    )
+
+
+def _server_ground_truth():
+    path = resolve_ground_truth_path()
+    return load_ground_truth(path) if path.exists() else None
+
+
+def _server_methods(request: Request, renditions: RenditionStore) -> MethodBuilder:
+    """Both Analysis Methods; Retrieval only when the embedding model and Neo4j are configured."""
+    try:
+        embedder = EmbeddingService(llm_client_service=request.app.state.llm_client_service)
+        chunks = Neo4jChunkStore()
+    except ValueError:  # no embedding model or no Neo4j password: Prompted only
+        return MethodBuilder(renditions)
+    return MethodBuilder(renditions, embedder=embedder, chunks=chunks)
+
+
+def _close_methods(methods: MethodBuilder | None) -> None:
+    close = getattr(getattr(methods, "chunks", None), "close", None)
+    if close:
+        close()
+
+
+def build_prompt_trial_service(request: Request) -> PromptTrialService:
+    """Prompt Trial wiring from the server's configured paths and LLM registry."""
+    renditions = _server_renditions()
+    return PromptTrialService(
+        store=renditions,
+        prompts_dir=resolve_prompts_dir(),
+        asker_factory=_server_asker_factory(request),
+        ground_truth=_server_ground_truth(),
+        methods=_server_methods(request, renditions),
+    )
+
+
+@router.post(
+    "/analysis/trial",
+    summary="Prompt Trial",
+    description=(
+        "Runs one Prompt Set on one Document's Markdown Rendition and returns the Property "
+        "Finding next to the Ground Truth, with the answer for every page. Nothing is stored. "
+        "Use it to tailor the Prompt Sets in config/prompts/."
+    ),
+    response_description="Finding, expected Ground Truth values and per-page answers.",
+    responses={
+        400: {"description": "Unknown method or invalid Prompt Set."},
+        404: {"description": "The Document has no Markdown Rendition of that kind."},
+        502: {"description": "The chat model could not be reached or gave no usable answer."},
+    },
+)
+async def prompt_trial(request: Request, payload: PromptTrialRequest) -> dict[str, Any]:
+    service = None
+    try:
+        service = build_prompt_trial_service(request)
+        result = await run_in_threadpool(service.run, payload)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Prompt Trial failed: {exc}") from exc
+    finally:
+        _close_methods(getattr(service, "methods", None))
+    return result.model_dump(mode="json")
+
+
+def build_analysis_store() -> AnalysisStore:
+    return Neo4jAnalysisStore()
+
+
+def build_analysis_run_service(request: Request, store: AnalysisStore) -> AnalysisRunService:
+    renditions = _server_renditions()
+    return AnalysisRunService(
+        renditions=renditions,
+        prompts_dir=resolve_prompts_dir(),
+        asker_factory=_server_asker_factory(request),
+        store=store,
+        ground_truth=_server_ground_truth(),
+        methods=_server_methods(request, renditions),
+    )
+
+
+def _run_payload(run: AnalysisRun, with_outcomes: bool = True) -> dict[str, Any]:
+    payload = run.model_dump(mode="json", exclude=None if with_outcomes else {"outcomes"})
+    payload["summary"] = run.summary()
+    return payload
+
+
+@router.post(
+    "/analysis/runs",
+    summary="Start an Analysis Run",
+    description=(
+        "Runs one Analysis Method over Documents x Properties in the background and stores the "
+        "Property Findings in Neo4j. Findings already stored for the same Document, Property, "
+        "method, Rendition, model and Prompt Set version are reused unless `overwrite` is true. "
+        "Poll GET /analysis/status for progress."
+    ),
+    response_description="The planned run.",
+    responses={
+        400: {"description": "Unknown method, no Documents, or invalid Prompt Set."},
+        409: {"description": "An Analysis Run is already running."},
+        502: {"description": "Neo4j or the chat model could not be set up."},
+    },
+)
+async def start_analysis_run(request: Request, payload: AnalysisRunRequest) -> dict[str, Any]:
+    status_state = request.app.state.analysis_status
+    if status_state.get("state") == "running":
+        raise HTTPException(status_code=409, detail="An Analysis Run is already running")
+    if _pipeline_running(request):
+        raise HTTPException(status_code=409, detail="A pipeline is running")
+    try:
+        store = build_analysis_store()
+        service = build_analysis_run_service(request, store)
+        run, prompt_sets, asker = await run_in_threadpool(service.plan, payload)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Analysis Run setup failed: {exc}") from exc
+
+    cancel = request.app.state.analysis_cancel
+    cancel.clear()
+    status_state.clear()
+    status_state.update(
+        state="running",
+        run_id=run.id,
+        started_at=run.started_at,
+        updated_at=_now_iso(),
+        finished_at=None,
+        method=run.method.value,
+        rendition=run.rendition.value,
+        model=run.model,
+        done=0,
+        total=run.total,
+        current=None,
+        recent=[],
+        summary=None,
+        message="Analysis Run started.",
+    )
+
+    def on_progress(current: AnalysisRun, outcome: FindingOutcome) -> None:
+        recent = [outcome.model_dump(mode="json"), *status_state.get("recent", [])]
+        status_state.update(
+            done=len(current.outcomes),
+            current=f"{outcome.doi}:{outcome.property.value}",
+            recent=recent[:RECENT_OUTCOME_LIMIT],
+            updated_at=_now_iso(),
+        )
+
+    async def run_job() -> None:
+        try:
+            finished = await run_in_threadpool(
+                service.execute,
+                run,
+                prompt_sets,
+                asker,
+                payload.overwrite,
+                on_progress,
+                cancel.is_set,
+            )
+            status_state.update(
+                state=finished.state,
+                summary=finished.summary(),
+                message=finished.message,
+            )
+        except Exception as exc:  # the store failed while saving the run itself
+            status_state.update(state="failed", message=f"Analysis Run failed: {exc}")
+        finally:
+            status_state.update(finished_at=_now_iso(), updated_at=_now_iso(), current=None)
+            close = getattr(store, "close", None)
+            if close:
+                close()
+            _close_methods(getattr(service, "methods", None))
+
+    request.app.state.analysis_task = asyncio.create_task(run_job())
+    return {"status": "started", "run": _run_payload(run)}
+
+
+@router.get(
+    "/analysis/status",
+    summary="Get Analysis Run status",
+    description="Progress of the current or last Analysis Run.",
+)
+def analysis_status(request: Request) -> dict[str, Any]:
+    return dict(request.app.state.analysis_status)
+
+
+@router.post(
+    "/analysis/runs/cancel",
+    summary="Cancel the running Analysis Run",
+    description="Stops the run after the Finding it is working on; stored Findings are kept.",
+    responses={409: {"description": "No Analysis Run is running."}},
+)
+def cancel_analysis_run(request: Request) -> dict[str, Any]:
+    if request.app.state.analysis_status.get("state") != "running":
+        raise HTTPException(status_code=409, detail="No Analysis Run is running")
+    request.app.state.analysis_cancel.set()
+    return {"status": "cancelling", "run_id": request.app.state.analysis_status.get("run_id")}
+
+
+def _with_store(action):
+    store = None
+    try:
+        store = build_analysis_store()
+        return action(store)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail=f"Analysis store failed: {exc}") from exc
+    finally:
+        close = getattr(store, "close", None)
+        if close:
+            close()
+
+
+def _require_run(store: AnalysisStore, run_id: str) -> AnalysisRun:
+    run = store.get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"No Analysis Run with id {run_id}")
+    return run
+
+
+@router.get("/analysis/runs", summary="List Analysis Runs", description="Newest first.")
+def list_analysis_runs() -> dict[str, Any]:
+    runs = _with_store(lambda store: store.list_runs())
+    return {"runs": [_run_payload(run, with_outcomes=False) for run in runs], "count": len(runs)}
+
+
+@router.get(
+    "/analysis/runs/{run_id}",
+    summary="Get an Analysis Run",
+    description="The run with the outcome of every Document x Property.",
+    responses={404: {"description": "Unknown run."}},
+)
+def get_analysis_run(run_id: str) -> dict[str, Any]:
+    return _run_payload(_with_store(lambda store: _require_run(store, run_id)))
+
+
+@router.get(
+    "/analysis/runs/{run_id}/findings",
+    summary="Get a run's Property Findings",
+    responses={404: {"description": "Unknown run."}},
+)
+def get_analysis_run_findings(run_id: str) -> dict[str, Any]:
+    def load(store: AnalysisStore):
+        run = _require_run(store, run_id)
+        return run, store.run_findings(run_id)
+
+    run, findings = _with_store(load)
+    return {
+        "run": _run_payload(run, with_outcomes=False),
+        "findings": [finding.model_dump(mode="json") for finding in findings],
+        "count": len(findings),
+    }
+
+
+@router.get(
+    "/analysis/runs/{run_id}/findings.csv",
+    summary="Download a run's Property Findings as CSV",
+    description="One row per value (or per statement, or per Finding without either).",
+    response_class=Response,
+    responses={404: {"description": "Unknown run."}},
+)
+def get_analysis_run_findings_csv(run_id: str) -> Response:
+    def load(store: AnalysisStore):
+        run = _require_run(store, run_id)
+        return run, store.run_findings(run_id)
+
+    run, findings = _with_store(load)
+    return Response(
+        content=findings_to_csv(run, findings),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="findings_{run_id}.csv"'},
+    )
+
+
+class RenditionIndexRequest(BaseModel):
+    rendition: Rendition = Rendition.OCR
+    dois: list[str] | None = Field(
+        default=None, description="Documents to index; empty = every Document with this Rendition."
+    )
+    overwrite: bool = Field(default=False, description="Re-cut and re-embed indexed Documents.")
+
+
+def build_rendition_index_service(request: Request) -> RenditionIndexService:
+    renditions = _server_renditions()
+    methods = _server_methods(request, renditions)
+    return methods.indexer()
+
+
+@router.post(
+    "/renditions/index",
+    summary="Index Markdown Renditions for the Retrieval Method",
+    description=(
+        "Cuts each Document's Markdown Rendition into page-bound Chunks (back matter removed), "
+        "embeds them and stores them in Neo4j, replacing that Rendition's earlier Chunks. "
+        "Already indexed Documents are skipped unless `overwrite` is true. Analysis Runs with "
+        "the retrieval method also index missing Documents on their own."
+    ),
+    response_description="One outcome per Document.",
+    responses={502: {"description": "The embedding model or Neo4j is not configured."}},
+)
+async def index_renditions(request: Request, payload: RenditionIndexRequest) -> dict[str, Any]:
+    indexer = None
+    try:
+        indexer = build_rendition_index_service(request)
+        outcomes = await run_in_threadpool(
+            indexer.index_many, payload.rendition, payload.dois, payload.overwrite
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    finally:
+        close = getattr(getattr(indexer, "chunks", None), "close", None)
+        if close:
+            close()
+    counts = {status: 0 for status in ("indexed", "skipped", "failed")}
+    for outcome in outcomes:
+        counts[outcome.status] += 1
+    return {
+        "rendition": payload.rendition.value,
+        "summary": counts,
+        "outcomes": [outcome.model_dump(mode="json") for outcome in outcomes],
+    }
+
+
+class BenchmarkRequest(BaseModel):
+    run_ids: list[str] | None = Field(
+        default=None,
+        description="Runs to score; empty = the newest completed run per method x Rendition x model.",
+    )
+
+
+def build_benchmark_service(store: AnalysisStore) -> BenchmarkService:
+    truth = _server_ground_truth()
+    if truth is None:
+        raise FileNotFoundError(f"no Ground Truth at {resolve_ground_truth_path()}")
+    excluded = excluded_dois(load_prompt_sets(resolve_prompts_dir()).values())
+    return BenchmarkService(store, truth, excluded)
+
+
+@router.post(
+    "/benchmark",
+    summary="Benchmark Analysis Runs against the Ground Truth",
+    description=(
+        "Scores each run x Property: Reported precision/recall/F1/accuracy, value precision and "
+        "recall within ±5 % (Overpotential, Stability), and the unverified-evidence rate. "
+        "Few-shot example Documents are left out. `?format=csv` returns the metrics table, "
+        "`?format=documents.csv` the per-Document scores."
+    ),
+    responses={
+        400: {"description": "Unknown run or nothing to benchmark."},
+        404: {"description": "No Ground Truth file."},
+        502: {"description": "Neo4j failed."},
+    },
+)
+def benchmark_runs(payload: BenchmarkRequest, format: str = "json") -> Any:
+    if format not in {"json", "csv", "documents.csv"}:
+        raise HTTPException(status_code=400, detail="format must be json, csv or documents.csv")
+
+    def score(store: AnalysisStore) -> BenchmarkReport:
+        try:
+            service = build_benchmark_service(store)
+            return service.benchmark(payload.run_ids or service.latest_run_ids())
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    report = _with_store(score)
+    if format == "json":
+        return report.model_dump(mode="json")
+    content = rows_to_csv(report) if format == "csv" else documents_to_csv(report)
+    name = "benchmark.csv" if format == "csv" else "benchmark_documents.csv"
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
+
+
+def build_pipeline_service(request: Request, store: AnalysisStore) -> PipelineService:
+    """Pipeline wiring from the server's configured folders, models and Neo4j."""
+    llm_client_service = request.app.state.llm_client_service
+
+    def extractor_factory(methods: list[ExtractionMethod]) -> MarkdownExtractionService:
+        ocr = None
+        if ExtractionMethod.OCR in methods:
+            ocr = OcrService(llm_client_service=llm_client_service)
+        return MarkdownExtractionService(ocr_service=ocr)
+
+    run_service = build_analysis_run_service(request, store)
+    return PipelineService(
+        source_dir=_resolve_under_root(
+            EXTRACTION_SOURCE_ROOT_ENV, DEFAULT_EXTRACTION_SOURCE_ROOT, "", "source root"
+        ),
+        extracted_root=run_service.renditions.root,
+        extractor_factory=extractor_factory,
+        run_service=run_service,
+        ground_truth=run_service.ground_truth,
+        prompts_dir=resolve_prompts_dir(),
+        doi_overrides=run_service.renditions.doi_overrides,
+    )
+
+
+@router.post(
+    "/pipeline",
+    status_code=202,
+    summary="Run the full pipeline",
+    description=(
+        "In the background: Text Extraction of the PDFs in EXTRACTION_SOURCE_ROOT, indexing of the "
+        "Rendition Chunks (retrieval), one Analysis Run per method x Rendition and the Benchmark. "
+        "Every stage reuses existing Markdown, Chunks and Findings unless told to overwrite. "
+        "Poll GET /pipeline/status."
+    ),
+    responses={
+        400: {"description": "No Documents with a PDF, or a method that cannot be set up."},
+        409: {"description": "A pipeline, Analysis Run or extraction job is running."},
+        502: {"description": "Neo4j could not be set up."},
+    },
+)
+async def start_pipeline(request: Request, payload: PipelineRequest) -> dict[str, Any]:
+    status_state = request.app.state.pipeline_status
+    busy = (
+        _pipeline_running(request)
+        or request.app.state.analysis_status.get("state") == "running"
+        or request.app.state.extraction_status.get("state") == "running"
+    )
+    if busy:
+        raise HTTPException(
+            status_code=409, detail="A pipeline, Analysis Run or extraction job is running"
+        )
+    store = None
+    try:
+        store = build_analysis_store()
+        service = build_pipeline_service(request, store)
+        for method in payload.methods:
+            service.run_service.methods.check(method)
+        dois, missing, _ = await run_in_threadpool(service.scope, payload)
+    except (ValueError, FileNotFoundError) as exc:
+        _close_store(store)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPException:
+        _close_store(store)
+        raise
+    except Exception as exc:
+        _close_store(store)
+        raise HTTPException(status_code=502, detail=f"Pipeline setup failed: {exc}") from exc
+
+    report = PipelineReport(id=uuid.uuid4().hex[:12], started_at=_now_iso())
+    cancel = request.app.state.pipeline_cancel
+    cancel.clear()
+    status_state.clear()
+    status_state.update(
+        state="running",
+        pipeline_id=report.id,
+        started_at=report.started_at,
+        updated_at=_now_iso(),
+        finished_at=None,
+        stage="extraction",
+        current=None,
+        done=0,
+        total=None,
+        stages=[],
+        run_ids=[],
+        message="Pipeline started.",
+    )
+
+    def progress(stage: str, current: str, done: int, total: int | None) -> None:
+        status_state.update(
+            stage=stage, current=current, done=done, total=total, updated_at=_now_iso()
+        )
+
+    def on_stage(stage: StageReport) -> None:
+        stages = [*status_state.get("stages", []), stage.model_dump(mode="json")]
+        status_state.update(stages=stages, current=None, updated_at=_now_iso())
+
+    def on_run_start(run: AnalysisRun) -> None:
+        status_state.update(
+            stage="analysis",
+            run_ids=[*status_state.get("run_ids", []), run.id],
+            current=f"{run.method.value}/{run.rendition.value}",
+            done=0,
+            total=run.total,
+        )
+
+    events = PipelineEvents(
+        on_stage=on_stage,
+        on_extraction=lambda o, done, total: progress(
+            "extraction", f"{o.method.value}:{o.source}", done, total
+        ),
+        on_index=lambda o, done, total: progress("indexing", o.doi, done, total),
+        on_run_start=on_run_start,
+        on_finding=lambda run, o: progress(
+            "analysis",
+            f"{run.method.value}:{o.doi}:{o.property.value}",
+            len(run.outcomes),
+            run.total,
+        ),
+    )
+
+    async def run_job() -> None:
+        try:
+            finished = await run_in_threadpool(service.run, payload, events, cancel.is_set, report)
+            request.app.state.pipeline_report = finished
+            status_state.update(
+                state=finished.state,
+                message=f"Pipeline {finished.state}.",
+                benchmark=(
+                    finished.benchmark.model_dump(mode="json", exclude={"documents"})
+                    if finished.benchmark
+                    else None
+                ),
+            )
+        except Exception as exc:
+            status_state.update(state="failed", message=f"Pipeline failed: {exc}")
+        finally:
+            status_state.update(finished_at=_now_iso(), updated_at=_now_iso(), current=None)
+            _close_store(store)
+            _close_methods(service.run_service.methods)
+
+    request.app.state.pipeline_task = asyncio.create_task(run_job())
+    return {"status": "started", "pipeline_id": report.id, "dois": dois, "missing_pdfs": missing}
+
+
+@router.get(
+    "/pipeline/status",
+    summary="Get pipeline status",
+    description="Stage, progress, finished stages, run ids and (at the end) the benchmark table.",
+)
+def pipeline_status(request: Request) -> dict[str, Any]:
+    return dict(request.app.state.pipeline_status)
+
+
+@router.post(
+    "/pipeline/cancel",
+    summary="Cancel the running pipeline",
+    description="Stops after the file, Document or Finding being worked on; finished work is kept.",
+    responses={409: {"description": "No pipeline is running."}},
+)
+def cancel_pipeline(request: Request) -> dict[str, Any]:
+    if not _pipeline_running(request):
+        raise HTTPException(status_code=409, detail="No pipeline is running")
+    request.app.state.pipeline_cancel.set()
+    return {
+        "status": "cancelling",
+        "pipeline_id": request.app.state.pipeline_status.get("pipeline_id"),
+    }
+
+
+def _close_store(store: Any) -> None:
+    close = getattr(store, "close", None)
+    if close:
+        close()
