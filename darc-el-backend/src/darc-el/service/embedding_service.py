@@ -11,7 +11,6 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
-from core.document_ingestion import DocumentIngestionRecord
 from pydantic import BaseModel, ConfigDict, Field
 
 DOCUMENT_PREFIX = "search_document: "
@@ -56,16 +55,6 @@ class EmbeddingService(BaseModel):
     def embed_query(self, text: str) -> list[float]:
         """Embed a search query."""
         return self._embed([self._with_prefix(QUERY_PREFIX, text)])[0]
-
-    def embed_records(self, records: list[DocumentIngestionRecord]) -> int:
-        """Set ``chunk.embedding`` on every chunk in place; return the vector count."""
-        chunks = [chunk for record in records for chunk in record.chunks]
-        if not chunks:
-            return 0
-        vectors = self.embed_documents([chunk.text for chunk in chunks])
-        for chunk, vector in zip(chunks, vectors, strict=True):
-            chunk.embedding = vector
-        return len(vectors)
 
     def _with_prefix(self, prefix: str, text: str) -> str:
         if not uses_nomic_prefixes(self.model_name):

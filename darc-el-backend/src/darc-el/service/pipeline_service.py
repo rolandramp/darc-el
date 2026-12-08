@@ -196,6 +196,8 @@ class PipelineService:
             overwrite=request.overwrite_extraction,
             on_progress=events.on_extraction,
         )
+        # The Document page reads failures from the merged report.
+        extractor.write_report(self.extracted_root, result)
         counts = result.summary()
         failed = [o for o in result.outcomes if o.status == "failed"]
         message = (

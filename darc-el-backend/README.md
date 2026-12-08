@@ -35,19 +35,20 @@ docker compose up -d --build --force-recreate darc-el-backend
 - `GET /llm/status` returns non-secret LLM client configuration and initialization state.
 - `POST /llm/default-model` sends a prompt to the configured default model.
 - `POST /download` triggers literature download processing.
-- `POST /upload` ingests uploaded documents.
+- `POST /upload` adds PDFs to the corpus as Documents, optionally starting Text Extraction.
 - `POST /search` returns the document chunks most similar to a query.
 - `POST /ocr` transcribes PDFs and images with OvisOCR3 (does not write to Neo4j).
-- `GET /documents` lists ingested documents.
-- `DELETE /documents/{file_name}` deletes all ingested records for a file name.
-- `POST /extract/batch`, `GET /extract/status` turn PDFs into Markdown Renditions.
+- `GET /documents` lists the Documents with their Text Extraction and Indexing state per Rendition.
+- `GET /documents/{doi}/renditions/{rendition}` returns a Markdown Rendition.
+- `DELETE /documents/{doi}` deletes a Document's PDF, Renditions and Chunks (Findings are kept).
+- `POST /extract/batch`, `GET /extract/status` turn PDFs (all, or chosen DOIs) into Markdown Renditions.
 
 Property Analysis (see [Property Analysis](#property-analysis)):
 
 - `POST /analysis/trial` runs one Prompt Set on one Document (Prompt Trial; nothing stored).
 - `POST /analysis/runs`, `GET /analysis/status`, `POST /analysis/runs/cancel` run an Analysis Run in the background.
 - `GET /analysis/runs`, `GET /analysis/runs/{id}`, `GET /analysis/runs/{id}/findings`, `GET /analysis/runs/{id}/findings.csv` read stored runs and Property Findings.
-- `POST /renditions/index` cuts, embeds and stores Rendition Chunks for the Retrieval Method.
+- `POST /renditions/index`, `GET /renditions/index/status` cut, embed and store Rendition Chunks for the Retrieval Method, in the background.
 - `POST /benchmark` scores runs against the Ground Truth.
 - `POST /pipeline`, `GET /pipeline/status`, `POST /pipeline/cancel` run everything from PDFs to the Benchmark.
 
@@ -77,39 +78,32 @@ Use `POST /llm/default-model` with JSON payload:
 
 The endpoint invokes the configured default model through the shared client registry and returns model/provider metadata together with generated response text.
 
-## Document Uploads
+## Documents
 
-Use `POST /upload` with `multipart/form-data` and one or more files in the `files` field.
+A Document is a PDF in `EXTRACTION_SOURCE_ROOT` (`/app/data`, mounted read-write from
+`./data`) named after its DOI: `10.1039_D3MH02090H.pdf` is `10.1039/d3mh02090h` (see
+`config/doi_overrides.yaml` for stems that don't follow the pattern). The folder, not Neo4j,
+says which Documents exist ([ADR 0002](../docs/adr/0002-data-folder-defines-documents.md)).
 
-Supported types in this implementation:
+- `POST /upload` (`multipart/form-data`): PDFs in `files`; optional `doi` (single file only)
+  when the file name is not a DOI; optional repeated `extract` (`pypdf`, `ocr`) to start Text
+  Extraction of the stored Documents. Each file is stored as `<DOI with / as _>.pdf`.
+  Non-PDFs, files without a DOI and DOIs that already exist are rejected per file
+  (`status` `rejected` or `duplicate`). The response's `extraction` says whether
+  extraction started, or why not (another job running).
+- `GET /documents` lists every Document with, per Rendition, `extraction.state`
+  (`exists`, `missing`, `failed`; from the files and the merged `extracted/_report.json`) and
+  `indexing.state` (`indexed`, `not_indexed`, `failed`, `stale` when the Rendition changed
+  after it was indexed; `unknown` with `index_error` set when Neo4j is unavailable), and
+  `in_ground_truth`.
+- `DELETE /documents/{doi}` removes the PDF, its Markdown Renditions, its report entries and
+  its Chunks. Property Findings of past Analysis Runs are kept.
 
-- PDF
-- DOCX
-- plain text
+Only one job runs at a time: Text Extraction, Indexing, a pipeline or an Analysis Run.
+Starting another, or deleting a Document meanwhile, answers 409.
 
-The API extracts text and metadata, chunks the text, and writes the result to Neo4j as:
-
-- one `Document` node per file, identified by its DOI when the file name carries one
-  (`10.1039_D3MH02090H.pdf` is `10.1039/d3mh02090h`, see `config/doi_overrides.yaml` for
-  stems that don't follow the pattern), otherwise by file name
-- one `DocumentMetadata` node per file
-- one `DocumentChunk` node per chunk, with its vector in `embedding` and
-  `rendition: "upload"` (Property Analysis adds chunks of the Markdown Renditions,
-  tagged `ocr` or `pypdf`, to the same Documents; see [ADR 0001](../docs/adr/0001-doi-identity-and-rendition-chunks.md))
-
-Before writing to Neo4j, every chunk is embedded with the default embedding model and
-stored in the `document_chunk_embedding` vector index (cosine, 768 dimensions for Nomic
-Embed, created on first use). The response's `embedding` field reports the outcome. If
-the embed server is unreachable, the documents are still stored, without vectors,
-`embedding.status` is `failed`, and they will not appear in search results until
-re-uploaded.
-
-For PDFs with large compressed content streams, the parser decompression limit is configurable
-through `PDF_ZLIB_MAX_OUTPUT_LENGTH` (default: `200000000` bytes).
-
-The upload response now reports per-file outcomes in `files` with `status` values of
-`parsed` or `error`. Batch uploads can complete with `status: "partial"` when at least one
-file succeeds and one or more files fail.
+For PDFs with large compressed content streams, the pypdf decompression limit is
+configurable through `PDF_ZLIB_MAX_OUTPUT_LENGTH` (default: `200000000` bytes).
 
 The current Neo4j connection used by the app inside Docker is `bolt://darc-el-neo4j-kg:7687`, with credentials controlled by `NEO4J_USER` and `NEO4J_PASS`.
 
@@ -442,13 +436,6 @@ older Documents their DOI. Deleting a Document also deletes its Findings.
 | `service/benchmark_service.py` | Scoring |
 | `service/pipeline_service.py` | The full pipeline |
 | `src/analyze_cli.py` | The `analyze` CLI |
-
-## Document Management
-
-The backend document workflow is implemented through `DocumentService` and persists records using Neo4j.
-
-- Use `GET /documents` to retrieve ingested document rows including parser, chunk count, update time, and metadata summary.
-- Use `DELETE /documents/{file_name}` to remove all matching document records by file name.
 
 ## Static Analysis
 

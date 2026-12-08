@@ -4,6 +4,7 @@ dist/
 zotero_group_items.json
 __pycache__/
 **/data/**
+**/data_save/**
 .agents/*
 skills-lock.json
 .scratch/

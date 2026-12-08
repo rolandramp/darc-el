@@ -16,7 +16,7 @@ from core.property_analysis import Rendition
 from pydantic import BaseModel
 from service.chunk_store import ChunkStore, RenditionChunk
 from service.document_service import chunk_text
-from service.rendition_store import RenditionDocument, RenditionStore
+from service.rendition_store import RenditionDocument, RenditionStore, fingerprint
 
 
 class IndexOutcome(BaseModel):
@@ -63,20 +63,28 @@ class RenditionIndexService:
             document = self.renditions.read(doi, rendition)
         except FileNotFoundError as exc:
             return IndexOutcome(doi=doi, rendition=rendition, status="failed", error=str(exc))
+        file_name = Path(document.path).stem + ".pdf"
+        # Fingerprint before cutting: a Rendition rewritten meanwhile then shows as Stale.
+        source_hash = fingerprint(Path(document.path))
         chunks = chunk_document(document)
         try:
             vectors = self.embedder.embed_documents([c.text for c in chunks]) if chunks else []
             for chunk, vector in zip(chunks, vectors, strict=True):
                 chunk.embedding = vector
-            self.chunks.replace(doi, Path(document.path).stem + ".pdf", rendition, chunks)
+            self.chunks.replace(doi, file_name, rendition, chunks)
         except Exception as exc:  # embedding server or Neo4j unavailable
+            error = f"indexing failed: {exc}"
+            self._record(doi, file_name, rendition, "failed", error=error)
             return IndexOutcome(
                 doi=doi,
                 rendition=rendition,
                 status="failed",
-                error=f"indexing failed: {exc}",
+                error=error,
                 duration_s=round(time.monotonic() - started, 2),
             )
+        self._record(
+            doi, file_name, rendition, "indexed", chunk_count=len(chunks), source_hash=source_hash
+        )
         return IndexOutcome(
             doi=doi,
             rendition=rendition,
@@ -84,6 +92,13 @@ class RenditionIndexService:
             chunk_count=len(chunks),
             duration_s=round(time.monotonic() - started, 2),
         )
+
+    def _record(self, doi: str, file_name: str, rendition: Rendition, status, **details) -> None:
+        # Losing the bookkeeping must not turn a finished Indexing into a failure.
+        try:
+            self.chunks.record_index(doi, file_name, rendition, status, **details)
+        except Exception:  # pragma: no cover - Neo4j went away between the two writes
+            pass
 
     def index_many(
         self,

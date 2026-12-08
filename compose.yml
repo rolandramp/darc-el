@@ -9,9 +9,10 @@ services:
     env_file:
       - .env
     volumes:
-      # PDF-to-Markdown extraction (POST /extract/batch): PDFs are read from
-      # EXTRACTION_SOURCE_ROOT, Markdown is written under EXTRACTION_OUTPUT_ROOT.
-      - ./data:/app/data:ro
+      # The PDFs in EXTRACTION_SOURCE_ROOT are the Documents (docs/adr/0002):
+      # POST /upload adds to it and DELETE /documents removes from it, so it is
+      # writable. Text Extraction writes Markdown under EXTRACTION_OUTPUT_ROOT.
+      - ./data:/app/data
       - ./extracted:/app/extracted
       # Property Analysis: Prompt Sets and DOI overrides are read on every request,
       # so tailoring a prompt needs no image rebuild. The Ground Truth comes from

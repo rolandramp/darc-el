@@ -33,7 +33,13 @@ class BatchExtractionRequest(BaseModel):
         description="Folder with PDFs, relative to the server's source root. Empty = the root.",
     )
     output_dir: str = Field(
-        description="Folder for the Markdown output, relative to the server's output root.",
+        default="",
+        description="Folder for the Markdown output, relative to the server's output root. "
+        "Empty = the root, where the Markdown Renditions live.",
+    )
+    dois: list[str] | None = Field(
+        default=None,
+        description="Only these Documents (PDFs in the source folder); empty = every PDF.",
     )
     methods: list[ExtractionMethod] = Field(
         default_factory=lambda: [ExtractionMethod.PYPDF, ExtractionMethod.OCR],

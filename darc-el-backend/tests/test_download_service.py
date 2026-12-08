@@ -5,12 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import yaml
-from core.document_ingestion import DocumentChunk, DocumentIngestionRecord
 from pydantic import ValidationError
-from service.document_service import (
-    DocumentService,
-    UnsupportedDocumentTypeError,
-)
+from service.document_service import DocumentService, chunk_text
 from service.download_service import ZoteroDownloadService
 from service.llm_client_service import LLMRegistryFileConfig, OpenAIClientService
 from service.neo4j_document_service import Neo4jDocumentService
@@ -65,30 +61,11 @@ class DownloadServiceTests(unittest.TestCase):
             written = json.loads(output_file.read_text(encoding="utf-8"))
             self.assertEqual(written, items)
 
-    def test_document_ingestion_service_detects_pdf_and_chunks_text(self):
-        service = DocumentService()
-
-        with patch.object(service, "_parse_pdf", return_value=({"page_count": 1}, "Hello world", "pypdf")) as parse_pdf_mock:
-            record = service.ingest_upload("paper.pdf", "application/pdf", b"pdf-bytes")
-
-        parse_pdf_mock.assert_called_once_with(b"pdf-bytes")
-        self.assertEqual(record.source_type, "pdf")
-        self.assertEqual(record.metadata["page_count"], 1)
-        self.assertEqual(record.chunks[0].text, "Hello world")
-
-    def test_document_ingestion_service_rejects_unsupported_type(self):
-        service = DocumentService()
-
-        with self.assertRaises(UnsupportedDocumentTypeError):
-            service.ingest_upload("archive.zip", "application/zip", b"zip")
-
-    def test_document_ingestion_service_chunks_long_text(self):
-        service = DocumentService()
-        chunks = service._chunk_text("a" * 2500, chunk_size=1000, overlap=100)
+    def test_chunk_text_cuts_overlapping_windows(self):
+        chunks = chunk_text("a" * 2500, chunk_size=1000, overlap=100)
 
         self.assertGreaterEqual(len(chunks), 3)
-        self.assertEqual(chunks[0].index, 0)
-        self.assertTrue(all(isinstance(chunk, DocumentChunk) for chunk in chunks))
+        self.assertTrue(all(len(chunk) <= 1000 for chunk in chunks))
 
     def test_document_ingestion_service_uses_default_pdf_zlib_limit(self):
         service = DocumentService()
@@ -122,30 +99,6 @@ class DownloadServiceTests(unittest.TestCase):
 
         self.assertEqual(limit, service.default_pdf_zlib_max_output_length)
 
-    def test_neo4j_document_service_uses_driver_and_writes_each_record(self):
-        record = DocumentIngestionRecord(
-            file_name="paper.pdf",
-            content_type="application/pdf",
-            source_type="pdf",
-            metadata={"page_count": 1},
-            text="Hello",
-            chunks=[DocumentChunk(index=0, text="Hello")],
-            parser_name="pypdf",
-        )
-
-        fake_result = type("FakeResult", (), {"single": lambda self: {"file_name": "paper.pdf"}})()
-        fake_tx = type("FakeTx", (), {"run": lambda self, *args, **kwargs: fake_result})()
-        # Schema statements (constraints, legacy migration) return no rows.
-        empty_result = type("EmptyResult", (), {"consume": lambda self: None, "__iter__": lambda self: iter(())})()
-        fake_session = type("FakeSession", (), {"__enter__": lambda self: self, "__exit__": lambda self, exc_type, exc, tb: False, "run": lambda self, *args, **kwargs: empty_result, "execute_write": lambda self, func, item: func(fake_tx, item)})()
-        fake_driver = type("FakeDriver", (), {"session": lambda self: fake_session, "close": lambda self: None})()
-
-        service = Neo4jDocumentService(uri="bolt://example:7687", user="neo4j", password="secret")
-        with patch.object(service, "_create_driver", return_value=fake_driver):
-            results = service.ingest_documents([record])
-
-        self.assertEqual(results[0]["file_name"], "paper.pdf")
-        self.assertEqual(results[0]["status"], "completed")
 
 
 class PydanticValidationTests(unittest.TestCase):
@@ -180,29 +133,6 @@ class PydanticValidationTests(unittest.TestCase):
             encoding="utf-8",
         )
         return str(config_path)
-
-    def test_document_chunk_coerces_index_type(self):
-        chunk = DocumentChunk.model_validate({"index": "7", "text": "chunk text"})
-        self.assertEqual(chunk.index, 7)
-        self.assertEqual(chunk.text, "chunk text")
-
-    def test_document_ingestion_record_applies_defaults(self):
-        record = DocumentIngestionRecord(
-            file_name="paper.pdf",
-            content_type="application/pdf",
-            source_type="pdf",
-        )
-
-        self.assertEqual(record.metadata, {})
-        self.assertEqual(record.text, "")
-        self.assertEqual(record.chunks, [])
-        self.assertEqual(record.parser_name, "")
-
-    def test_document_ingestion_record_requires_fields(self):
-        with self.assertRaises(ValidationError):
-            DocumentIngestionRecord.model_validate(
-                {"content_type": "application/pdf", "source_type": "pdf"}
-            )
 
     def test_neo4j_service_uses_env_defaults(self):
         with patch.dict(

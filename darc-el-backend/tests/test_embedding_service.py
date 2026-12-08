@@ -5,11 +5,8 @@ from unittest.mock import MagicMock
 
 embedding_module = importlib.import_module("service.embedding_service")
 neo4j_module = importlib.import_module("service.neo4j_document_service")
-document_ingestion = importlib.import_module("core.document_ingestion")
 EmbeddingService = embedding_module.EmbeddingService
 Neo4jDocumentService = neo4j_module.Neo4jDocumentService
-DocumentChunk = document_ingestion.DocumentChunk
-DocumentIngestionRecord = document_ingestion.DocumentIngestionRecord
 
 NOMIC = "nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0"
 
@@ -69,20 +66,6 @@ class EmbeddingServiceTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             service.embed_documents(["a"])
 
-    def test_embed_records_sets_chunk_embeddings(self):
-        record = DocumentIngestionRecord(
-            file_name="a.txt",
-            content_type="text/plain",
-            source_type="text",
-            chunks=[DocumentChunk(index=0, text="x"), DocumentChunk(index=1, text="yy")],
-        )
-        service = EmbeddingService(model_name=NOMIC, client=fake_client())
-
-        count = service.embed_records([record])
-
-        self.assertEqual(count, 2)
-        self.assertEqual([chunk.embedding[0] for chunk in record.chunks], [0.0, 1.0])
-
     def test_client_is_resolved_by_embedding_model_name(self):
         registry = MagicMock()
         registry.embedding_model = NOMIC
@@ -100,26 +83,6 @@ class EmbeddingServiceTests(unittest.TestCase):
 
 
 class Neo4jVectorHelpersTests(unittest.TestCase):
-    def _record(self, *embeddings):
-        return DocumentIngestionRecord(
-            file_name="a.txt",
-            content_type="text/plain",
-            source_type="text",
-            chunks=[
-                DocumentChunk(index=i, text="t", embedding=embedding)
-                for i, embedding in enumerate(embeddings)
-            ],
-        )
-
-    def test_embedding_dimensions(self):
-        self.assertEqual(Neo4jDocumentService._embedding_dimensions([self._record(None)]), 0)
-        self.assertEqual(
-            Neo4jDocumentService._embedding_dimensions([self._record([0.1, 0.2], [0.3, 0.4])]),
-            2,
-        )
-        with self.assertRaises(ValueError):
-            Neo4jDocumentService._embedding_dimensions([self._record([0.1], [0.2, 0.3])])
-
     def test_vector_index_statement(self):
         statement = Neo4jDocumentService._vector_index_statement(768)
         self.assertIn("IF NOT EXISTS", statement)

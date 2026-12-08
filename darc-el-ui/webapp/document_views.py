@@ -1,0 +1,332 @@
+"""Document page: the corpus as the backend sees it.
+
+A Document is a PDF in the backend's data folder, named after its DOI. For each
+Rendition (pypdf, OCR) the page shows whether Text Extraction wrote it and whether
+it is indexed, and lets the user upload PDFs, delete Documents and start Text
+Extraction or Indexing, one Document at a time or for every Document that needs it.
+Only one backend job runs at a time; the page reloads while one does.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+from urllib.parse import quote
+
+import httpx
+from django.conf import settings
+from django.contrib import messages
+from django.shortcuts import redirect, render
+
+from webapp.analysis_views import _call, _error_detail, _url
+from webapp.health import ServiceHealth, check_all, configured_checks
+
+RENDITIONS = [("pypdf", "pypdf"), ("ocr", "OCR")]
+RENDITION_LABELS = dict(RENDITIONS)
+
+# Jobs that keep each other out: while one runs, the page offers no new work.
+JOBS = [
+    ("/extract/status", "Text Extraction"),
+    ("/renditions/index/status", "Indexing"),
+    ("/pipeline/status", "A pipeline"),
+    ("/analysis/status", "An Analysis Run"),
+]
+
+# Seconds between automatic reloads while a job is running.
+REFRESH_SECONDS = 5
+
+EXTRACTION_BADGES = {"exists": "status-ok", "missing": "status-warn", "failed": "status-fail"}
+INDEXING_BADGES = {
+    "indexed": "status-ok",
+    "not_indexed": "status-warn",
+    "stale": "status-warn",
+    "failed": "status-fail",
+    "unknown": "status-warn",
+}
+INDEXING_LABELS = {
+    "indexed": "indexed",
+    "not_indexed": "not indexed",
+    "stale": "stale",
+    "failed": "failed",
+    "unknown": "unknown",
+}
+# Indexing states that "Index all that need it" works on.
+NEEDS_INDEXING = {"not_indexed", "failed", "stale"}
+
+
+def _doi_path(doi: str) -> str:
+    return quote(doi, safe="/")
+
+
+# -- services the actions need -------------------------------------------
+
+
+def _service_health() -> dict[str, ServiceHealth]:
+    """Health of the services that Text Extraction (OCR) and Indexing need, by settings key."""
+    urls = settings.SERVICE_HEALTH_URLS
+    wanted = {urls["ocr"]: "ocr", urls["embed"]: "embed", urls["neo4j"]: "neo4j"}
+    checks = [check for check in configured_checks() if check.url in wanted]
+    return {wanted[result.url]: result for result in check_all(checks)}
+
+
+def _unavailable(health: dict[str, ServiceHealth], key: str) -> str | None:
+    service = health.get(key)
+    if service is None or service.state == "up":
+        return None
+    return f"{service.name} is {service.state}: {service.detail}"
+
+
+# -- actions ----------------------------------------------------------------
+
+
+def _upload(request) -> None:
+    files = request.FILES.getlist("files")
+    if not files:
+        messages.error(request, "Choose at least one PDF to upload.")
+        return
+    data: dict[str, Any] = {"extract": request.POST.getlist("extract")}
+    doi = str(request.POST.get("doi", "")).strip()
+    if doi:
+        data["doi"] = doi
+    multipart = [("files", (f.name, f.read(), f.content_type or "application/pdf")) for f in files]
+    result, error = _call("POST", "/upload", timeout=120.0, files=multipart, data=data)
+    if error:
+        messages.error(request, error)
+        return
+    for item in result.get("files", []):
+        if item.get("status") == "stored":
+            messages.success(request, f"{item['file_name']}: stored as Document {item['doi']}.")
+        else:
+            messages.error(request, f"{item['file_name']}: {item.get('error')}")
+    extraction = result.get("extraction") or {}
+    if extraction.get("status") == "started":
+        methods = ", ".join(RENDITION_LABELS.get(m, m) for m in extraction.get("methods", []))
+        messages.success(request, f"Text Extraction ({methods}) started.")
+    elif extraction.get("status") == "not_started":
+        messages.error(request, f"Text Extraction not started: {extraction.get('reason')}")
+
+
+def _delete(request) -> None:
+    doi = str(request.POST.get("doi", "")).strip()
+    if not doi:
+        messages.error(request, "No Document given.")
+        return
+    result, error = _call("DELETE", f"/documents/{_doi_path(doi)}")
+    if error:
+        messages.error(request, error)
+        return
+    message = (
+        f"Deleted {doi}: PDF, {len(result.get('renditions_removed') or [])} Rendition(s) and "
+        f"{result.get('chunks_removed', 0)} Chunks. Its Property Findings are kept."
+    )
+    messages.success(request, message)
+    if result.get("chunk_error"):
+        messages.error(request, f"Chunks could not be removed: {result['chunk_error']}")
+
+
+def _start_extraction(request, dois: list[str], rendition: str, overwrite: bool) -> None:
+    payload = {"dois": dois, "methods": [rendition], "overwrite": overwrite}
+    _, error = _call("POST", "/extract/batch", json=payload)
+    if error:
+        messages.error(request, error)
+    else:
+        messages.success(
+            request,
+            f"Text Extraction ({RENDITION_LABELS[rendition]}) started for {len(dois)} Document(s).",
+        )
+
+
+def _start_indexing(request, dois: list[str], rendition: str, overwrite: bool) -> None:
+    payload = {"rendition": rendition, "dois": dois, "overwrite": overwrite}
+    _, error = _call("POST", "/renditions/index", json=payload)
+    if error:
+        messages.error(request, error)
+    else:
+        messages.success(
+            request,
+            f"Indexing of the {RENDITION_LABELS[rendition]} Rendition started for "
+            f"{len(dois)} Document(s).",
+        )
+
+
+def _pending(rendition: str, step: str) -> tuple[list[str], str | None]:
+    """DOIs whose Rendition still needs Text Extraction or Indexing, or an error message."""
+    listing, error = _call("GET", "/documents")
+    if error:
+        return [], error
+    dois = []
+    for document in listing.get("documents", []):
+        status = document["renditions"][rendition]
+        if step == "extract" and status["extraction"]["state"] != "exists":
+            dois.append(document["doi"])
+        elif (
+            step == "index"
+            and status["extraction"]["state"] == "exists"
+            and status["indexing"]["state"] in NEEDS_INDEXING
+        ):
+            dois.append(document["doi"])
+    return dois, None
+
+
+def _handle_post(request) -> None:
+    action = str(request.POST.get("action", "")).strip()
+    rendition = str(request.POST.get("rendition", "")).strip()
+    if action in {"extract", "index", "extract_pending", "index_pending"} and (
+        rendition not in RENDITION_LABELS
+    ):
+        messages.error(request, f"Unknown Rendition {rendition!r}.")
+        return
+    overwrite = request.POST.get("overwrite") == "1"
+    doi = str(request.POST.get("doi", "")).strip()
+
+    if action == "upload":
+        _upload(request)
+    elif action == "delete":
+        _delete(request)
+    elif action == "extract":
+        _start_extraction(request, [doi], rendition, overwrite)
+    elif action == "index":
+        _start_indexing(request, [doi], rendition, overwrite)
+    elif action in {"extract_pending", "index_pending"}:
+        step = action.removesuffix("_pending")
+        dois, error = _pending(rendition, step)
+        if error:
+            messages.error(request, error)
+        elif not dois:
+            messages.success(request, f"No Document needs this for {RENDITION_LABELS[rendition]}.")
+        elif step == "extract":
+            # Missing or failed: nothing to overwrite.
+            _start_extraction(request, dois, rendition, overwrite=False)
+        else:
+            # Stale and failed ones still hold Chunks, which only overwrite replaces.
+            _start_indexing(request, dois, rendition, overwrite=True)
+    else:
+        messages.error(request, f"Unknown action {action!r}.")
+
+
+# -- page -------------------------------------------------------------------
+
+
+def _cells(
+    document: dict[str, Any], busy: str | None, health: dict[str, ServiceHealth]
+) -> list[dict[str, Any]]:
+    """One table cell per Rendition: its states and which actions are open, and why not."""
+    cells = []
+    for key, label in RENDITIONS:
+        status = document["renditions"][key]
+        extraction = status["extraction"]
+        indexing = status["indexing"]
+        extract_blocked = busy and f"{busy} is running"
+        if not extract_blocked and key == "ocr":
+            extract_blocked = _unavailable(health, "ocr")
+        index_blocked = busy and f"{busy} is running"
+        if not index_blocked and extraction["state"] != "exists":
+            index_blocked = "Extract this Rendition first"
+        if not index_blocked:
+            index_blocked = _unavailable(health, "embed") or _unavailable(health, "neo4j")
+        cells.append(
+            {
+                "key": key,
+                "label": label,
+                "extraction": extraction,
+                "extraction_badge": EXTRACTION_BADGES.get(extraction["state"], "status-warn"),
+                "indexing": indexing,
+                "indexing_badge": INDEXING_BADGES.get(indexing["state"], "status-warn"),
+                "indexing_label": INDEXING_LABELS.get(indexing["state"], indexing["state"]),
+                "extract_blocked": extract_blocked or None,
+                "index_blocked": index_blocked or None,
+                "reextract": extraction["state"] == "exists",
+                "reindex": indexing["state"] in {"indexed", "stale"}
+                or (indexing["state"] == "failed" and indexing.get("chunk_count")),
+            }
+        )
+    return cells
+
+
+def document_page(request):
+    if request.method == "POST":
+        _handle_post(request)
+        # Redirect, so the automatic reload does not post the form again.
+        return redirect("document")
+
+    listing, documents_error = _call("GET", "/documents")
+    statuses = {}
+    for endpoint, name in JOBS:
+        status, _ = _call("GET", endpoint)
+        statuses[name] = status or {}
+    busy = next(
+        (name for name, status in statuses.items() if status.get("state") == "running"), None
+    )
+    health = _service_health()
+
+    documents = (listing or {}).get("documents", [])
+    rows = [{**document, "cells": _cells(document, busy, health)} for document in documents]
+    pending = []
+    for key, label in RENDITIONS:
+        to_extract = sum(
+            1 for row in rows if row["renditions"][key]["extraction"]["state"] != "exists"
+        )
+        to_index = sum(
+            1
+            for row in rows
+            if row["renditions"][key]["extraction"]["state"] == "exists"
+            and row["renditions"][key]["indexing"]["state"] in NEEDS_INDEXING
+        )
+        extract_blocked = busy and f"{busy} is running"
+        if not extract_blocked and key == "ocr":
+            extract_blocked = _unavailable(health, "ocr")
+        index_blocked = (
+            (busy and f"{busy} is running")
+            or _unavailable(health, "embed")
+            or (_unavailable(health, "neo4j"))
+        )
+        pending.append(
+            {
+                "key": key,
+                "label": label,
+                "to_extract": to_extract,
+                "to_index": to_index,
+                "extract_blocked": extract_blocked or None,
+                "index_blocked": index_blocked or None,
+            }
+        )
+
+    context = {
+        "backend_base_url": settings.BACKEND_BASE_URL,
+        "active_page": "document",
+        "renditions": RENDITIONS,
+        "rows": rows,
+        "pending": pending,
+        "documents_error": documents_error,
+        "index_error": (listing or {}).get("index_error"),
+        "extraction_status": statuses["Text Extraction"],
+        "index_status": statuses["Indexing"],
+        "busy": busy,
+        "ocr_unavailable": _unavailable(health, "ocr"),
+        "refresh_seconds": REFRESH_SECONDS if busy else None,
+    }
+    return render(request, "webapp/document.html", context)
+
+
+def rendition_page(request, rendition: str, doi: str):
+    context = {
+        "backend_base_url": settings.BACKEND_BASE_URL,
+        "active_page": "document",
+        "doi": doi,
+        "rendition_label": RENDITION_LABELS.get(rendition, rendition),
+        "markdown": None,
+        "error": None,
+    }
+    endpoint = f"/documents/{_doi_path(doi)}/renditions/{quote(rendition, safe='')}"
+    try:
+        with httpx.Client(timeout=20.0) as client:
+            response = client.request("GET", _url(endpoint))
+    except Exception as exc:
+        context["error"] = f"GET {endpoint} failed: {exc}"
+    else:
+        if response.is_success:
+            context["markdown"] = response.text
+        else:
+            context["error"] = (
+                f"GET {endpoint}: backend returned {response.status_code}: {_error_detail(response)}"
+            )
+    return render(request, "webapp/rendition.html", context)

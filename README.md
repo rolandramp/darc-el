@@ -101,7 +101,7 @@ flowchart TD
 	UIReq[Django UI Request] --> API[FastAPI Backend]
 	ClientReq[Direct Client Request] --> API
 
-	API --> DOC[DocumentService]
+	API --> DOC[CorpusService]
 	API --> LLM[OpenAIClientService\nShared model registry]
 	API --> STATUS[Health/Status Handlers]
 
@@ -257,8 +257,8 @@ After starting the stack, verify UI and service functionality:
 
 1. Open the UI at `http://localhost:8081` and confirm pages load for home, monitor, document, and model views.
 2. Confirm backend health at `http://localhost:8000/health`.
-3. Upload one or more files from the document page and verify the response reports `completed` or `partial` with per-file outcomes.
-4. Confirm ingested records via `GET /documents` and test deletion from the UI.
+3. Upload one or more PDFs named after their DOI from the document page and check the per-file outcomes.
+4. Confirm the Documents via `GET /documents`, start Text Extraction and Indexing from the document page, and test deletion.
 5. Optionally validate upload progress via `GET /upload/status` and model status via `GET /llm/status`.
 
 ## Access the Services

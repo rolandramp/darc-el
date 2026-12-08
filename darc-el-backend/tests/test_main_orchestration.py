@@ -13,9 +13,6 @@ if str(SRC_ROOT) not in sys.path:
 api_routes = importlib.import_module("api.routes")
 api_module = importlib.import_module("api")
 ocr_request = importlib.import_module("core.ocr_request")
-document_ingestion = importlib.import_module("core.document_ingestion")
-DocumentChunk = document_ingestion.DocumentChunk
-DocumentIngestionRecord = document_ingestion.DocumentIngestionRecord
 main = importlib.import_module("main")
 backend_version = importlib.import_module("core.version").backend_version
 
@@ -26,10 +23,9 @@ class MainOrchestrationTests(unittest.TestCase):
     def setUp(self):
         registry_config = main.load_llm_registry_config(str(LLM_CONFIG_PATH))
         api_module.initialize_app_state(main.app, registry_config)
-        # Upload tests must not reach the real embed server.
+        # Search tests must not reach the real embed server.
         self.embedding_service = MagicMock()
         self.embedding_service.model_name = "nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0"
-        self.embedding_service.embed_records.return_value = 1
         embedding_patcher = patch.object(
             api_routes, "EmbeddingService", return_value=self.embedding_service
         )
@@ -112,94 +108,6 @@ class MainOrchestrationTests(unittest.TestCase):
         self.assertEqual(response.json()["detail"], "Missing Zotero library ID")
 
     @patch("main.load_dotenv")
-    def test_upload_endpoint_parses_files_and_writes_to_neo4j(self, load_dotenv_mock):
-        record_one = DocumentIngestionRecord(
-            file_name="paper-a.pdf",
-            content_type="application/pdf",
-            source_type="pdf",
-            metadata={"page_count": 1},
-            text="Alpha",
-            chunks=[DocumentChunk(index=0, text="Alpha")],
-            parser_name="pypdf",
-        )
-        record_two = DocumentIngestionRecord(
-            file_name="notes.txt",
-            content_type="text/plain",
-            source_type="text",
-            metadata={"encoding": "utf-8"},
-            text="Beta",
-            chunks=[DocumentChunk(index=0, text="Beta")],
-            parser_name="utf-8-text",
-        )
-
-        document_service = MagicMock()
-        document_service.ingest_upload.side_effect = [record_one, record_two]
-        document_service.ingest_records.return_value = [
-            {"file_name": "paper-a.pdf", "status": "completed"},
-            {"file_name": "notes.txt", "status": "completed"},
-        ]
-
-        with patch.object(api_routes, "DocumentService", return_value=document_service):
-            with TestClient(main.app) as client:
-                response = client.post(
-                    "/upload",
-                    files=[
-                        ("files", ("paper-a.pdf", b"pdf-bytes", "application/pdf")),
-                        ("files", ("notes.txt", b"Beta", "text/plain")),
-                    ],
-                )
-
-        load_dotenv_mock.assert_called_once()
-        self.assertEqual(response.status_code, 200)
-        payload = response.json()
-        self.assertEqual(payload["status"], "completed")
-        self.assertEqual(payload["file_count"], 2)
-        self.assertEqual(payload["parsed_count"], 2)
-        self.assertEqual(payload["failed_count"], 0)
-        self.assertEqual(len(payload["files"]), 2)
-        document_service.ingest_upload.assert_any_call("paper-a.pdf", "application/pdf", b"pdf-bytes")
-        document_service.ingest_upload.assert_any_call("notes.txt", "text/plain", b"Beta")
-        document_service.ingest_records.assert_called_once_with([record_one, record_two])
-        self.embedding_service.embed_records.assert_called_once_with([record_one, record_two])
-        self.assertEqual(payload["embedding"]["status"], "completed")
-
-        with TestClient(main.app) as client:
-            status_response = client.get("/upload/status")
-
-        self.assertEqual(status_response.status_code, 200)
-        self.assertEqual(status_response.json()["state"], "completed")
-
-    @patch("main.load_dotenv")
-    def test_upload_endpoint_stores_chunks_when_embedding_fails(self, load_dotenv_mock):
-        record = DocumentIngestionRecord(
-            file_name="notes.txt",
-            content_type="text/plain",
-            source_type="text",
-            text="Beta",
-            chunks=[DocumentChunk(index=0, text="Beta", embedding=[0.5])],
-            parser_name="utf-8-text",
-        )
-        document_service = MagicMock()
-        document_service.ingest_upload.return_value = record
-        document_service.ingest_records.return_value = [{"file_name": "notes.txt"}]
-        self.embedding_service.embed_records.side_effect = RuntimeError("Connection refused")
-
-        with patch.object(api_routes, "DocumentService", return_value=document_service):
-            with TestClient(main.app) as client:
-                response = client.post(
-                    "/upload", files=[("files", ("notes.txt", b"Beta", "text/plain"))]
-                )
-
-        self.assertEqual(response.status_code, 200)
-        payload = response.json()
-        self.assertEqual(payload["status"], "completed")
-        self.assertEqual(payload["embedding"]["status"], "failed")
-        self.assertIn("Connection refused", payload["embedding"]["error"])
-        document_service.ingest_records.assert_called_once_with([record])
-        # Partial vectors from a failed run are cleared, never half-written.
-        self.assertIsNone(record.chunks[0].embedding)
-
-    @patch("main.load_dotenv")
     def test_search_endpoint_embeds_query_and_returns_chunks(self, load_dotenv_mock):
         self.embedding_service.embed_query.return_value = [0.1, 0.2]
         document_service = MagicMock()
@@ -238,149 +146,6 @@ class MainOrchestrationTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 502)
         self.assertIn("Query embedding failed", response.json()["detail"])
-
-    @patch("main.load_dotenv")
-    def test_upload_endpoint_reports_errors_for_unsupported_file_types(self, load_dotenv_mock):
-        document_service = MagicMock()
-        document_service.ingest_upload.side_effect = api_routes.UnsupportedDocumentTypeError(
-            "Unsupported document type: application/zip"
-        )
-
-        with patch.object(api_routes, "DocumentService", return_value=document_service):
-            with TestClient(main.app) as client:
-                response = client.post(
-                    "/upload",
-                    files=[("files", ("archive.zip", b"zip", "application/zip"))],
-                )
-
-        load_dotenv_mock.assert_called_once()
-        self.assertEqual(response.status_code, 200)
-        payload = response.json()
-        self.assertEqual(payload["status"], "failed")
-        self.assertEqual(payload["file_count"], 1)
-        self.assertEqual(payload["parsed_count"], 0)
-        self.assertEqual(payload["failed_count"], 1)
-        self.assertEqual(payload["files"][0]["file_name"], "archive.zip")
-        self.assertEqual(payload["files"][0]["status"], "error")
-        self.assertEqual(payload["files"][0]["error"], "Unsupported document type: application/zip")
-        document_service.ingest_records.assert_not_called()
-
-    @patch("main.load_dotenv")
-    def test_upload_endpoint_returns_partial_success_when_one_file_fails(self, load_dotenv_mock):
-        good_record = DocumentIngestionRecord(
-            file_name="paper-a.pdf",
-            content_type="application/pdf",
-            source_type="pdf",
-            metadata={"page_count": 1},
-            text="Alpha",
-            chunks=[DocumentChunk(index=0, text="Alpha")],
-            parser_name="pypdf",
-        )
-
-        document_service = MagicMock()
-        document_service.ingest_upload.side_effect = [
-            good_record,
-            RuntimeError("Limit reached while decompressing."),
-        ]
-        document_service.ingest_records.return_value = [
-            {"file_name": "paper-a.pdf", "status": "completed"},
-        ]
-
-        with patch.object(api_routes, "DocumentService", return_value=document_service):
-            with TestClient(main.app) as client:
-                response = client.post(
-                    "/upload",
-                    files=[
-                        ("files", ("paper-a.pdf", b"pdf-bytes", "application/pdf")),
-                        ("files", ("broken.pdf", b"bad-bytes", "application/pdf")),
-                    ],
-                )
-
-        load_dotenv_mock.assert_called_once()
-        self.assertEqual(response.status_code, 200)
-        payload = response.json()
-        self.assertEqual(payload["status"], "partial")
-        self.assertEqual(payload["file_count"], 2)
-        self.assertEqual(payload["parsed_count"], 1)
-        self.assertEqual(payload["failed_count"], 1)
-        self.assertEqual(len(payload["files"]), 2)
-        self.assertEqual(payload["files"][0]["file_name"], "paper-a.pdf")
-        self.assertEqual(payload["files"][0]["status"], "parsed")
-        self.assertEqual(payload["files"][1]["file_name"], "broken.pdf")
-        self.assertEqual(payload["files"][1]["status"], "error")
-        self.assertIn("Upload parsing failed", payload["files"][1]["error"])
-        self.assertEqual(payload["neo4j"], [{"file_name": "paper-a.pdf", "status": "completed"}])
-        document_service.ingest_records.assert_called_once_with([good_record])
-
-        with TestClient(main.app) as client:
-            status_response = client.get("/upload/status")
-
-        self.assertEqual(status_response.status_code, 200)
-        self.assertEqual(status_response.json()["state"], "partial")
-
-    @patch("main.load_dotenv")
-    def test_documents_endpoint_lists_documents(self, load_dotenv_mock):
-        document_service = MagicMock()
-        document_service.list_documents.return_value = [
-            {
-                "file_name": "paper-a.pdf",
-                "content_type": "application/pdf",
-                "source_type": "pdf",
-                "parser_name": "pypdf",
-                "chunk_count": 4,
-                "updated_at": "2026-04-19T12:00:00+00:00",
-                "metadata_summary": "page_count=10",
-            }
-        ]
-
-        with patch.object(api_routes, "DocumentService", return_value=document_service):
-            with TestClient(main.app) as client:
-                response = client.get("/documents")
-
-        load_dotenv_mock.assert_called_once()
-        self.assertEqual(response.status_code, 200)
-        payload = response.json()
-        self.assertEqual(payload["count"], 1)
-        self.assertEqual(payload["documents"][0]["file_name"], "paper-a.pdf")
-        document_service.list_documents.assert_called_once_with()
-
-    @patch("main.load_dotenv")
-    def test_delete_document_endpoint_returns_deleted_payload(self, load_dotenv_mock):
-        document_service = MagicMock()
-        document_service.delete_document.return_value = {
-            "deleted": True,
-            "file_name": "paper-a.pdf",
-            "deleted_count": 2,
-        }
-
-        with patch.object(api_routes, "DocumentService", return_value=document_service):
-            with TestClient(main.app) as client:
-                response = client.delete("/documents/paper-a.pdf")
-
-        load_dotenv_mock.assert_called_once()
-        self.assertEqual(response.status_code, 200)
-        payload = response.json()
-        self.assertTrue(payload["deleted"])
-        self.assertEqual(payload["deleted_count"], 2)
-        document_service.delete_document.assert_called_once_with("paper-a.pdf")
-
-    @patch("main.load_dotenv")
-    def test_delete_document_endpoint_returns_404_when_missing(self, load_dotenv_mock):
-        document_service = MagicMock()
-        document_service.delete_document.return_value = {
-            "deleted": False,
-            "file_name": "missing.pdf",
-            "deleted_count": 0,
-        }
-
-        with patch.object(api_routes, "DocumentService", return_value=document_service):
-            with TestClient(main.app) as client:
-                response = client.delete("/documents/missing.pdf")
-
-        load_dotenv_mock.assert_called_once()
-        self.assertEqual(response.status_code, 404)
-        self.assertIn("No documents found for file name", response.json()["detail"])
-        document_service.delete_document.assert_called_once_with("missing.pdf")
 
     @patch("main.load_dotenv")
     def test_llm_status_endpoint_exposes_client_configuration(self, load_dotenv_mock):

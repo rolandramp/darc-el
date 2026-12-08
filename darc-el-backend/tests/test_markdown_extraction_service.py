@@ -79,17 +79,14 @@ def fake_ocr_service(page_texts: list[str]) -> MagicMock:
 
 
 class ExtractPdfPagesTests(unittest.TestCase):
-    def test_returns_text_per_page_and_parse_pdf_joins_them(self):
+    def test_returns_text_per_page(self):
         data = build_pdf(["Overpotential page", "Stability page"])
         service = DocumentService()
 
         metadata, pages = service.extract_pdf_pages(data)
-        _, joined, parser = service._parse_pdf(data)
 
         self.assertEqual(metadata["page_count"], 2)
         self.assertEqual([page.strip() for page in pages], ["Overpotential page", "Stability page"])
-        self.assertEqual(joined, "Overpotential page\nStability page")
-        self.assertEqual(parser, "pypdf")
 
 
 class MarkdownExtractionServiceTests(unittest.TestCase):

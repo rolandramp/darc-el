@@ -1,0 +1,20 @@
+{% extends "webapp/base.html" %}
+
+{% block title %}DARC-EL UI {{ rendition_label }} Rendition of {{ doi }}{% endblock %}
+
+{% block content %}
+<h1>{{ rendition_label }} Rendition</h1>
+<p><a href="{% url 'document' %}">← Documents</a> · {{ doi }}</p>
+
+<section class="card">
+    <div class="title-row">
+        <span>Markdown</span>
+        <span class="pill">GET /documents/…/renditions/…</span>
+    </div>
+    {% if error %}
+    <p class="error">{{ error }}</p>
+    {% else %}
+    <pre class="markdown-source">{{ markdown }}</pre>
+    {% endif %}
+</section>
+{% endblock %}

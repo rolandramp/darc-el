@@ -452,3 +452,36 @@ pre {
     grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
     margin-top: 0.8rem;
 }
+
+.btn-small {
+    padding: 0.2rem 0.55rem;
+    font-size: 0.8rem;
+}
+
+.rendition-cell {
+    min-width: 14rem;
+}
+
+.rendition-line {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.rendition-line + .rendition-line {
+    margin-top: 0.3rem;
+}
+
+.rendition-line .muted {
+    width: 2.6rem;
+}
+
+a.status-badge {
+    text-decoration: none;
+}
+
+.markdown-source {
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: none;
+}

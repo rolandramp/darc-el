@@ -10,6 +10,7 @@ __all__ = [
     "create_default_analysis_status",
     "create_default_download_status",
     "create_default_extraction_status",
+    "create_default_index_status",
     "create_default_pipeline_status",
     "create_default_upload_status",
     "initialize_app_state",
@@ -46,6 +47,14 @@ def create_default_extraction_status() -> dict[str, object | None]:
     }
 
 
+def create_default_index_status() -> dict[str, object | None]:
+    return {
+        "state": "idle",
+        "updated_at": None,
+        "message": "No Indexing has been requested yet.",
+    }
+
+
 def create_default_analysis_status() -> dict[str, object | None]:
     return {
         "state": "idle",
@@ -66,6 +75,7 @@ def initialize_app_state(app: FastAPI, registry_config: LLMRegistryFileConfig) -
     app.state.download_status = create_default_download_status()
     app.state.upload_status = create_default_upload_status()
     app.state.extraction_status = create_default_extraction_status()
+    app.state.index_status = create_default_index_status()
     app.state.analysis_status = create_default_analysis_status()
     app.state.analysis_cancel = threading.Event()
     app.state.pipeline_status = create_default_pipeline_status()

@@ -1,9 +1,11 @@
 """Neo4j schema for Documents keyed by DOI (docs/adr/0001), applied idempotently.
 
 - every Document that has a DOI is unique by it;
-- every DocumentChunk says which Rendition it was cut from (`upload` for chunks
-  made by POST /upload from its own parse);
-- Documents written before this schema get their DOI from their file name.
+- every DocumentChunk says which Rendition it was cut from;
+- Documents written before this schema get their DOI from their file name;
+- what the old POST /upload wrote (Chunks of its own parse, tagged `upload`, metadata
+  nodes, the parsed text) is removed, and so are Documents left with no DOI and
+  nothing attached (docs/adr/0002).
 """
 
 from __future__ import annotations
@@ -16,6 +18,15 @@ from typing import Any
 from core.doi import doi_from_file_stem
 
 UPLOAD_RENDITION = "upload"
+
+# Remove what the retired POST /upload ingest path wrote (docs/adr/0002).
+UPLOAD_CLEANUP = (
+    "MATCH (c:DocumentChunk) WHERE c.rendition IS NULL OR c.rendition = $upload DETACH DELETE c",
+    "MATCH (m:DocumentMetadata) DETACH DELETE m",
+    "MATCH (d:Document) WHERE d.text IS NOT NULL OR d.parser_name IS NOT NULL "
+    "REMOVE d.text, d.parser_name, d.content_type, d.source_type",
+    "MATCH (d:Document) WHERE d.doi IS NULL AND NOT (d)--() DELETE d",
+)
 
 CONSTRAINTS = (
     "CREATE CONSTRAINT document_doi IF NOT EXISTS FOR (d:Document) REQUIRE d.doi IS UNIQUE",
@@ -43,10 +54,6 @@ def ensure_schema(
     with _lock:
         if database_key in _applied:
             return
-        session.run(
-            "MATCH (c:DocumentChunk) WHERE c.rendition IS NULL SET c.rendition = $upload",
-            upload=UPLOAD_RENDITION,
-        ).consume()
         legacy = session.run(
             "MATCH (d:Document) WHERE d.doi IS NULL RETURN elementId(d) AS id, d.file_name AS file_name"
         )
@@ -66,6 +73,8 @@ def ensure_schema(
                 id=element_id,
                 doi=doi,
             ).consume()
+        for statement in UPLOAD_CLEANUP:
+            session.run(statement, upload=UPLOAD_RENDITION).consume()
         for statement in CONSTRAINTS:
             session.run(statement).consume()
         _applied.add(database_key)

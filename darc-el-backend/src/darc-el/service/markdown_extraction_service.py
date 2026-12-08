@@ -47,6 +47,45 @@ def _yaml_value(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def load_report(output_dir: Path) -> BatchExtractionReport | None:
+    """The merged extraction report in `output_dir`, or None when there is none or it is unreadable."""
+    path = output_dir / REPORT_FILE_NAME
+    if not path.is_file():
+        return None
+    try:
+        return BatchExtractionReport.model_validate_json(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return None
+
+
+def merge_reports(
+    previous: BatchExtractionReport | None, latest: BatchExtractionReport
+) -> BatchExtractionReport:
+    """Last outcome per (PDF, method). A `skipped` outcome never replaces an earlier one:
+    it only says the Markdown was already there."""
+    outcomes: dict[tuple[str, str], FileOutcome] = {}
+    for outcome in previous.outcomes if previous else []:
+        outcomes[(outcome.source, outcome.method.value)] = outcome
+    for outcome in latest.outcomes:
+        key = (outcome.source, outcome.method.value)
+        if outcome.status == "skipped" and key in outcomes:
+            continue
+        outcomes[key] = outcome
+    return latest.model_copy(update={"outcomes": list(outcomes.values()), "total": len(outcomes)})
+
+
+def drop_report_entries(output_dir: Path, source: str) -> None:
+    """Forget every outcome for one PDF, e.g. after its Document was deleted."""
+    report = load_report(output_dir)
+    if report is None:
+        return
+    kept = [outcome for outcome in report.outcomes if outcome.source != source]
+    if len(kept) == len(report.outcomes):
+        return
+    report = report.model_copy(update={"outcomes": kept, "total": len(kept)})
+    (output_dir / REPORT_FILE_NAME).write_text(report.model_dump_json(indent=2), encoding="utf-8")
+
+
 class MarkdownExtractionService(BaseModel):
     """Turn PDFs into one Markdown file per PDF and extraction method."""
 
@@ -158,11 +197,22 @@ class MarkdownExtractionService(BaseModel):
             self.find_pdfs(source_dir), output_dir, methods, overwrite, on_progress
         )
         report.source_dir = str(source_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
-        (output_dir / REPORT_FILE_NAME).write_text(
-            report.model_dump_json(indent=2), encoding="utf-8"
-        )
+        self.write_report(output_dir, report)
         return report
+
+    @staticmethod
+    def write_report(output_dir: Path, report: BatchExtractionReport) -> BatchExtractionReport:
+        """Merge `report` into `<output_dir>/_report.json` and return what was written.
+
+        The file keeps the last outcome per PDF and method, so a failure stays
+        visible after later jobs that touched other files.
+        """
+        output_dir.mkdir(parents=True, exist_ok=True)
+        merged = merge_reports(load_report(output_dir), report)
+        (output_dir / REPORT_FILE_NAME).write_text(
+            merged.model_dump_json(indent=2), encoding="utf-8"
+        )
+        return merged
 
     def extract_files(
         self,
@@ -236,4 +286,10 @@ class MarkdownExtractionService(BaseModel):
         return outcome, False
 
 
-__all__ = ["MarkdownExtractionService", "REPORT_FILE_NAME"]
+__all__ = [
+    "MarkdownExtractionService",
+    "REPORT_FILE_NAME",
+    "drop_report_entries",
+    "load_report",
+    "merge_reports",
+]

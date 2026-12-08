@@ -1,4 +1,5 @@
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -249,12 +250,31 @@ class IndexRouteTest(RetrievalFixture):
             self.addCleanup(target.stop)
         self.http = TestClient(main.app)
 
-    def test_index_endpoint(self):
-        response = self.http.post("/renditions/index", json={"rendition": "ocr"})
-        self.assertEqual(response.status_code, 200, response.text)
-        body = response.json()
-        self.assertEqual(body["summary"], {"indexed": 1, "skipped": 0, "failed": 0})
-        self.assertEqual(body["outcomes"][0]["chunk_count"], 3)
+    def wait_for_index(self, client):
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            status = client.get("/renditions/index/status").json()
+            if status["state"] in ("completed", "failed"):
+                return status
+            time.sleep(0.02)
+        raise AssertionError(f"Indexing never finished: {status}")
+
+    def test_index_endpoint_runs_in_background(self):
+        with self.http as client:
+            response = client.post("/renditions/index", json={"rendition": "ocr"})
+            self.assertEqual(response.status_code, 202, response.text)
+            status = self.wait_for_index(client)
+        self.assertEqual(status["state"], "completed")
+        self.assertEqual(status["summary"], {"indexed": 1, "skipped": 0, "failed": 0})
+        self.assertEqual(status["recent"][0]["chunk_count"], 3)
+
+    def test_index_is_refused_while_extraction_runs(self):
+        main.app.state.extraction_status["state"] = "running"
+        with self.http as client:
+            response = client.post("/renditions/index", json={"rendition": "ocr"})
+        main.app.state.extraction_status["state"] = "idle"
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("Text Extraction", response.json()["detail"])
 
 
 class FakeSession:
@@ -294,7 +314,9 @@ class SchemaTest(unittest.TestCase):
         )
         ensure_schema(session, "bolt://test")
         statements = [s for s, _ in session.statements]
-        self.assertTrue(any("SET c.rendition = $upload" in s for s in statements))
+        # What the retired POST /upload wrote is removed (docs/adr/0002).
+        self.assertTrue(any("c.rendition = $upload DETACH DELETE c" in s for s in statements))
+        self.assertTrue(any("DocumentMetadata" in s for s in statements))
         doi_updates = [p for s, p in session.statements if "SET d.doi = $doi" in s]
         self.assertEqual(doi_updates, [{"id": "a", "doi": DOI}])
         self.assertTrue(any("document_doi" in s for s in statements))

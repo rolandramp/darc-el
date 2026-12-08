@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 from pathlib import Path
@@ -26,6 +27,11 @@ _BACK_MATTER_HEADING = re.compile(
 
 def resolve_extraction_output_root() -> Path:
     return Path(os.getenv(EXTRACTION_OUTPUT_ROOT_ENV, "").strip() or DEFAULT_EXTRACTION_OUTPUT_ROOT)
+
+
+def fingerprint(path: Path) -> str:
+    """Content hash of a Markdown Rendition; Chunks cut from another version are Stale."""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 class Page(BaseModel):

@@ -4,13 +4,15 @@ from django.contrib import admin
 from django.urls import path
 
 from webapp.analysis_views import analysis_page, analysis_run_page, benchmark_csv, run_findings_csv
-from webapp.views import document_page, home, model_interaction, monitor
+from webapp.document_views import document_page, rendition_page
+from webapp.views import home, model_interaction, monitor
 
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("", home, name="home"),
     path("monitor/", monitor, name="monitor"),
     path("document/", document_page, name="document"),
+    path("document/rendition/<str:rendition>/<path:doi>/", rendition_page, name="rendition"),
     path("model/", model_interaction, name="model_interaction"),
     path("analysis/", analysis_page, name="analysis"),
     path("analysis/benchmark.csv", benchmark_csv, name="benchmark_csv"),

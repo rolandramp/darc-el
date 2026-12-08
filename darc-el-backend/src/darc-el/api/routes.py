@@ -8,10 +8,14 @@ from pathlib import Path
 from typing import Any
 
 from core.completion_text import extract_completion_text
-from core.document_ingestion import DocumentIngestionRecord
-from core.doi import load_doi_overrides, resolve_doi_overrides_path
+from core.doi import load_doi_overrides, normalize_doi, resolve_doi_overrides_path
 from core.download_request import DownloadRequest
-from core.extraction import BatchExtractionRequest, ExtractionMethod, FileOutcome
+from core.extraction import (
+    BatchExtractionReport,
+    BatchExtractionRequest,
+    ExtractionMethod,
+    FileOutcome,
+)
 from core.ocr_request import OcrMode
 from core.property_analysis import (
     AnalysisRun,
@@ -21,6 +25,7 @@ from core.property_analysis import (
 )
 from core.version import backend_version
 from fastapi import APIRouter, Body, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 from service.analysis_methods import MethodBuilder
 from service.analysis_run_service import AnalysisRunService
@@ -31,10 +36,8 @@ from service.benchmark_service import (
     documents_to_csv,
     rows_to_csv,
 )
-from service.document_service import (  # type: ignore[import-not-found]
-    DocumentService,
-    UnsupportedDocumentTypeError,
-)
+from service.corpus_service import CorpusService, DuplicateDocument, UploadRejected
+from service.document_service import DocumentService  # type: ignore[import-not-found]
 from service.download_service import ZoteroDownloadService
 from service.embedding_service import EmbeddingService
 from service.finding_export import findings_to_csv
@@ -57,7 +60,7 @@ from service.pipeline_service import (
 from service.prompt_set_service import excluded_dois, load_prompt_sets, resolve_prompts_dir
 from service.prompt_trial_service import PromptTrialRequest, PromptTrialService
 from service.property_asker import PropertyAsker
-from service.rendition_index_service import RenditionIndexService
+from service.rendition_index_service import IndexOutcome, RenditionIndexService
 from service.rendition_store import RenditionStore
 from starlette.concurrency import run_in_threadpool
 
@@ -271,62 +274,128 @@ def prompt_default_model(
     }
 
 
+def _server_corpus() -> CorpusService:
+    """The corpus from the server's configured folders, DOI overrides and Ground Truth."""
+    try:
+        truth = _server_ground_truth()
+    except Exception:  # an unreadable workbook must not hide the Documents
+        truth = None
+    return CorpusService(
+        source_root=_resolve_under_root(
+            EXTRACTION_SOURCE_ROOT_ENV, DEFAULT_EXTRACTION_SOURCE_ROOT, "", "source root"
+        ),
+        extracted_root=_resolve_under_root(
+            EXTRACTION_OUTPUT_ROOT_ENV, DEFAULT_EXTRACTION_OUTPUT_ROOT, "", "output root"
+        ),
+        doi_overrides=load_doi_overrides(resolve_doi_overrides_path()),
+        ground_truth_dois=truth.dois() if truth else None,
+    )
+
+
+def _with_chunk_store(action):
+    """Run `action(chunk_store)` against Neo4j; (result, None) or (None, error message)."""
+    store = None
+    try:
+        store = Neo4jChunkStore()
+        return action(store), None
+    except Exception as exc:
+        return None, str(exc)
+    finally:
+        if store is not None:
+            store.close()
+
+
 @router.get(
     "/documents",
-    summary="List ingested documents",
-    description="Returns currently ingested document records from Neo4j.",
-    response_description="Document list and total count.",
+    summary="List Documents",
+    description=(
+        "Every Document: a PDF in EXTRACTION_SOURCE_ROOT named after its DOI. Per Rendition "
+        "(pypdf, ocr) it gives the Text Extraction state (exists, missing, failed) and the "
+        "Indexing state (indexed, not_indexed, failed, stale; unknown when Neo4j is unavailable)."
+    ),
+    response_description="Documents, their count, and why indexing states are unknown (if so).",
 )
 def list_documents() -> dict[str, Any]:
-    document_service = DocumentService()
-    documents = document_service.list_documents()
+    corpus = _server_corpus()
+    states, index_error = _with_chunk_store(lambda store: store.index_states())
+    documents = corpus.list_documents(states)
     return {
-        "documents": documents,
+        "documents": [document.model_dump(mode="json") for document in documents],
         "count": len(documents),
+        "index_error": index_error,
     }
 
 
+@router.get(
+    "/documents/{doi:path}/renditions/{rendition}",
+    summary="Read a Markdown Rendition",
+    description="The Markdown file Text Extraction wrote for this Document and Rendition.",
+    response_class=PlainTextResponse,
+    responses={404: {"description": "No such Document or Rendition."}},
+)
+def read_rendition(doi: str, rendition: Rendition) -> PlainTextResponse:
+    try:
+        path = _server_corpus().rendition_path(doi, rendition)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if path is None:
+        raise HTTPException(status_code=404, detail=f"No {rendition.value} Rendition for {doi}")
+    return PlainTextResponse(path.read_text(encoding="utf-8"), media_type="text/markdown")
+
+
 @router.delete(
-    "/documents/{file_name}",
-    summary="Delete ingested documents by file name",
-    description="Deletes all ingested document records with the provided file name.",
-    response_description="Deletion status payload.",
+    "/documents/{doi:path}",
+    summary="Delete a Document",
+    description=(
+        "Removes the Document's PDF, its Markdown Renditions and its Chunks. Property "
+        "Findings of past Analysis Runs are kept."
+    ),
+    response_description="What was removed.",
     responses={
-        404: {"description": "No matching document records were found."},
+        404: {"description": "No such Document."},
+        409: {"description": "A job is running."},
     },
 )
-def delete_document(file_name: str) -> dict[str, Any]:
-    document_service = DocumentService()
-    result = document_service.delete_document(file_name)
-    if not result.get("deleted"):
-        raise HTTPException(
-            status_code=404, detail=f"No documents found for file name: {file_name}"
-        )
+def delete_document(request: Request, doi: str) -> dict[str, Any]:
+    busy = _busy_job(request)
+    if busy:
+        raise HTTPException(status_code=409, detail=f"{busy} is running")
+    try:
+        result = _server_corpus().delete(doi)
+    except (FileNotFoundError, ValueError) as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    removed, chunk_error = _with_chunk_store(lambda store: store.delete_document(result["doi"]))
+    result["chunks_removed"] = removed or 0
+    result["chunk_error"] = chunk_error
     return result
 
 
 @router.post(
     "/upload",
-    summary="Upload and ingest documents",
+    summary="Upload PDFs as Documents",
     description=(
-        "Accepts one or more files, parses document text into chunks, and ingests the "
-        "resulting records into Neo4j."
+        "Stores each PDF in EXTRACTION_SOURCE_ROOT as `<DOI with / as _>.pdf`. The DOI comes "
+        "from the `doi` field (one file only) or from the file name. Files that are not PDFs, "
+        "have no DOI, or whose Document already exists are rejected. With `extract`, Text "
+        "Extraction of the stored Documents starts in the background (GET /extract/status)."
     ),
-    response_description="Upload and ingestion results per file plus Neo4j ingestion summary.",
-    responses={
-        400: {"description": "No files were supplied."},
-        502: {"description": "Document parsing or Neo4j ingestion failed."},
-    },
+    response_description="Outcome per file and whether extraction was started.",
+    responses={400: {"description": "No files, or a DOI field with several files."}},
 )
 async def upload_documents(
     request: Request,
-    files: list[UploadFile] = File(..., description="One or more files to parse and ingest."),
+    files: list[UploadFile] = File(..., description="PDF files named after their DOI."),
+    doi: str | None = Form(None, description="DOI of the file, when its name is not one."),
+    extract: list[ExtractionMethod] | None = Form(
+        None, description="Text Extraction Methods to run after storing."
+    ),
 ) -> dict[str, Any]:
     if not files:
         raise HTTPException(status_code=400, detail="At least one file is required")
+    if doi and doi.strip() and len(files) > 1:
+        raise HTTPException(status_code=400, detail="A DOI can only be given for a single file")
 
-    document_service = DocumentService()
-
+    corpus = _server_corpus()
     _set_upload_status(
         request,
         state="running",
@@ -334,107 +403,54 @@ async def upload_documents(
         item_count=len(files),
         message="Upload in progress.",
     )
-
-    records: list[DocumentIngestionRecord] = []
-    file_results: list[dict[str, Any]] = []
+    results: list[dict[str, Any]] = []
+    stored: list[str] = []
     for upload_file in files:
         file_name = upload_file.filename or "uploaded-file"
         try:
             data = await upload_file.read()
-            record = document_service.ingest_upload(
-                file_name,
-                upload_file.content_type,
-                data,
-            )
-            records.append(record)
-            file_results.append(
-                {
-                    "file_name": record.file_name,
-                    "status": "parsed",
-                    "source_type": record.source_type,
-                    "chunk_count": len(record.chunks),
-                }
-            )
-        except UnsupportedDocumentTypeError as exc:
-            file_results.append(
+            stored_doi, path = corpus.store_upload(file_name, data, doi)
+        except UploadRejected as exc:
+            results.append(
                 {
                     "file_name": file_name,
-                    "status": "error",
+                    "status": "duplicate" if isinstance(exc, DuplicateDocument) else "rejected",
                     "error": str(exc),
                 }
             )
-        except Exception as exc:
-            file_results.append(
-                {
-                    "file_name": file_name,
-                    "status": "error",
-                    "error": f"Upload parsing failed: {exc}",
-                }
-            )
+            continue
+        stored.append(stored_doi)
+        results.append(
+            {"file_name": file_name, "status": "stored", "doi": stored_doi, "stored_as": path.name}
+        )
 
-    embedding_result: dict[str, Any] = {"status": "skipped", "chunk_count": 0}
-    if records:
-        # Embedding failures do not block ingestion: the text is still stored and
-        # the documents can be re-uploaded once the embed server is back.
+    extraction: dict[str, Any] = {"status": "not_requested"}
+    if extract and stored:
         try:
-            embedding_service = EmbeddingService(
-                llm_client_service=request.app.state.llm_client_service
+            extraction = _start_extraction(
+                request, BatchExtractionRequest(methods=extract, dois=stored)
             )
-            embedded_count = await run_in_threadpool(embedding_service.embed_records, records)
-            embedding_result = {
-                "status": "completed",
-                "model": embedding_service.model_name,
-                "chunk_count": embedded_count,
-            }
-        except Exception as exc:
-            for record in records:
-                for chunk in record.chunks:
-                    chunk.embedding = None
-            embedding_result = {"status": "failed", "chunk_count": 0, "error": str(exc)}
+        except HTTPException as exc:
+            extraction = {"status": "not_started", "reason": exc.detail}
 
-    neo4j_results: list[dict[str, Any]] = []
-    if records:
-        try:
-            neo4j_results = document_service.ingest_records(records)
-        except Exception as exc:
-            _set_upload_status(request, state="failed", updated_at=_now_iso(), message=str(exc))
-            raise HTTPException(status_code=502, detail=f"Neo4j ingestion failed: {exc}") from exc
-
-    parsed_count = len(records)
-    failed_count = len(file_results) - parsed_count
-    total_count = len(files)
-
-    if parsed_count == 0:
-        response_status = "failed"
-        upload_state = "failed"
-        message = "No files were parsed successfully."
-    elif failed_count > 0:
-        response_status = "partial"
-        upload_state = "partial"
-        message = f"Uploaded {parsed_count} of {total_count} file(s); {failed_count} failed."
+    failed = len(files) - len(stored)
+    if not stored:
+        state, message = "failed", "No file was stored."
+    elif failed:
+        state, message = "partial", f"Stored {len(stored)} of {len(files)} file(s)."
     else:
-        response_status = "completed"
-        upload_state = "completed"
-        message = f"Uploaded {parsed_count} file(s)."
-    if embedding_result["status"] == "failed":
-        message += " Embedding failed; chunks were stored without vectors."
-
+        state, message = "completed", f"Stored {len(stored)} file(s)."
     _set_upload_status(
-        request,
-        state=upload_state,
-        updated_at=_now_iso(),
-        item_count=parsed_count,
-        message=message,
+        request, state=state, updated_at=_now_iso(), item_count=len(stored), message=message
     )
-
     return {
-        "status": response_status,
-        "file_count": total_count,
-        "parsed_count": parsed_count,
-        "failed_count": failed_count,
-        "files": file_results,
-        "embedding": embedding_result,
-        "neo4j": neo4j_results,
+        "status": state,
+        "message": message,
+        "file_count": len(files),
+        "stored_count": len(stored),
+        "failed_count": failed,
+        "files": results,
+        "extraction": extraction,
     }
 
 
@@ -585,23 +601,31 @@ async def ocr_documents(
     status_code=202,
     summary="Extract PDFs to Markdown",
     description=(
-        "Starts a background job that turns every PDF in `source_dir` into Markdown, one file per "
-        "PDF and method, at `<output_dir>/<method>/<stem>.md`. Paths are relative to the "
-        "EXTRACTION_SOURCE_ROOT and EXTRACTION_OUTPUT_ROOT folders. Existing files are skipped "
-        "unless `overwrite` is true. Poll GET /extract/status for progress."
+        "Starts a background job that turns every PDF in `source_dir` (or only the Documents in "
+        "`dois`) into Markdown, one file per PDF and method, at `<output_dir>/<method>/<stem>.md`. "
+        "Paths are relative to the EXTRACTION_SOURCE_ROOT and EXTRACTION_OUTPUT_ROOT folders. "
+        "Existing files are skipped unless `overwrite` is true. Outcomes are merged into "
+        "`<output_dir>/_report.json`. Poll GET /extract/status for progress."
     ),
     response_description="The started job.",
     responses={
-        400: {"description": "A folder escapes its root, or the source folder does not exist."},
-        409: {"description": "An extraction job is already running."},
+        400: {
+            "description": "A folder escapes its root, the source folder does not exist, "
+            "or a DOI has no PDF."
+        },
+        409: {"description": "An extraction, Indexing, pipeline or Analysis Run job is running."},
     },
 )
 async def extract_batch(request: Request, payload: BatchExtractionRequest) -> dict[str, Any]:
+    return _start_extraction(request, payload)
+
+
+def _start_extraction(request: Request, payload: BatchExtractionRequest) -> dict[str, Any]:
+    """Start a Text Extraction job in the background, or raise the HTTP error that stops it."""
     status_state = request.app.state.extraction_status
-    if status_state.get("state") == "running":
-        raise HTTPException(status_code=409, detail="An extraction job is already running")
-    if _pipeline_running(request):
-        raise HTTPException(status_code=409, detail="A pipeline is running")
+    busy = _busy_job(request)
+    if busy:
+        raise HTTPException(status_code=409, detail=f"{busy} is running")
 
     source_dir = _resolve_under_root(
         EXTRACTION_SOURCE_ROOT_ENV, DEFAULT_EXTRACTION_SOURCE_ROOT, payload.source_dir, "source_dir"
@@ -611,6 +635,23 @@ async def extract_batch(request: Request, payload: BatchExtractionRequest) -> di
     )
     if not source_dir.is_dir():
         raise HTTPException(status_code=400, detail=f"Source folder not found: {source_dir}")
+
+    pdfs: list[Path] | None = None
+    if payload.dois:
+        corpus = CorpusService(
+            source_root=source_dir,
+            extracted_root=output_dir,
+            doi_overrides=load_doi_overrides(resolve_doi_overrides_path()),
+        )
+        available = corpus.pdfs()
+        try:
+            wanted = list(dict.fromkeys(normalize_doi(d) for d in payload.dois))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        unknown = [doi for doi in wanted if doi not in available]
+        if unknown:
+            raise HTTPException(status_code=400, detail=f"No PDF for: {', '.join(unknown)}")
+        pdfs = [available[doi] for doi in wanted]
 
     ocr_service = None
     if ExtractionMethod.OCR in payload.methods:
@@ -627,6 +668,7 @@ async def extract_batch(request: Request, payload: BatchExtractionRequest) -> di
         source_dir=str(source_dir),
         output_dir=str(output_dir),
         methods=methods,
+        dois=list(payload.dois or []),
         overwrite=payload.overwrite,
         done=0,
         total=None,
@@ -646,16 +688,20 @@ async def extract_batch(request: Request, payload: BatchExtractionRequest) -> di
             updated_at=_now_iso(),
         )
 
+    def extract() -> BatchExtractionReport:
+        if pdfs is None:
+            return service.extract_directory(
+                source_dir, output_dir, payload.methods, payload.overwrite, on_progress
+            )
+        report = service.extract_files(
+            pdfs, output_dir, payload.methods, payload.overwrite, on_progress
+        )
+        service.write_report(output_dir, report)
+        return report
+
     async def run_job() -> None:
         try:
-            report = await run_in_threadpool(
-                service.extract_directory,
-                source_dir,
-                output_dir,
-                payload.methods,
-                payload.overwrite,
-                on_progress,
-            )
+            report = await run_in_threadpool(extract)
         except Exception as exc:
             status_state.update(
                 state="failed",
@@ -684,6 +730,7 @@ async def extract_batch(request: Request, payload: BatchExtractionRequest) -> di
         "source_dir": str(source_dir),
         "output_dir": str(output_dir),
         "methods": methods,
+        "dois": payload.dois,
         "overwrite": payload.overwrite,
     }
 
@@ -696,6 +743,23 @@ async def extract_batch(request: Request, payload: BatchExtractionRequest) -> di
 )
 def extract_status(request: Request) -> dict[str, Any]:
     return dict(request.app.state.extraction_status)
+
+
+_JOBS = (
+    ("extraction_status", "Text Extraction"),
+    ("index_status", "Indexing"),
+    ("pipeline_status", "A pipeline"),
+    ("analysis_status", "An Analysis Run"),
+)
+
+
+def _busy_job(request: Request) -> str | None:
+    """Name of the running job, if any. Only one may run: they share models, files and Chunks."""
+    for attribute, name in _JOBS:
+        status = getattr(request.app.state, attribute, None) or {}
+        if status.get("state") == "running":
+            return name
+    return None
 
 
 def _pipeline_running(request: Request) -> bool:
@@ -820,7 +884,7 @@ def _run_payload(run: AnalysisRun, with_outcomes: bool = True) -> dict[str, Any]
     response_description="The planned run.",
     responses={
         400: {"description": "Unknown method, no Documents, or invalid Prompt Set."},
-        409: {"description": "An Analysis Run is already running."},
+        409: {"description": "An Analysis Run or another job is running."},
         502: {"description": "Neo4j or the chat model could not be set up."},
     },
 )
@@ -828,8 +892,9 @@ async def start_analysis_run(request: Request, payload: AnalysisRunRequest) -> d
     status_state = request.app.state.analysis_status
     if status_state.get("state") == "running":
         raise HTTPException(status_code=409, detail="An Analysis Run is already running")
-    if _pipeline_running(request):
-        raise HTTPException(status_code=409, detail="A pipeline is running")
+    busy = _busy_job(request)
+    if busy:
+        raise HTTPException(status_code=409, detail=f"{busy} is running")
     try:
         store = build_analysis_store()
         service = build_analysis_run_service(request, store)
@@ -1011,37 +1076,106 @@ def build_rendition_index_service(request: Request) -> RenditionIndexService:
 
 @router.post(
     "/renditions/index",
+    status_code=202,
     summary="Index Markdown Renditions for the Retrieval Method",
     description=(
-        "Cuts each Document's Markdown Rendition into page-bound Chunks (back matter removed), "
-        "embeds them and stores them in Neo4j, replacing that Rendition's earlier Chunks. "
-        "Already indexed Documents are skipped unless `overwrite` is true. Analysis Runs with "
-        "the retrieval method also index missing Documents on their own."
+        "Starts a background job that cuts each Document's Markdown Rendition into page-bound "
+        "Chunks (back matter removed), embeds them and stores them in Neo4j, replacing that "
+        "Rendition's earlier Chunks. Already indexed Documents are skipped unless `overwrite` is "
+        "true. Analysis Runs with the retrieval method also index missing Documents on their "
+        "own. Poll GET /renditions/index/status."
     ),
-    response_description="One outcome per Document.",
-    responses={502: {"description": "The embedding model or Neo4j is not configured."}},
+    response_description="The started job.",
+    responses={
+        409: {"description": "An extraction, Indexing, pipeline or Analysis Run job is running."},
+        502: {"description": "The embedding model or Neo4j is not configured."},
+    },
 )
 async def index_renditions(request: Request, payload: RenditionIndexRequest) -> dict[str, Any]:
-    indexer = None
+    busy = _busy_job(request)
+    if busy:
+        raise HTTPException(status_code=409, detail=f"{busy} is running")
     try:
         indexer = build_rendition_index_service(request)
-        outcomes = await run_in_threadpool(
-            indexer.index_many, payload.rendition, payload.dois, payload.overwrite
-        )
     except ValueError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
-    finally:
-        close = getattr(getattr(indexer, "chunks", None), "close", None)
-        if close:
-            close()
-    counts = {status: 0 for status in ("indexed", "skipped", "failed")}
-    for outcome in outcomes:
-        counts[outcome.status] += 1
+
+    status_state = request.app.state.index_status
+    status_state.clear()
+    status_state.update(
+        state="running",
+        started_at=_now_iso(),
+        updated_at=_now_iso(),
+        finished_at=None,
+        rendition=payload.rendition.value,
+        dois=list(payload.dois or []),
+        overwrite=payload.overwrite,
+        done=0,
+        total=None,
+        current=None,
+        recent=[],
+        summary=None,
+        message="Indexing started.",
+    )
+
+    def on_progress(outcome: IndexOutcome, done: int, total: int) -> None:
+        recent = [outcome.model_dump(mode="json"), *status_state.get("recent", [])]
+        status_state.update(
+            done=done,
+            total=total,
+            current=outcome.doi,
+            recent=recent[:RECENT_OUTCOME_LIMIT],
+            updated_at=_now_iso(),
+        )
+
+    async def run_job() -> None:
+        try:
+            outcomes = await run_in_threadpool(
+                indexer.index_many, payload.rendition, payload.dois, payload.overwrite, on_progress
+            )
+        except Exception as exc:
+            status_state.update(
+                state="failed",
+                finished_at=_now_iso(),
+                updated_at=_now_iso(),
+                message=f"Indexing failed: {exc}",
+            )
+            return
+        finally:
+            close = getattr(getattr(indexer, "chunks", None), "close", None)
+            if close:
+                close()
+        counts = {status: 0 for status in ("indexed", "skipped", "failed")}
+        for outcome in outcomes:
+            counts[outcome.status] += 1
+        status_state.update(
+            state="completed",
+            finished_at=_now_iso(),
+            updated_at=_now_iso(),
+            current=None,
+            summary=counts,
+            message=(
+                f"{payload.rendition.value}: {counts['indexed']} indexed, "
+                f"{counts['skipped']} skipped, {counts['failed']} failed."
+            ),
+        )
+
+    request.app.state.index_task = asyncio.create_task(run_job())
     return {
+        "status": "started",
         "rendition": payload.rendition.value,
-        "summary": counts,
-        "outcomes": [outcome.model_dump(mode="json") for outcome in outcomes],
+        "dois": payload.dois,
+        "overwrite": payload.overwrite,
     }
+
+
+@router.get(
+    "/renditions/index/status",
+    summary="Get Indexing status",
+    description="Progress of the current or last Indexing job.",
+)
+def index_status(request: Request) -> dict[str, Any]:
+    return dict(request.app.state.index_status)
 
 
 class BenchmarkRequest(BaseModel):
@@ -1135,21 +1269,15 @@ def build_pipeline_service(request: Request, store: AnalysisStore) -> PipelineSe
     ),
     responses={
         400: {"description": "No Documents with a PDF, or a method that cannot be set up."},
-        409: {"description": "A pipeline, Analysis Run or extraction job is running."},
+        409: {"description": "A pipeline, Analysis Run, extraction or Indexing job is running."},
         502: {"description": "Neo4j could not be set up."},
     },
 )
 async def start_pipeline(request: Request, payload: PipelineRequest) -> dict[str, Any]:
     status_state = request.app.state.pipeline_status
-    busy = (
-        _pipeline_running(request)
-        or request.app.state.analysis_status.get("state") == "running"
-        or request.app.state.extraction_status.get("state") == "running"
-    )
+    busy = _busy_job(request)
     if busy:
-        raise HTTPException(
-            status_code=409, detail="A pipeline, Analysis Run or extraction job is running"
-        )
+        raise HTTPException(status_code=409, detail=f"{busy} is running")
     store = None
     try:
         store = build_analysis_store()

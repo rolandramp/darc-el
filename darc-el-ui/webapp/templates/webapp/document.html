@@ -1,99 +1,170 @@
 {% extends "webapp/base.html" %}
 
-{% block title %}DARC-EL UI Document{% endblock %}
+{% block title %}DARC-EL UI Documents{% endblock %}
+
+{% block head %}{% if refresh_seconds %}<meta http-equiv="refresh" content="{{ refresh_seconds }}">{% endif %}{% endblock %}
 
 {% block content %}
-<h1>Document Management</h1>
-<p>Upload documents, review ingested records, and delete document entries by file name.</p>
-<p>Backend targets: {{ backend_base_url }}/upload, {{ backend_base_url }}/documents</p>
+<h1>Documents</h1>
+<p>
+    A Document is a PDF in the backend's data folder, named after its DOI. For each Rendition the
+    table shows whether Text Extraction wrote it and whether it is indexed for the Retrieval Method.
+    {% if refresh_seconds %}This page reloads every {{ refresh_seconds }} s while {{ busy }} is running.{% endif %}
+</p>
+
+{% for message in messages %}
+<section class="card notice">
+    <p class="{% if message.tags == 'error' %}error{% else %}success{% endif %}">{{ message }}</p>
+</section>
+{% endfor %}
 
 <section class="card">
     <div class="title-row">
-        <span>Upload Files</span>
+        <span>Upload PDFs</span>
         <span class="pill">POST /upload</span>
     </div>
-
     <form method="post" enctype="multipart/form-data">
         {% csrf_token %}
         <input type="hidden" name="action" value="upload">
-        <p>
-            <label for="files">Choose files (PDF, DOCX, TXT):</label>
-            <input id="files" class="input" type="file" name="files" multiple required>
-        </p>
-        <button class="btn" type="submit">Upload</button>
+        <div class="form-grid">
+            <p>
+                <label for="files">PDF files, named after their DOI (e.g. 10.1002_adfm.202107862.pdf):</label>
+                <input id="files" class="input" type="file" name="files" accept=".pdf,application/pdf" multiple required>
+            </p>
+            <p>
+                <label for="doi">DOI, when the file name is not one (single file only):</label>
+                <input id="doi" class="input" type="text" name="doi" placeholder="10.1002/adfm.202107862">
+            </p>
+            <fieldset class="check-group">
+                <legend>Then run Text Extraction</legend>
+                <label><input type="checkbox" name="extract" value="pypdf" checked> pypdf (fast)</label>
+                <label {% if ocr_unavailable %}title="{{ ocr_unavailable }}"{% endif %}>
+                    <input type="checkbox" name="extract" value="ocr" {% if ocr_unavailable %}disabled{% endif %}> OCR (slow)
+                </label>
+            </fieldset>
+        </div>
+        <div class="form-actions">
+            <button class="btn" type="submit">Upload</button>
+            {% if busy %}<span class="muted">{{ busy }} is running: files are stored, but extraction must be started later.</span>{% endif %}
+        </div>
     </form>
 </section>
 
-{% if upload_error %}
-<section class="card" style="margin-top: 1rem;">
+<section class="card spaced">
     <div class="title-row">
-        <span>Upload Error</span>
-        <span class="pill">Failed</span>
+        <span>Jobs</span>
+        <span class="pill">GET /extract/status · GET /renditions/index/status</span>
     </div>
-    <p class="error">{{ upload_error }}</p>
-</section>
-{% endif %}
-
-{% if document_error %}
-<section class="card" style="margin-top: 1rem;">
-    <div class="title-row">
-        <span>Document Error</span>
-        <span class="pill">Failed</span>
+    <div class="kv-list">
+        <div class="kv-item">
+            <span class="kv-key">Text Extraction</span>
+            <span class="kv-value">
+                <span class="status-badge {% if extraction_status.state == 'completed' %}status-ok{% elif extraction_status.state == 'failed' %}status-fail{% else %}status-warn{% endif %}">{{ extraction_status.state|default:"unknown" }}</span>
+                {% if extraction_status.state == 'running' %}{{ extraction_status.done }} / {{ extraction_status.total|default:"?" }}{% if extraction_status.current %} · {{ extraction_status.current }}{% endif %}{% else %}{{ extraction_status.message }}{% endif %}
+            </span>
+        </div>
+        <div class="kv-item">
+            <span class="kv-key">Indexing</span>
+            <span class="kv-value">
+                <span class="status-badge {% if index_status.state == 'completed' %}status-ok{% elif index_status.state == 'failed' %}status-fail{% else %}status-warn{% endif %}">{{ index_status.state|default:"unknown" }}</span>
+                {% if index_status.state == 'running' %}{{ index_status.rendition }}: {{ index_status.done }} / {{ index_status.total|default:"?" }}{% if index_status.current %} · {{ index_status.current }}{% endif %}{% else %}{{ index_status.message }}{% endif %}
+            </span>
+        </div>
+        {% if busy and busy != 'Text Extraction' and busy != 'Indexing' %}
+        <div class="kv-item"><span class="kv-key">Busy</span><span class="kv-value">{{ busy }} is running (see Analysis).</span></div>
+        {% endif %}
     </div>
-    <p class="error">{{ document_error }}</p>
-</section>
-{% endif %}
-
-{% if upload_success %}
-<section class="card" style="margin-top: 1rem;">
-    <div class="title-row">
-        <span>Last Action Result</span>
-        <span class="pill">Success</span>
+    <div class="form-actions">
+        {% for item in pending %}
+        <form method="post" class="inline-form">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="extract_pending">
+            <input type="hidden" name="rendition" value="{{ item.key }}">
+            <button class="btn" type="submit" {% if item.extract_blocked or not item.to_extract %}disabled{% endif %}
+                title="{% if item.extract_blocked %}{{ item.extract_blocked }}{% else %}Missing and failed {{ item.label }} Renditions{% endif %}">
+                Extract {{ item.label }} for {{ item.to_extract }} missing
+            </button>
+        </form>
+        <form method="post" class="inline-form">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="index_pending">
+            <input type="hidden" name="rendition" value="{{ item.key }}">
+            <button class="btn" type="submit" {% if item.index_blocked or not item.to_index %}disabled{% endif %}
+                title="{% if item.index_blocked %}{{ item.index_blocked }}{% else %}Not indexed, failed and Stale {{ item.label }} Renditions{% endif %}">
+                Index {{ item.label }} for {{ item.to_index }} that need it
+            </button>
+        </form>
+        {% endfor %}
     </div>
-    {% if selected_file_count %}
-    <p class="success">Selected files: {{ selected_file_count }}</p>
-    {% endif %}
-    <pre>{{ upload_success }}</pre>
 </section>
-{% endif %}
 
-<section class="card" style="margin-top: 1rem;">
+<section class="card spaced">
     <div class="title-row">
-        <span>Ingested Documents</span>
+        <span>Documents ({{ rows|length }})</span>
         <span class="pill">GET /documents</span>
     </div>
+    {% if documents_error %}<p class="error">{{ documents_error }}</p>{% endif %}
+    {% if index_error %}<p class="error">Indexing states unknown: {{ index_error }}</p>{% endif %}
 
-    {% if documents %}
+    {% if rows %}
     <div class="table-wrap">
         <table class="data-table">
             <thead>
                 <tr>
-                    <th>File Name</th>
-                    <th>Content Type</th>
-                    <th>Source</th>
-                    <th>Parser</th>
-                    <th>Chunks</th>
-                    <th>Updated</th>
-                    <th>Metadata</th>
-                    <th>Actions</th>
+                    <th>DOI</th>
+                    <th>Ground Truth</th>
+                    {% for key, label in renditions %}<th>{{ label }}</th>{% endfor %}
+                    <th></th>
                 </tr>
             </thead>
             <tbody>
-                {% for doc in documents %}
+                {% for row in rows %}
                 <tr>
-                    <td>{{ doc.file_name }}</td>
-                    <td>{{ doc.content_type }}</td>
-                    <td>{{ doc.source_type }}</td>
-                    <td>{{ doc.parser_name|default:"-" }}</td>
-                    <td>{{ doc.chunk_count }}</td>
-                    <td>{{ doc.updated_at|default:"-" }}</td>
-                    <td>{{ doc.metadata_summary|default:"-" }}</td>
+                    <td class="nowrap" title="{{ row.file_name }}">{{ row.doi }}</td>
+                    <td>{% if row.in_ground_truth %}<span class="status-badge status-ok">yes</span>{% else %}<span class="muted">no</span>{% endif %}</td>
+                    {% for cell in row.cells %}
+                    <td class="rendition-cell">
+                        <div class="rendition-line">
+                            <span class="muted">Text</span>
+                            {% if cell.extraction.state == 'exists' %}
+                            <a class="status-badge {{ cell.extraction_badge }}" href="{% url 'rendition' cell.key row.doi %}"
+                               title="Written {{ cell.extraction.written_at|slice:':19' }}{% if cell.extraction.error %}; last attempt failed: {{ cell.extraction.error }}{% endif %}">exists{% if cell.extraction.error %} ⚠{% endif %}</a>
+                            {% else %}
+                            <span class="status-badge {{ cell.extraction_badge }}" {% if cell.extraction.error %}title="{{ cell.extraction.error }}"{% endif %}>{{ cell.extraction.state }}</span>
+                            {% endif %}
+                            <form method="post" class="inline-form"
+                                  {% if cell.reextract %}onsubmit="return confirm('Re-extract {{ cell.label }} for {{ row.doi|escapejs }}? Its Chunks and Property Findings may then be out of date.');"{% endif %}>
+                                {% csrf_token %}
+                                <input type="hidden" name="action" value="extract">
+                                <input type="hidden" name="doi" value="{{ row.doi }}">
+                                <input type="hidden" name="rendition" value="{{ cell.key }}">
+                                {% if cell.reextract %}<input type="hidden" name="overwrite" value="1">{% endif %}
+                                <button class="btn btn-small" type="submit" {% if cell.extract_blocked %}disabled title="{{ cell.extract_blocked }}"{% endif %}>{% if cell.reextract %}Re-extract{% else %}Extract{% endif %}</button>
+                            </form>
+                        </div>
+                        <div class="rendition-line">
+                            <span class="muted">Index</span>
+                            <span class="status-badge {{ cell.indexing_badge }}"
+                                  title="{% if cell.indexing.chunk_count %}{{ cell.indexing.chunk_count }} Chunks{% endif %}{% if cell.indexing.indexed_at %}, indexed {{ cell.indexing.indexed_at|slice:':19' }}{% endif %}{% if cell.indexing.state == 'stale' %}; the Rendition changed since{% endif %}{% if cell.indexing.error %}; {{ cell.indexing.error }}{% endif %}">{{ cell.indexing_label }}</span>
+                            <form method="post" class="inline-form"
+                                  {% if cell.reindex %}onsubmit="return confirm('Re-index {{ cell.label }} for {{ row.doi|escapejs }}? Its Chunks are replaced.');"{% endif %}>
+                                {% csrf_token %}
+                                <input type="hidden" name="action" value="index">
+                                <input type="hidden" name="doi" value="{{ row.doi }}">
+                                <input type="hidden" name="rendition" value="{{ cell.key }}">
+                                {% if cell.reindex %}<input type="hidden" name="overwrite" value="1">{% endif %}
+                                <button class="btn btn-small" type="submit" {% if cell.index_blocked %}disabled title="{{ cell.index_blocked }}"{% endif %}>{% if cell.reindex %}Re-index{% else %}Index{% endif %}</button>
+                            </form>
+                        </div>
+                    </td>
+                    {% endfor %}
                     <td>
-                        <form method="post" class="inline-form">
+                        <form method="post" class="inline-form"
+                              onsubmit="return confirm('Delete {{ row.doi|escapejs }}? This removes its PDF, Markdown Renditions and Chunks. Its Property Findings are kept.');">
                             {% csrf_token %}
                             <input type="hidden" name="action" value="delete">
-                            <input type="hidden" name="file_name" value="{{ doc.file_name }}">
-                            <button class="btn btn-danger" type="submit">Delete</button>
+                            <input type="hidden" name="doi" value="{{ row.doi }}">
+                            <button class="btn btn-danger btn-small" type="submit" {% if busy %}disabled title="{{ busy }} is running"{% endif %}>Delete</button>
                         </form>
                     </td>
                 </tr>
@@ -101,8 +172,8 @@
             </tbody>
         </table>
     </div>
-    {% else %}
-    <p>No documents found.</p>
+    {% elif not documents_error %}
+    <p>No Documents yet. Upload PDFs above.</p>
     {% endif %}
 </section>
 {% endblock %}

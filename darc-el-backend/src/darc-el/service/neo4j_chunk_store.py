@@ -1,9 +1,12 @@
-"""Neo4j storage of Rendition Chunks: (:Document {doi})-[:HAS_CHUNK]->(:DocumentChunk {rendition, page})."""
+"""Neo4j storage of Rendition Chunks: (:Document {doi})-[:HAS_CHUNK]->(:DocumentChunk {rendition, page}),
+and of the last Indexing outcome per Rendition: (:Document)-[:HAS_INDEX]->(:RenditionIndex {rendition})."""
 
 from __future__ import annotations
 
+from typing import Literal
+
 from core.property_analysis import Rendition
-from service.chunk_store import RenditionChunk, RetrievedChunk
+from service.chunk_store import IndexRecord, RenditionChunk, RetrievedChunk
 from service.neo4j_document_service import Neo4jDocumentService
 
 
@@ -110,3 +113,105 @@ class Neo4jChunkStore:
                 ]
             )
         return [RetrievedChunk.model_validate(row) for row in rows]
+
+    def record_index(
+        self,
+        doi: str,
+        file_name: str,
+        rendition: Rendition,
+        status: Literal["indexed", "failed"],
+        chunk_count: int = 0,
+        source_hash: str | None = None,
+        error: str | None = None,
+    ) -> None:
+        # A failure keeps indexed_at and source_hash: they describe the Chunks that survive it.
+        updates = (
+            "SET i.status = 'indexed', i.chunk_count = $chunk_count, i.source_hash = $source_hash, "
+            "i.indexed_at = datetime(), i.error = null"
+            if status == "indexed"
+            else "SET i.status = 'failed', i.error = $error, i.failed_at = datetime()"
+        )
+        with self._session() as session:
+            session.execute_write(
+                lambda tx: tx.run(
+                    """
+                    MERGE (d:Document {doi: $doi})
+                    ON CREATE SET d.file_name = $file_name, d.updated_at = datetime()
+                    MERGE (d)-[:HAS_INDEX]->(i:RenditionIndex {rendition: $rendition})
+                    """
+                    + updates,
+                    doi=doi,
+                    file_name=file_name,
+                    rendition=rendition.value,
+                    chunk_count=chunk_count,
+                    source_hash=source_hash,
+                    error=error,
+                ).consume()
+            )
+
+    def index_states(self) -> dict[tuple[str, Rendition], IndexRecord]:
+        with self._session() as session:
+            counts = session.execute_read(
+                lambda tx: [
+                    dict(record)
+                    for record in tx.run(
+                        """
+                        MATCH (d:Document)-[:HAS_CHUNK]->(c:DocumentChunk)
+                        WHERE d.doi IS NOT NULL AND c.embedding IS NOT NULL
+                        RETURN d.doi AS doi, c.rendition AS rendition, count(c) AS n
+                        """
+                    )
+                ]
+            )
+            records = session.execute_read(
+                lambda tx: [
+                    dict(record)
+                    for record in tx.run(
+                        """
+                        MATCH (d:Document)-[:HAS_INDEX]->(i:RenditionIndex)
+                        WHERE d.doi IS NOT NULL
+                        RETURN d.doi AS doi, i.rendition AS rendition, i.status AS status,
+                               toString(i.indexed_at) AS indexed_at, i.source_hash AS source_hash,
+                               i.error AS error
+                        """
+                    )
+                ]
+            )
+        chunk_counts = {
+            (row["doi"], Rendition(row["rendition"])): int(row["n"])
+            for row in counts
+            if row["rendition"] in Rendition._value2member_map_
+        }
+        states: dict[tuple[str, Rendition], IndexRecord] = {}
+        for row in records:
+            if row["rendition"] not in Rendition._value2member_map_:
+                continue
+            key = (row["doi"], Rendition(row["rendition"]))
+            states[key] = IndexRecord(
+                status=row["status"] or "indexed",
+                chunk_count=chunk_counts.get(key, 0),
+                indexed_at=row["indexed_at"],
+                source_hash=row["source_hash"],
+                error=row["error"],
+            )
+        for key, count in chunk_counts.items():
+            states.setdefault(key, IndexRecord(status="indexed", chunk_count=count))
+        return states
+
+    def delete_document(self, doi: str) -> int:
+        with self._session() as session:
+            record = session.execute_write(
+                lambda tx: tx.run(
+                    """
+                    MATCH (d:Document {doi: $doi})
+                    OPTIONAL MATCH (d)-[:HAS_CHUNK]->(c:DocumentChunk)
+                    OPTIONAL MATCH (d)-[:HAS_INDEX]->(i:RenditionIndex)
+                    WITH collect(DISTINCT c) AS chunks, collect(DISTINCT i) AS indexes
+                    FOREACH (node IN chunks | DETACH DELETE node)
+                    FOREACH (node IN indexes | DETACH DELETE node)
+                    RETURN size(chunks) AS n
+                    """,
+                    doi=doi,
+                ).single()
+            )
+        return int(record["n"]) if record else 0

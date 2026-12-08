@@ -3,11 +3,12 @@ from unittest.mock import patch
 
 import httpx
 from django.conf import settings
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.http import QueryDict
 from django.test import SimpleTestCase
 from django.urls import reverse
 
-from webapp import analysis_views, health, views
+from webapp import analysis_views, document_views, health, views
 
 RUN = {
     "id": "run1",
@@ -204,6 +205,166 @@ class AnalysisPageTest(SimpleTestCase):
         self.assertEqual(
             (method, path, body), ("POST", "/benchmark?format=documents.csv", {"run_ids": ["run1"]})
         )
+
+
+def corpus_document(doi, pypdf=("exists", "indexed"), ocr=("missing", "not_indexed")):
+    def rendition(extraction, indexing):
+        return {
+            "extraction": {"state": extraction, "written_at": "2026-12-08T10:00:00", "error": None},
+            "indexing": {"state": indexing, "chunk_count": 3, "indexed_at": None, "error": None},
+        }
+
+    return {
+        "doi": doi,
+        "file_name": doi.replace("/", "_") + ".pdf",
+        "size_bytes": 10,
+        "added_at": "2026-12-08T09:00:00",
+        "in_ground_truth": True,
+        "renditions": {"pypdf": rendition(*pypdf), "ocr": rendition(*ocr)},
+    }
+
+
+DOI_A = "10.1002/adfm.202107862"
+DOI_B = "10.1039/d3mh02090h"
+
+
+def service(name, state="up"):
+    return health.ServiceHealth(name, "http://x", None, state, "detail")
+
+
+class DocumentPageTest(SimpleTestCase):
+    def backend(self, overrides=None, health_state="up"):
+        documents = [
+            corpus_document(DOI_A),
+            corpus_document(DOI_B, pypdf=("exists", "stale"), ocr=("failed", "not_indexed")),
+        ]
+        routes = {
+            ("GET", "/documents"): (200, {"documents": documents, "count": 2, "index_error": None}),
+            ("GET", "/extract/status"): (200, {"state": "idle", "message": "No extraction."}),
+            ("GET", "/renditions/index/status"): (200, {"state": "idle", "message": "No Indexing."}),
+            ("GET", "/pipeline/status"): (200, {"state": "idle"}),
+            ("GET", "/analysis/status"): (200, {"state": "idle"}),
+            ("POST", "/extract/batch"): (202, {"status": "started"}),
+            ("POST", "/renditions/index"): (202, {"status": "started"}),
+            ("POST", "/upload"): (
+                200,
+                {
+                    "status": "partial",
+                    "files": [
+                        {"file_name": "a.pdf", "status": "stored", "doi": "10.1/a"},
+                        {"file_name": "b.pdf", "status": "rejected", "error": "not a DOI"},
+                    ],
+                    "extraction": {"status": "started", "methods": ["pypdf"]},
+                },
+            ),
+            ("DELETE", f"/documents/{DOI_A}"): (
+                200,
+                {"doi": DOI_A, "renditions_removed": ["pypdf"], "chunks_removed": 3, "chunk_error": None},
+            ),
+            ("GET", f"/documents/{DOI_A}/renditions/ocr"): (200, "# Page text\n\n## Page 1\n"),
+        }
+        routes.update(overrides or {})
+        self.calls = []
+        for target in (
+            patch.object(analysis_views.httpx, "Client", FakeBackend(routes, self.calls)),
+            patch.object(
+                document_views,
+                "_service_health",
+                return_value={
+                    "ocr": service("OCR Server", health_state),
+                    "embed": service("Embedding Server"),
+                    "neo4j": service("Neo4j"),
+                },
+            ),
+        ):
+            target.start()
+            self.addCleanup(target.stop)
+
+    def posted(self, method, path):
+        return [body for m, p, body in self.calls if m == method and p == path]
+
+    def test_lists_documents_with_rendition_states(self):
+        self.backend()
+        response = self.client.get(reverse("document"))
+        content = response.content.decode()
+        self.assertContains(response, DOI_A)
+        self.assertIn("stale", content)
+        self.assertIn("Re-extract", content)
+        self.assertIn("Re-index", content)
+        self.assertIn(reverse("rendition", args=["pypdf", DOI_A]), content)
+        self.assertNotIn('http-equiv="refresh"', content)
+
+    def test_ocr_actions_are_disabled_when_the_ocr_server_is_down(self):
+        self.backend(health_state="not running")
+        content = self.client.get(reverse("document")).content.decode()
+        self.assertIn("OCR Server is not running", content)
+
+    def test_busy_job_disables_actions_and_reloads(self):
+        self.backend({("GET", "/renditions/index/status"): (200, {"state": "running", "done": 1})})
+        content = self.client.get(reverse("document")).content.decode()
+        self.assertIn('http-equiv="refresh"', content)
+        self.assertIn("Indexing is running", content)
+
+    def test_extract_one_rendition(self):
+        self.backend()
+        response = self.client.post(
+            reverse("document"),
+            {"action": "extract", "doi": DOI_A, "rendition": "ocr", "overwrite": "1"},
+        )
+        self.assertRedirects(response, reverse("document"), fetch_redirect_response=False)
+        self.assertEqual(
+            self.posted("POST", "/extract/batch"),
+            [{"dois": [DOI_A], "methods": ["ocr"], "overwrite": True}],
+        )
+
+    def test_extract_pending_picks_missing_and_failed(self):
+        self.backend()
+        self.client.post(reverse("document"), {"action": "extract_pending", "rendition": "ocr"})
+        self.assertEqual(
+            self.posted("POST", "/extract/batch"),
+            [{"dois": [DOI_A, DOI_B], "methods": ["ocr"], "overwrite": False}],
+        )
+
+    def test_index_pending_picks_stale_and_not_indexed_with_overwrite(self):
+        self.backend()
+        self.client.post(reverse("document"), {"action": "index_pending", "rendition": "pypdf"})
+        self.assertEqual(
+            self.posted("POST", "/renditions/index"),
+            [{"rendition": "pypdf", "dois": [DOI_B], "overwrite": True}],
+        )
+
+    def test_upload_reports_each_file(self):
+        self.backend()
+        upload = SimpleUploadedFile("a.pdf", b"%PDF-1.7", content_type="application/pdf")
+        response = self.client.post(
+            reverse("document"),
+            {"action": "upload", "files": [upload], "extract": ["pypdf"]},
+            follow=True,
+        )
+        self.assertContains(response, "stored as Document 10.1/a")
+        self.assertContains(response, "b.pdf: not a DOI")
+        self.assertContains(response, "Text Extraction (pypdf) started.")
+
+    def test_delete(self):
+        self.backend()
+        response = self.client.post(
+            reverse("document"), {"action": "delete", "doi": DOI_A}, follow=True
+        )
+        self.assertContains(response, "Its Property Findings are kept.")
+
+    def test_conflict_is_shown(self):
+        self.backend({("POST", "/extract/batch"): (409, {"detail": "Indexing is running"})})
+        response = self.client.post(
+            reverse("document"),
+            {"action": "extract", "doi": DOI_A, "rendition": "pypdf"},
+            follow=True,
+        )
+        self.assertContains(response, "Indexing is running")
+
+    def test_rendition_page_shows_markdown(self):
+        self.backend()
+        response = self.client.get(reverse("rendition", args=["ocr", DOI_A]))
+        self.assertContains(response, "## Page 1")
 
 
 class PipelinePayloadTest(SimpleTestCase):

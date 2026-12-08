@@ -53,8 +53,17 @@ docker compose up -d --build --force-recreate darc-el-ui
 - Analysis page: `/analysis` (Property Analysis), with one page per run at `/analysis/runs/<id>/`
 
 The UI includes a top menu with `Monitor`, `Document`, `Model` and `Analysis` items.
-The document page is separate and forwards selected files to the backend `POST /upload` endpoint using multipart form data with the `files` field.
-The document page also reads document records from `GET /documents` and supports delete actions through `DELETE /documents/{file_name}`.
+The document page shows the corpus from `GET /documents`: one row per Document (a PDF in the
+backend's data folder named after its DOI), whether it is in the Ground Truth, and per Rendition
+(pypdf, OCR) the Text Extraction state (exists, missing, failed) and the Indexing state (indexed,
+not indexed, failed, stale). An existing Rendition opens as Markdown at
+`/document/rendition/<rendition>/<doi>/`.
+From the page the user uploads PDFs (`POST /upload`, with an optional DOI and extract-after-upload
+checkboxes), starts Text Extraction (`POST /extract/batch`) or Indexing (`POST /renditions/index`)
+for one Document or for every Document that needs it, and deletes Documents
+(`DELETE /documents/{doi}`). Re-extracting, re-indexing and deleting ask for confirmation.
+Actions are disabled while a job runs (the page then reloads every 5 s) and when the OCR server,
+embedding server or Neo4j they need is not up.
 The model page is separate and sends prompts to backend `POST /llm/default-model` for default model interaction.
 
 ## Analysis Page
