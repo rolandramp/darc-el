@@ -116,9 +116,7 @@ class MarkdownExtractionService(BaseModel):
                 lines.extend([page.text, ""])
         return "\n".join(lines).rstrip() + "\n"
 
-    def extract_file(
-        self, pdf_path: Path, method: ExtractionMethod, target: Path
-    ) -> None:
+    def extract_file(self, pdf_path: Path, method: ExtractionMethod, target: Path) -> None:
         pages, meta = self.extract_pages(pdf_path, method)
         markdown = self.render_markdown(pdf_path.name, method, pages, meta)
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -133,7 +131,11 @@ class MarkdownExtractionService(BaseModel):
     @staticmethod
     def find_pdfs(source_dir: Path) -> list[Path]:
         return sorted(
-            (path for path in source_dir.iterdir() if path.is_file() and path.suffix.lower() == ".pdf"),
+            (
+                path
+                for path in source_dir.iterdir()
+                if path.is_file() and path.suffix.lower() == ".pdf"
+            ),
             key=lambda path: path.name.lower(),
         )
 
@@ -152,11 +154,29 @@ class MarkdownExtractionService(BaseModel):
         if not source_dir.is_dir():
             raise FileNotFoundError(f"Source directory not found: {source_dir}")
 
-        pdfs = self.find_pdfs(source_dir)
+        report = self.extract_files(
+            self.find_pdfs(source_dir), output_dir, methods, overwrite, on_progress
+        )
+        report.source_dir = str(source_dir)
+        output_dir.mkdir(parents=True, exist_ok=True)
+        (output_dir / REPORT_FILE_NAME).write_text(
+            report.model_dump_json(indent=2), encoding="utf-8"
+        )
+        return report
+
+    def extract_files(
+        self,
+        pdfs: list[Path],
+        output_dir: Path,
+        methods: list[ExtractionMethod],
+        overwrite: bool = False,
+        on_progress: ProgressCallback | None = None,
+    ) -> BatchExtractionReport:
+        """Extract the given PDFs; existing Markdown is skipped unless `overwrite`."""
         # Fast method first, so pypdf output is usable while OCR is still running.
         ordered_methods = sorted(set(methods), key=lambda m: m != ExtractionMethod.PYPDF)
         report = BatchExtractionReport(
-            source_dir=str(source_dir),
+            source_dir=str(pdfs[0].parent) if pdfs else "",
             output_dir=str(output_dir),
             started_at=_now_iso(),
             total=len(pdfs) * len(ordered_methods),
@@ -175,10 +195,6 @@ class MarkdownExtractionService(BaseModel):
                     on_progress(outcome, len(report.outcomes), report.total)
 
         report.finished_at = _now_iso()
-        output_dir.mkdir(parents=True, exist_ok=True)
-        (output_dir / REPORT_FILE_NAME).write_text(
-            report.model_dump_json(indent=2), encoding="utf-8"
-        )
         return report
 
     def _process_one(

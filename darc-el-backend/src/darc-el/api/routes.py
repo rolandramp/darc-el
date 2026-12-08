@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,13 @@ from service.ocr_service import (
     OcrService,
     UnsupportedOcrInputError,
     describe_ocr_unavailable,
+)
+from service.pipeline_service import (
+    PipelineEvents,
+    PipelineReport,
+    PipelineRequest,
+    PipelineService,
+    StageReport,
 )
 from service.prompt_set_service import excluded_dois, load_prompt_sets, resolve_prompts_dir
 from service.prompt_trial_service import PromptTrialRequest, PromptTrialService
@@ -249,7 +257,9 @@ def prompt_default_model(
         completion = client.chat.completions.create(**payload)
         response_text = extract_completion_text(completion)
     except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Default model invocation failed: {exc}") from exc
+        raise HTTPException(
+            status_code=502, detail=f"Default model invocation failed: {exc}"
+        ) from exc
 
     return {
         "status": "completed",
@@ -288,7 +298,9 @@ def delete_document(file_name: str) -> dict[str, Any]:
     document_service = DocumentService()
     result = document_service.delete_document(file_name)
     if not result.get("deleted"):
-        raise HTTPException(status_code=404, detail=f"No documents found for file name: {file_name}")
+        raise HTTPException(
+            status_code=404, detail=f"No documents found for file name: {file_name}"
+        )
     return result
 
 
@@ -444,7 +456,9 @@ async def search_documents(request: Request, search_request: SearchRequest) -> d
         raise HTTPException(status_code=400, detail="query must not be empty")
 
     try:
-        embedding_service = EmbeddingService(llm_client_service=request.app.state.llm_client_service)
+        embedding_service = EmbeddingService(
+            llm_client_service=request.app.state.llm_client_service
+        )
         query_embedding = await run_in_threadpool(embedding_service.embed_query, query)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Query embedding failed: {exc}") from exc
@@ -585,6 +599,8 @@ async def extract_batch(request: Request, payload: BatchExtractionRequest) -> di
     status_state = request.app.state.extraction_status
     if status_state.get("state") == "running":
         raise HTTPException(status_code=409, detail="An extraction job is already running")
+    if _pipeline_running(request):
+        raise HTTPException(status_code=409, detail="A pipeline is running")
 
     source_dir = _resolve_under_root(
         EXTRACTION_SOURCE_ROOT_ENV, DEFAULT_EXTRACTION_SOURCE_ROOT, payload.source_dir, "source_dir"
@@ -679,6 +695,11 @@ async def extract_batch(request: Request, payload: BatchExtractionRequest) -> di
 )
 def extract_status(request: Request) -> dict[str, Any]:
     return dict(request.app.state.extraction_status)
+
+
+def _pipeline_running(request: Request) -> bool:
+    status = getattr(request.app.state, "pipeline_status", None) or {}
+    return status.get("state") == "running"
 
 
 def _server_asker_factory(request: Request):
@@ -806,6 +827,8 @@ async def start_analysis_run(request: Request, payload: AnalysisRunRequest) -> d
     status_state = request.app.state.analysis_status
     if status_state.get("state") == "running":
         raise HTTPException(status_code=409, detail="An Analysis Run is already running")
+    if _pipeline_running(request):
+        raise HTTPException(status_code=409, detail="A pipeline is running")
     try:
         store = build_analysis_store()
         service = build_analysis_run_service(request, store)
@@ -1073,3 +1096,178 @@ def benchmark_runs(payload: BenchmarkRequest, format: str = "json") -> Any:
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{name}"'},
     )
+
+
+def build_pipeline_service(request: Request, store: AnalysisStore) -> PipelineService:
+    """Pipeline wiring from the server's configured folders, models and Neo4j."""
+    llm_client_service = request.app.state.llm_client_service
+
+    def extractor_factory(methods: list[ExtractionMethod]) -> MarkdownExtractionService:
+        ocr = None
+        if ExtractionMethod.OCR in methods:
+            ocr = OcrService(llm_client_service=llm_client_service)
+        return MarkdownExtractionService(ocr_service=ocr)
+
+    run_service = build_analysis_run_service(request, store)
+    return PipelineService(
+        source_dir=_resolve_under_root(
+            EXTRACTION_SOURCE_ROOT_ENV, DEFAULT_EXTRACTION_SOURCE_ROOT, "", "source root"
+        ),
+        extracted_root=run_service.renditions.root,
+        extractor_factory=extractor_factory,
+        run_service=run_service,
+        ground_truth=run_service.ground_truth,
+        prompts_dir=resolve_prompts_dir(),
+        doi_overrides=run_service.renditions.doi_overrides,
+    )
+
+
+@router.post(
+    "/pipeline",
+    status_code=202,
+    summary="Run the full pipeline",
+    description=(
+        "In the background: Text Extraction of the PDFs in EXTRACTION_SOURCE_ROOT, indexing of the "
+        "Rendition Chunks (retrieval), one Analysis Run per method x Rendition and the Benchmark. "
+        "Every stage reuses existing Markdown, Chunks and Findings unless told to overwrite. "
+        "Poll GET /pipeline/status."
+    ),
+    responses={
+        400: {"description": "No Documents with a PDF, or a method that cannot be set up."},
+        409: {"description": "A pipeline, Analysis Run or extraction job is running."},
+        502: {"description": "Neo4j could not be set up."},
+    },
+)
+async def start_pipeline(request: Request, payload: PipelineRequest) -> dict[str, Any]:
+    status_state = request.app.state.pipeline_status
+    busy = (
+        _pipeline_running(request)
+        or request.app.state.analysis_status.get("state") == "running"
+        or request.app.state.extraction_status.get("state") == "running"
+    )
+    if busy:
+        raise HTTPException(
+            status_code=409, detail="A pipeline, Analysis Run or extraction job is running"
+        )
+    store = None
+    try:
+        store = build_analysis_store()
+        service = build_pipeline_service(request, store)
+        for method in payload.methods:
+            service.run_service.methods.check(method)
+        dois, missing, _ = await run_in_threadpool(service.scope, payload)
+    except (ValueError, FileNotFoundError) as exc:
+        _close_store(store)
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except HTTPException:
+        _close_store(store)
+        raise
+    except Exception as exc:
+        _close_store(store)
+        raise HTTPException(status_code=502, detail=f"Pipeline setup failed: {exc}") from exc
+
+    report = PipelineReport(id=uuid.uuid4().hex[:12], started_at=_now_iso())
+    cancel = request.app.state.pipeline_cancel
+    cancel.clear()
+    status_state.clear()
+    status_state.update(
+        state="running",
+        pipeline_id=report.id,
+        started_at=report.started_at,
+        updated_at=_now_iso(),
+        finished_at=None,
+        stage="extraction",
+        current=None,
+        done=0,
+        total=None,
+        stages=[],
+        run_ids=[],
+        message="Pipeline started.",
+    )
+
+    def progress(stage: str, current: str, done: int, total: int | None) -> None:
+        status_state.update(
+            stage=stage, current=current, done=done, total=total, updated_at=_now_iso()
+        )
+
+    def on_stage(stage: StageReport) -> None:
+        stages = [*status_state.get("stages", []), stage.model_dump(mode="json")]
+        status_state.update(stages=stages, current=None, updated_at=_now_iso())
+
+    def on_run_start(run: AnalysisRun) -> None:
+        status_state.update(
+            stage="analysis",
+            run_ids=[*status_state.get("run_ids", []), run.id],
+            current=f"{run.method.value}/{run.rendition.value}",
+            done=0,
+            total=run.total,
+        )
+
+    events = PipelineEvents(
+        on_stage=on_stage,
+        on_extraction=lambda o, done, total: progress(
+            "extraction", f"{o.method.value}:{o.source}", done, total
+        ),
+        on_index=lambda o, done, total: progress("indexing", o.doi, done, total),
+        on_run_start=on_run_start,
+        on_finding=lambda run, o: progress(
+            "analysis",
+            f"{run.method.value}:{o.doi}:{o.property.value}",
+            len(run.outcomes),
+            run.total,
+        ),
+    )
+
+    async def run_job() -> None:
+        try:
+            finished = await run_in_threadpool(service.run, payload, events, cancel.is_set, report)
+            request.app.state.pipeline_report = finished
+            status_state.update(
+                state=finished.state,
+                message=f"Pipeline {finished.state}.",
+                benchmark=(
+                    finished.benchmark.model_dump(mode="json", exclude={"documents"})
+                    if finished.benchmark
+                    else None
+                ),
+            )
+        except Exception as exc:
+            status_state.update(state="failed", message=f"Pipeline failed: {exc}")
+        finally:
+            status_state.update(finished_at=_now_iso(), updated_at=_now_iso(), current=None)
+            _close_store(store)
+            _close_methods(service.run_service.methods)
+
+    request.app.state.pipeline_task = asyncio.create_task(run_job())
+    return {"status": "started", "pipeline_id": report.id, "dois": dois, "missing_pdfs": missing}
+
+
+@router.get(
+    "/pipeline/status",
+    summary="Get pipeline status",
+    description="Stage, progress, finished stages, run ids and (at the end) the benchmark table.",
+)
+def pipeline_status(request: Request) -> dict[str, Any]:
+    return dict(request.app.state.pipeline_status)
+
+
+@router.post(
+    "/pipeline/cancel",
+    summary="Cancel the running pipeline",
+    description="Stops after the file, Document or Finding being worked on; finished work is kept.",
+    responses={409: {"description": "No pipeline is running."}},
+)
+def cancel_pipeline(request: Request) -> dict[str, Any]:
+    if not _pipeline_running(request):
+        raise HTTPException(status_code=409, detail="No pipeline is running")
+    request.app.state.pipeline_cancel.set()
+    return {
+        "status": "cancelling",
+        "pipeline_id": request.app.state.pipeline_status.get("pipeline_id"),
+    }
+
+
+def _close_store(store: Any) -> None:
+    close = getattr(store, "close", None)
+    if close:
+        close()

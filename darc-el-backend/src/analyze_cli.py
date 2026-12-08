@@ -9,6 +9,8 @@ Examples (from darc-el-backend/, with the gpu compose profile up):
     python src/analyze_cli.py run --method retrieval --rendition ocr \\
         --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
     python src/analyze_cli.py benchmark --latest
+    python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \\
+        --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
 """
 
 from __future__ import annotations
@@ -44,11 +46,14 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_model_options(parser: argparse.ArgumentParser) -> None:
+def _add_model_options(parser: argparse.ArgumentParser, one_method: bool = True) -> None:
     from core.property_analysis import AnalysisMethod, Rendition
 
-    parser.add_argument("--rendition", default="ocr", choices=[r.value for r in Rendition])
-    parser.add_argument("--method", default="prompted", choices=[m.value for m in AnalysisMethod])
+    if one_method:
+        parser.add_argument("--rendition", default="ocr", choices=[r.value for r in Rendition])
+        parser.add_argument(
+            "--method", default="prompted", choices=[m.value for m in AnalysisMethod]
+        )
     parser.add_argument("--model", default=None, help="Chat model; default = registry default")
     parser.add_argument("--prompts-dir", default=str(REPO_ROOT / "config" / "prompts"))
     parser.add_argument(
@@ -164,6 +169,49 @@ def build_parser() -> argparse.ArgumentParser:
         help="Folder for benchmark_<time>.json, .csv and _documents.csv",
     )
     benchmark.add_argument("--json", action="store_true", help="Print the full report as JSON")
+
+    pipeline = commands.add_parser(
+        "pipeline",
+        help="Everything: PDFs -> Markdown -> Chunks -> Analysis Runs -> Benchmark "
+        "(each stage reuses what exists)",
+    )
+    _add_common(pipeline)
+    _add_model_options(pipeline, one_method=False)
+    _add_storage_options(pipeline)
+    pipeline.add_argument("--source", default=str(REPO_ROOT / "data"), help="Folder with the PDFs")
+    pipeline.add_argument(
+        "--renditions", default="ocr", help="Comma-separated: pypdf, ocr (default: ocr)"
+    )
+    pipeline.add_argument(
+        "--methods",
+        default="prompted,retrieval",
+        help="Comma-separated Analysis Methods (default: prompted,retrieval)",
+    )
+    pipeline.add_argument(
+        "--properties",
+        default=",".join(p.value for p in Property),
+        help="Comma-separated Properties (default: all)",
+    )
+    pipeline.add_argument(
+        "--dois",
+        default="",
+        help="Comma-separated DOIs (default: Ground Truth Documents with a PDF)",
+    )
+    pipeline.add_argument(
+        "--ocr-base-url",
+        default=None,
+        help="OCR server URL, e.g. http://localhost:8200. Without it the URL comes from "
+        "--llm-config-path.",
+    )
+    pipeline.add_argument("--overwrite-extraction", action="store_true")
+    pipeline.add_argument("--overwrite-index", action="store_true")
+    pipeline.add_argument("--overwrite-findings", action="store_true")
+    pipeline.add_argument("--no-benchmark", action="store_true")
+    pipeline.add_argument(
+        "--out",
+        default=str(REPO_ROOT / "extracted" / "pipeline"),
+        help="Folder for pipeline_<id>.json, the run CSVs and the benchmark CSVs",
+    )
     return parser
 
 
@@ -500,6 +548,128 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
     return 0
 
 
+def _extractor_factory(args: argparse.Namespace):
+    from core.extraction import ExtractionMethod
+    from service.markdown_extraction_service import MarkdownExtractionService
+
+    def build(methods):
+        ocr = None
+        if ExtractionMethod.OCR in methods:
+            from extract_cli import build_ocr_service
+
+            ocr = build_ocr_service(args)
+        return MarkdownExtractionService(ocr_service=ocr)
+
+    return build
+
+
+def cmd_pipeline(args: argparse.Namespace) -> int:
+    from core.doi import load_doi_overrides
+    from core.property_analysis import AnalysisMethod, Property, Rendition
+    from service.analysis_run_service import AnalysisRunService
+    from service.benchmark_service import documents_to_csv, format_report, rows_to_csv
+    from service.finding_export import findings_to_csv
+    from service.pipeline_service import PipelineEvents, PipelineRequest, PipelineService
+
+    try:
+        request = PipelineRequest(
+            renditions=[Rendition(n) for n in _split(args.renditions)],
+            methods=[AnalysisMethod(n) for n in _split(args.methods)],
+            properties=[Property(n) for n in _split(args.properties)],
+            dois=_split(args.dois) or None,
+            model=args.model,
+            overwrite_extraction=args.overwrite_extraction,
+            overwrite_index=args.overwrite_index,
+            overwrite_findings=args.overwrite_findings,
+            benchmark=not args.no_benchmark,
+        )
+        store = _analysis_store(args)
+        renditions = _store(args)
+        methods = _methods(args, renditions, AnalysisMethod.RETRIEVAL in request.methods)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    truth = _load_ground_truth(args.ground_truth)
+    service = PipelineService(
+        source_dir=Path(args.source),
+        extracted_root=Path(args.extracted_root),
+        extractor_factory=_extractor_factory(args),
+        run_service=AnalysisRunService(
+            renditions=renditions,
+            prompts_dir=Path(args.prompts_dir),
+            asker_factory=_asker_factory(args),
+            store=store,
+            ground_truth=truth,
+            methods=methods,
+        ),
+        ground_truth=truth,
+        prompts_dir=Path(args.prompts_dir),
+        doi_overrides=load_doi_overrides(args.doi_overrides),
+    )
+
+    def say(line: str) -> None:
+        print(line, flush=True)
+
+    def on_extraction(outcome, done: int, total: int) -> None:
+        line = f"  [{done}/{total}] {outcome.status:7} {outcome.method.value}:{outcome.source}"
+        if outcome.duration_s:
+            line += f" ({outcome.duration_s:.0f}s)"
+        say(line + (f"  {outcome.error}" if outcome.error else ""))
+
+    def on_index(outcome, done: int, total: int) -> None:
+        line = f"  [{done}/{total}] {outcome.status:7} {outcome.doi} {outcome.chunk_count} chunks"
+        say(line + (f"  {outcome.error}" if outcome.error else ""))
+
+    def on_finding(current, outcome) -> None:
+        line = (
+            f"  [{len(current.outcomes)}/{current.total}] {outcome.status:8} "
+            f"{outcome.doi} {outcome.property.value}"
+        )
+        if outcome.duration_s:
+            line += f" ({outcome.duration_s:.0f}s)"
+        say(line + (f"  {outcome.error}" if outcome.error else ""))
+
+    events = PipelineEvents(
+        on_stage=lambda stage: say(f"== {stage.name}: {stage.state}. {stage.message}"),
+        on_extraction=on_extraction,
+        on_index=on_index,
+        on_run_start=lambda run: say(
+            f"-- run {run.id}: {run.method.value}/{run.rendition.value}, "
+            f"{len(run.dois)} Documents x {len(run.properties)} Properties"
+        ),
+        on_finding=on_finding,
+    )
+    try:
+        report = service.run(request, events)
+        out = Path(args.out)
+        out.mkdir(parents=True, exist_ok=True)
+        for run_id in report.run_ids:
+            run = store.get_run(run_id)
+            if run is not None:
+                (out / f"run_{run_id}.csv").write_text(
+                    findings_to_csv(run, store.run_findings(run_id)), encoding="utf-8"
+                )
+    except KeyboardInterrupt:
+        print("interrupted: the next pipeline run reuses all finished work", file=sys.stderr)
+        return 130
+    finally:
+        _close(store, methods.chunks)
+
+    base = out / f"pipeline_{report.id}"
+    base.with_suffix(".json").write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    if report.benchmark is not None:
+        Path(f"{base}_benchmark.csv").write_text(rows_to_csv(report.benchmark), encoding="utf-8")
+        Path(f"{base}_documents.csv").write_text(
+            documents_to_csv(report.benchmark), encoding="utf-8"
+        )
+        say("")
+        say(format_report(report.benchmark))
+    if report.missing_pdfs:
+        say(f"\nNo PDF for: {', '.join(report.missing_pdfs)}")
+    say(f"\npipeline {report.id}: {report.state}. Report: {base.with_suffix('.json')}")
+    return {"completed": 0, "cancelled": 130}.get(report.state, 1)
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
@@ -511,6 +681,7 @@ def main(argv: list[str] | None = None) -> int:
         "run": cmd_run,
         "index": cmd_index,
         "benchmark": cmd_benchmark,
+        "pipeline": cmd_pipeline,
     }
     return commands[args.command](args)
 

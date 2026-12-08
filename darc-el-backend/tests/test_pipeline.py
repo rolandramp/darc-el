@@ -1,0 +1,267 @@
+import shutil
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import api
+from api import routes
+from core.property_analysis import AnalysisMethod, Property
+from fastapi.testclient import TestClient
+from service.analysis_methods import MethodBuilder
+from service.analysis_run_service import AnalysisRunService
+from service.analysis_store import InMemoryAnalysisStore
+from service.chunk_store import InMemoryChunkStore
+from service.ground_truth_service import parse_ground_truth_rows
+from service.markdown_extraction_service import MarkdownExtractionService
+from service.pipeline_service import PipelineEvents, PipelineRequest, PipelineService
+from service.property_asker import PropertyAsker
+from service.rendition_store import RenditionStore
+
+import analyze_cli
+import main
+from tests.fakes import FakeChatClient
+from tests.paths import REPO_ROOT
+from tests.test_retrieval import FakeEmbedder, answer_from_passage
+
+A, B, NO_PDF = "10.1039/d3mh02090h", "10.1002/adfm.202204086", "10.1000/no-pdf"
+
+GROUND_TRUTH = parse_ground_truth_rows(
+    [
+        ("doi", "Material", "Overpotential (mV)", "Stability test (h)"),
+        (A, "S-FeCo", 310, 275),
+        (B, "Ce-NiFe", 195, None),
+        (NO_PDF, "X", 1, None),
+    ]
+)
+
+OCR_TEXT = {
+    "10.1039_D3MH02090H.pdf": ["Intro.", "The overpotential of S-FeCo is η = 310 mV."],
+    "10.1002_adfm.202204086.pdf": ["Nothing about it."],
+}
+
+PROPERTIES = [Property.OVERPOTENTIAL, Property.STABILITY]
+
+
+class FakeOcr:
+    def __init__(self, down=False):
+        self.down = down
+        self.calls = 0
+
+    def ocr_document(self, file_name, content_type, data, mode):
+        self.calls += 1
+        if self.down:
+            raise ConnectionError("Connection refused")
+        texts = OCR_TEXT[file_name]
+        return SimpleNamespace(
+            pages=[SimpleNamespace(page_number=i, text=t) for i, t in enumerate(texts, start=1)],
+            page_count=len(texts),
+            model="fake-ocr",
+        )
+
+
+class PipelineFixture(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.source = self.root / "data"
+        self.source.mkdir()
+        for name in OCR_TEXT:
+            (self.source / name).write_bytes(b"%PDF-1.4 fake")
+        (self.source / "notes.pdf").write_bytes(b"not a corpus file")
+        self.extracted = self.root / "extracted"
+        self.prompts = self.root / "prompts"
+        shutil.copytree(REPO_ROOT / "config" / "prompts", self.prompts)
+        self.ocr = FakeOcr()
+        self.client = FakeChatClient(answer_from_passage)
+        self.store = InMemoryAnalysisStore()
+        self.chunks = InMemoryChunkStore()
+        self.embedder = FakeEmbedder()
+
+    def service(self, ground_truth=GROUND_TRUTH):
+        renditions = RenditionStore(root=self.extracted)
+        return PipelineService(
+            source_dir=self.source,
+            extracted_root=self.extracted,
+            extractor_factory=lambda methods: MarkdownExtractionService(ocr_service=self.ocr),
+            run_service=AnalysisRunService(
+                renditions=renditions,
+                prompts_dir=self.prompts,
+                asker_factory=lambda model: PropertyAsker(self.client, model or "m", retries=0),
+                store=self.store,
+                ground_truth=ground_truth,
+                methods=MethodBuilder(renditions, embedder=self.embedder, chunks=self.chunks),
+            ),
+            ground_truth=ground_truth,
+            prompts_dir=self.prompts,
+        )
+
+
+def stages(report):
+    return {stage.name: stage for stage in report.stages}
+
+
+class PipelineServiceTest(PipelineFixture):
+    def test_full_pipeline(self):
+        seen = []
+        report = self.service().run(
+            PipelineRequest(properties=PROPERTIES), PipelineEvents(on_stage=seen.append)
+        )
+        self.assertEqual(report.state, "completed", report.model_dump_json(indent=2))
+        self.assertEqual(report.dois, [A, B])
+        self.assertEqual(report.missing_pdfs, [NO_PDF])
+        self.assertEqual(
+            [s.name for s in seen], ["extraction", "indexing", "analysis", "benchmark"]
+        )
+        self.assertTrue((self.extracted / "ocr" / "10.1039_D3MH02090H.md").exists())
+        self.assertEqual(stages(report)["extraction"].details["summary"]["written"], 2)
+        self.assertEqual(stages(report)["indexing"].details["ocr"]["summary"]["indexed"], 2)
+        self.assertEqual(len(report.run_ids), 2)
+        runs = [self.store.get_run(run_id) for run_id in report.run_ids]
+        self.assertEqual(
+            {(r.method, r.state) for r in runs},
+            {(AnalysisMethod.PROMPTED, "completed"), (AnalysisMethod.RETRIEVAL, "completed")},
+        )
+        rows = {(r.method, r.property): r for r in report.benchmark.rows}
+        self.assertEqual(len(rows), 4)
+        self.assertEqual(rows[("retrieval", Property.OVERPOTENTIAL)].values_matched, 1)
+
+    def test_second_run_reuses_everything(self):
+        self.service().run(PipelineRequest(properties=PROPERTIES))
+        calls, ocr_calls = len(self.client.calls), self.ocr.calls
+        report = self.service().run(PipelineRequest(properties=PROPERTIES))
+        self.assertEqual(report.state, "completed")
+        self.assertEqual(stages(report)["extraction"].details["summary"]["skipped"], 2)
+        self.assertEqual(stages(report)["indexing"].details["ocr"]["summary"]["skipped"], 2)
+        for run_id in report.run_ids:
+            self.assertEqual(self.store.get_run(run_id).summary()["reused"], 4)
+        self.assertEqual((len(self.client.calls), self.ocr.calls), (calls, ocr_calls))
+
+    def test_prompted_only_skips_indexing(self):
+        report = self.service().run(
+            PipelineRequest(methods=[AnalysisMethod.PROMPTED], properties=PROPERTIES, dois=[A])
+        )
+        self.assertEqual(report.state, "completed")
+        self.assertEqual(report.dois, [A])
+        self.assertEqual(stages(report)["indexing"].state, "skipped")
+        self.assertEqual(self.embedder.documents, 0)
+
+    def test_ocr_down_is_partial_and_says_how_to_fix(self):
+        self.ocr.down = True
+        report = self.service().run(PipelineRequest(properties=PROPERTIES))
+        self.assertEqual(report.state, "partial")
+        extraction = stages(report)["extraction"]
+        self.assertEqual(extraction.state, "partial")
+        self.assertIn("docker compose --profile ocr", extraction.message)
+        self.assertEqual(self.ocr.calls, 1)  # the rest are skipped after the first failure
+        self.assertEqual(stages(report)["analysis"].state, "partial")
+        self.assertEqual(stages(report)["benchmark"].state, "skipped")
+        self.assertEqual(report.run_ids, [])
+
+    def test_without_ground_truth_uses_all_pdfs_and_skips_benchmark(self):
+        report = self.service(ground_truth=None).run(
+            PipelineRequest(methods=[AnalysisMethod.PROMPTED], properties=PROPERTIES)
+        )
+        self.assertEqual(sorted(report.dois), sorted([A, B]))
+        self.assertEqual(stages(report)["benchmark"].state, "skipped")
+
+    def test_no_documents_fails_at_scope(self):
+        report = self.service().run(PipelineRequest(dois=[NO_PDF]))
+        self.assertEqual(report.state, "failed")
+        self.assertEqual(report.stages[-1].name, "scope")
+
+    def test_cancel_stops_between_stages(self):
+        checks = iter([False, False, True])
+        report = self.service().run(
+            PipelineRequest(properties=PROPERTIES), should_stop=lambda: next(checks, True)
+        )
+        self.assertEqual(report.state, "cancelled")
+        self.assertNotIn("analysis", stages(report))
+
+
+class PipelineRouteTest(PipelineFixture):
+    def setUp(self):
+        super().setUp()
+        api.initialize_app_state(
+            main.app, main.load_llm_registry_config(str(REPO_ROOT / "config" / "llm_models.yaml"))
+        )
+        for target in (
+            patch("main.load_dotenv"),
+            patch.object(routes, "build_analysis_store", lambda: self.store),
+            patch.object(routes, "build_pipeline_service", lambda request, store: self.service()),
+        ):
+            target.start()
+            self.addCleanup(target.stop)
+        self.http = TestClient(main.app)
+
+    def wait_until_done(self, timeout=10.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            status = self.http.get("/pipeline/status").json()
+            if status["state"] != "running":
+                return status
+            time.sleep(0.02)
+        self.fail("pipeline did not finish")
+
+    def test_start_and_finish(self):
+        with self.http:
+            response = self.http.post(
+                "/pipeline", json={"properties": ["overpotential"], "methods": ["prompted"]}
+            )
+            self.assertEqual(response.status_code, 202, response.text)
+            self.assertEqual(response.json()["missing_pdfs"], [NO_PDF])
+            status = self.wait_until_done()
+        self.assertEqual(status["state"], "completed", status)
+        self.assertEqual(len(status["run_ids"]), 1)
+        self.assertEqual(
+            [s["name"] for s in status["stages"]],
+            ["extraction", "indexing", "analysis", "benchmark"],
+        )
+        self.assertEqual(len(status["benchmark"]["rows"]), 1)
+
+    def test_conflicts_and_bad_scope(self):
+        main.app.state.analysis_status["state"] = "running"
+        self.assertEqual(self.http.post("/pipeline", json={}).status_code, 409)
+        main.app.state.analysis_status["state"] = "idle"
+        main.app.state.pipeline_status["state"] = "running"
+        self.assertEqual(self.http.post("/analysis/runs", json={}).status_code, 409)
+        self.assertEqual(self.http.post("/pipeline/cancel").status_code, 200)
+        main.app.state.pipeline_status["state"] = "idle"
+        self.assertEqual(self.http.post("/pipeline/cancel").status_code, 409)
+        self.assertEqual(self.http.post("/pipeline", json={"dois": [NO_PDF]}).status_code, 400)
+
+
+class PipelineCliTest(PipelineFixture):
+    def test_writes_report_and_csvs(self):
+        out = self.root / "out"
+        with (
+            patch("service.pipeline_service.PipelineService", lambda **kw: self.service()),
+            patch.object(analyze_cli, "_load_ground_truth", lambda path: GROUND_TRUTH),
+            patch.object(analyze_cli, "_analysis_store", lambda args: self.store),
+            patch("builtins.print"),
+        ):
+            code = analyze_cli.main(
+                [
+                    "pipeline",
+                    "--methods",
+                    "prompted",
+                    "--properties",
+                    "overpotential",
+                    "--out",
+                    str(out),
+                    "--no-store",
+                ]
+            )
+        names = sorted(p.name for p in out.iterdir())
+        self.assertEqual(code, 0, names)
+        self.assertEqual(sum(n.startswith("run_") for n in names), 1)
+        self.assertTrue(any(n.endswith("_benchmark.csv") for n in names))
+        self.assertTrue(any(n.endswith("_documents.csv") for n in names))
+        self.assertTrue(any(n.endswith(".json") for n in names))
+
+
+if __name__ == "__main__":
+    unittest.main()
