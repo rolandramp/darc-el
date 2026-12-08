@@ -3,8 +3,7 @@
 (:Document)-[:HAS_FINDING]->(:PropertyFinding {key})<-[:INCLUDES]-(:AnalysisRun {id})
 
 A Finding is shared by every run with the same inputs (see core.property_analysis.finding_key).
-Until Documents are keyed by DOI (docs/adr/0001, Phase 3), the Document is found by the
-same key as uploads use (file_name + source_type "pdf") and gets a `doi` property.
+Documents are keyed by DOI (docs/adr/0001).
 """
 
 from __future__ import annotations
@@ -14,12 +13,6 @@ from typing import Any
 
 from core.property_analysis import AnalysisRun, StoredFinding
 from service.neo4j_document_service import Neo4jDocumentService
-
-_CONSTRAINTS = (
-    "CREATE CONSTRAINT property_finding_key IF NOT EXISTS "
-    "FOR (f:PropertyFinding) REQUIRE f.key IS UNIQUE",
-    "CREATE CONSTRAINT analysis_run_id IF NOT EXISTS FOR (r:AnalysisRun) REQUIRE r.id IS UNIQUE",
-)
 
 # PropertyFinding fields stored as plain node properties; the rest go in as JSON.
 _FINDING_SCALARS = (
@@ -31,6 +24,7 @@ _FINDING_SCALARS = (
     "rendition",
     "model",
     "prompt_version",
+    "settings",
     "reported",
     "verified",
     "pages_asked",
@@ -50,6 +44,7 @@ def finding_to_node(finding: StoredFinding) -> dict[str, Any]:
 
 def node_to_finding(node: dict[str, Any]) -> StoredFinding:
     data = {name: node.get(name) for name in _FINDING_SCALARS if name != "verified"}
+    data["settings"] = data.get("settings") or ""  # Findings stored before Phase 3
     data["values"] = json.loads(node.get("values_json") or "[]")
     data["statement"] = json.loads(node.get("statement_json") or "null")
     return StoredFinding.model_validate(data)
@@ -62,6 +57,7 @@ def run_to_node(run: AnalysisRun) -> dict[str, Any]:
         "method": data["method"],
         "rendition": data["rendition"],
         "model": data["model"],
+        "settings": data["settings"],
         "properties": data["properties"],
         "dois": data["dois"],
         "state": data["state"],
@@ -81,6 +77,7 @@ def node_to_run(node: dict[str, Any]) -> AnalysisRun:
             "method",
             "rendition",
             "model",
+            "settings",
             "properties",
             "dois",
             "state",
@@ -89,6 +86,7 @@ def node_to_run(node: dict[str, Any]) -> AnalysisRun:
             "finished_at",
         )
     }
+    data["settings"] = data["settings"] or ""  # runs stored before Phase 3
     data["properties"] = list(data["properties"] or [])
     data["dois"] = list(data["dois"] or [])
     data["prompt_versions"] = json.loads(node.get("prompt_versions_json") or "{}")
@@ -101,7 +99,7 @@ class Neo4jAnalysisStore:
         # Reuses the document service's connection settings (NEO4J_URI/USER/PASS).
         self.connection = connection or Neo4jDocumentService()
         self._driver = None
-        self._constraints_ready = False
+        self._schema_ready = False
 
     def close(self) -> None:
         if self._driver is not None:
@@ -112,10 +110,9 @@ class Neo4jAnalysisStore:
         if self._driver is None:
             self._driver = self.connection._create_driver()
         session = self._driver.session()
-        if not self._constraints_ready:
-            for statement in _CONSTRAINTS:
-                session.run(statement).consume()
-            self._constraints_ready = True
+        if not self._schema_ready:
+            self.connection.ensure_schema(session)
+            self._schema_ready = True
         return session
 
     def save_run(self, run: AnalysisRun) -> None:
@@ -140,9 +137,10 @@ class Neo4jAnalysisStore:
             session.execute_write(
                 lambda tx: tx.run(
                     """
-                    MERGE (d:Document {file_name: $file_name, source_type: 'pdf'})
-                    ON CREATE SET d.updated_at = datetime()
-                    SET d.doi = $doi
+                    MERGE (d:Document {doi: $doi})
+                    ON CREATE SET d.file_name = $file_name,
+                                  d.source_type = 'pdf',
+                                  d.updated_at = datetime()
                     MERGE (f:PropertyFinding {key: $node.key})
                     SET f = $node
                     MERGE (d)-[:HAS_FINDING]->(f)

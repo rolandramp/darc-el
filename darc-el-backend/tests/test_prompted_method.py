@@ -29,6 +29,16 @@ def document(*texts):
     )
 
 
+class StubRenditions:
+    """Hands out one in-memory document, whatever is asked for."""
+
+    def __init__(self, *texts):
+        self.document = document(*texts)
+
+    def read(self, doi, rendition):
+        return self.document
+
+
 def overpotential(value, evidence, unit="mV", material="S-FeCo"):
     return {
         "evidence": evidence,
@@ -56,8 +66,9 @@ def reply_by_page(answers):
 class PromptedMethodTest(unittest.TestCase):
     def run_method(self, answers, *texts, prop=Property.OVERPOTENTIAL):
         client = FakeChatClient(reply_by_page(answers))
-        method = PromptedMethod(PropertyAsker(client, "m", retries=0))
-        return method.find(document(*texts), PROMPT_SETS[prop])
+        method = PromptedMethod(PropertyAsker(client, "m", retries=0), StubRenditions(*texts))
+        result = method.find(DOI, Rendition.OCR, PROMPT_SETS[prop])
+        return result.finding, result.pages
 
     def test_union_over_pages_with_verification(self):
         finding, outcomes = self.run_method(

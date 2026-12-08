@@ -15,6 +15,29 @@ class UnsupportedDocumentTypeError(ValueError):
     pass
 
 
+CHUNK_SIZE = 1200
+CHUNK_OVERLAP = 150
+
+
+def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[str]:
+    """Overlapping character windows; shared by uploads and Rendition indexing."""
+    normalized = text.strip()
+    if not normalized:
+        return []
+    pieces: list[str] = []
+    start = 0
+    length = len(normalized)
+    while start < length:
+        end = min(length, start + chunk_size)
+        piece = normalized[start:end].strip()
+        if piece:
+            pieces.append(piece)
+        if end >= length:
+            break
+        start = max(end - overlap, start + 1)
+    return pieces
+
+
 class DocumentService(BaseModel):
     default_pdf_zlib_max_output_length: ClassVar[int] = 200_000_000
     pdf_zlib_max_output_length_env_name: ClassVar[str] = "PDF_ZLIB_MAX_OUTPUT_LENGTH"
@@ -130,24 +153,10 @@ class DocumentService(BaseModel):
         return {"encoding": "utf-8", "file_extension": Path(file_name).suffix.lower()}, text, "utf-8-text"
 
     def _chunk_text(self, text: str, chunk_size: int = 1200, overlap: int = 150) -> list[DocumentChunk]:
-        normalized = text.strip()
-        if not normalized:
-            return []
-
-        chunks: list[DocumentChunk] = []
-        start = 0
-        index = 0
-        length = len(normalized)
-        while start < length:
-            end = min(length, start + chunk_size)
-            chunk_text = normalized[start:end].strip()
-            if chunk_text:
-                chunks.append(DocumentChunk(index=index, text=chunk_text))
-                index += 1
-            if end >= length:
-                break
-            start = max(end - overlap, start + 1)
-        return chunks
+        return [
+            DocumentChunk(index=index, text=piece)
+            for index, piece in enumerate(chunk_text(text, chunk_size, overlap))
+        ]
 
     def _stringify_metadata(self, metadata: dict[str, Any]) -> dict[str, Any]:
         return {key: (value if isinstance(value, (str, int, float, bool)) or value is None else str(value)) for key, value in metadata.items()}

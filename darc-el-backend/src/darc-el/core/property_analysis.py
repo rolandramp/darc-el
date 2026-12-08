@@ -171,10 +171,14 @@ def finding_key(
     rendition: Rendition,
     model: str,
     prompt_version: str,
+    settings: str = "",
 ) -> str:
     """Identity of a stored Finding: the same inputs give the same answer (temperature 0),
-    so an Analysis Run reuses a stored Finding with this key instead of asking again."""
-    raw = "|".join([doi, prop.value, method.value, rendition.value, model, prompt_version])
+    so an Analysis Run reuses a stored Finding with this key instead of asking again.
+    `settings` holds the method's own inputs, e.g. top_k and embedding model for Retrieval."""
+    raw = "|".join(
+        [doi, prop.value, method.value, rendition.value, model, prompt_version, settings]
+    )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
@@ -187,7 +191,8 @@ class StoredFinding(PropertyFinding):
     rendition: Rendition
     model: str
     prompt_version: str
-    pages_asked: int = 0
+    settings: str = ""
+    pages_asked: int = Field(default=0, description="Model calls made for this Finding.")
     pages_failed: int = 0
     duration_s: float = 0.0
     created_at: str = ""
@@ -227,6 +232,7 @@ class AnalysisRun(BaseModel):
     method: AnalysisMethod
     rendition: Rendition
     model: str
+    settings: str = ""
     properties: list[Property]
     prompt_versions: dict[Property, str]
     dois: list[str]

@@ -12,9 +12,11 @@ from pathlib import Path
 from core.doi import normalize_doi
 from core.property_analysis import AnalysisMethod, Property, PropertyFinding, Rendition
 from pydantic import BaseModel, Field
+from service.analysis_methods import MethodBuilder
+from service.chunk_store import RetrievedChunk
 from service.ground_truth_service import ExpectedFinding, GroundTruth
 from service.prompt_set_service import load_prompt_sets
-from service.prompted_method import PageOutcome, PromptedMethod
+from service.prompted_method import PageOutcome
 from service.property_asker import PropertyAsker
 from service.rendition_store import RenditionStore
 
@@ -41,7 +43,12 @@ class PromptTrialResult(BaseModel):
     used_as_example: bool = Field(
         description="The Document is a few-shot example source and is excluded from scoring."
     )
-    pages: list[PageOutcome]
+    pages: list[PageOutcome] = Field(
+        default_factory=list, description="Prompted Method: the answer for every page."
+    )
+    retrieved: list[RetrievedChunk] = Field(
+        default_factory=list, description="Retrieval Method: the Chunks the model was shown."
+    )
     back_matter_from: int | None = None
     duration_s: float
 
@@ -53,26 +60,29 @@ class PromptTrialService:
         prompts_dir: Path,
         asker_factory: Callable[[str | None], PropertyAsker],
         ground_truth: GroundTruth | None = None,
+        methods: MethodBuilder | None = None,
     ) -> None:
         self.store = store
         self.prompts_dir = prompts_dir
         self.asker_factory = asker_factory
         self.ground_truth = ground_truth
+        self.methods = methods or MethodBuilder(store)
 
     def run(
         self,
         request: PromptTrialRequest,
         on_page: Callable[[PageOutcome], None] | None = None,
     ) -> PromptTrialResult:
-        if request.method is not AnalysisMethod.PROMPTED:
-            raise ValueError(f"the {request.method.value} method is not available yet")
+        self.methods.check(request.method)
         doi = normalize_doi(request.doi)
         prompt_set = load_prompt_sets(self.prompts_dir, [request.property])[request.property]
-        document = self.store.read(doi, request.rendition)
+        if doi not in self.store.available(request.rendition):
+            raise FileNotFoundError(f"no {request.rendition.value} Rendition for {doi}")
         asker = self.asker_factory(request.model)
+        method = self.methods.build(request.method, asker)
 
         started = time.monotonic()
-        finding, pages = PromptedMethod(asker).find(document, prompt_set, on_page=on_page)
+        result = method.find(doi, request.rendition, prompt_set, on_page=on_page)
         return PromptTrialResult(
             doi=doi,
             property=request.property,
@@ -80,11 +90,12 @@ class PromptTrialService:
             rendition=request.rendition,
             model=asker.model,
             prompt_version=prompt_set.version_tag(),
-            finding=finding,
+            finding=result.finding,
             expected=self._expected(doi, request.property),
             used_as_example=doi in prompt_set.excluded_dois(),
-            pages=pages,
-            back_matter_from=document.back_matter_from,
+            pages=result.pages,
+            retrieved=result.retrieved,
+            back_matter_from=result.back_matter_from,
             duration_s=round(time.monotonic() - started, 2),
         )
 
@@ -108,14 +119,18 @@ def format_trial(result: PromptTrialResult) -> str:
     if result.used_as_example:
         lines.append("! this Document is a few-shot example source: excluded from the Benchmark")
     errors = [p for p in result.pages if p.error]
-    lines.append(
-        f"pages asked: {len(result.pages)}, failed: {len(errors)}"
-        + (
+    if result.retrieved:
+        lines.append(f"retrieved {len(result.retrieved)} Chunks:")
+        for chunk in result.retrieved:
+            preview = " ".join(chunk.text.split())[:90]
+            lines.append(f"  p{chunk.page} #{chunk.index} score {chunk.score:.3f}  {preview}")
+    else:
+        back_matter = (
             f", back matter cut from page {result.back_matter_from}"
             if result.back_matter_from
             else ""
         )
-    )
+        lines.append(f"pages asked: {len(result.pages)}, failed: {len(errors)}{back_matter}")
     for outcome in errors:
         lines.append(f"  page {outcome.page}: {outcome.error}")
 

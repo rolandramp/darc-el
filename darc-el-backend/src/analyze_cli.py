@@ -5,6 +5,9 @@ Examples (from darc-el-backend/, with the gpu compose profile up):
     python src/analyze_cli.py trial --doi 10.1039/D3MH02090H --property overpotential \\
         --rendition ocr --llm-base-url http://localhost:1235
     python src/analyze_cli.py run --rendition ocr --llm-base-url http://localhost:1235
+    python src/analyze_cli.py index --rendition ocr --embed-base-url http://localhost:8201
+    python src/analyze_cli.py run --method retrieval --rendition ocr \\
+        --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
 """
 
 from __future__ import annotations
@@ -63,8 +66,28 @@ def _add_model_options(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_storage_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--neo4j-uri",
+        default="bolt://localhost:7687",
+        help="Neo4j for Findings and Chunks (user/password from NEO4J_USER/NEO4J_PASS or .env)",
+    )
+    parser.add_argument(
+        "--no-store",
+        action="store_true",
+        help="Keep everything in memory (no Neo4j): nothing is reused later, and the "
+        "retrieval method indexes the Documents it needs on the fly",
+    )
+    parser.add_argument(
+        "--embed-base-url",
+        default=None,
+        help="Embedding server URL for the retrieval method, e.g. http://localhost:8201. "
+        "Without it the URL comes from --llm-config-path.",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
-    from core.property_analysis import Property
+    from core.property_analysis import Property, Rendition
 
     parser = argparse.ArgumentParser(description="Property Analysis (DARC-EL)")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -81,6 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
     trial.add_argument("--doi", required=True)
     trial.add_argument("--property", required=True, choices=[p.value for p in Property])
     _add_model_options(trial)
+    _add_storage_options(trial)
     trial.add_argument("--json", action="store_true", help="Print the full result as JSON")
 
     run = commands.add_parser(
@@ -88,6 +112,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common(run)
     _add_model_options(run)
+    _add_storage_options(run)
     run.add_argument(
         "--properties",
         default=",".join(p.value for p in Property),
@@ -100,20 +125,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--overwrite", action="store_true", help="Ask again even when a Finding is stored"
     )
     run.add_argument(
-        "--neo4j-uri",
-        default="bolt://localhost:7687",
-        help="Neo4j to store the run in (user/password from NEO4J_USER/NEO4J_PASS or .env)",
-    )
-    run.add_argument(
-        "--no-store",
-        action="store_true",
-        help="Keep the run in memory only (no Neo4j; nothing can be reused later)",
-    )
-    run.add_argument(
         "--out",
         default=str(REPO_ROOT / "extracted" / "runs"),
         help="Folder for <run id>.csv and <run id>.json",
     )
+
+    index = commands.add_parser(
+        "index", help="Cut, embed and store Rendition Chunks for the retrieval method"
+    )
+    _add_common(index)
+    _add_storage_options(index)
+    index.add_argument("--rendition", default="ocr", choices=[r.value for r in Rendition])
+    index.add_argument("--dois", default="", help="Comma-separated DOIs (default: every Document)")
+    index.add_argument("--overwrite", action="store_true", help="Re-index indexed Documents")
+    index.add_argument("--llm-config-path", default=str(REPO_ROOT / "config" / "llm_models.yaml"))
     return parser
 
 
@@ -201,11 +226,18 @@ def cmd_trial(args: argparse.Namespace) -> int:
         format_trial,
     )
 
+    renditions = _store(args)
+    try:
+        methods = _methods(args, renditions, args.method == "retrieval")
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
     service = PromptTrialService(
-        store=_store(args),
+        store=renditions,
         prompts_dir=Path(args.prompts_dir),
         asker_factory=_asker_factory(args),
         ground_truth=_load_ground_truth(args.ground_truth),
+        methods=methods,
     )
     request = PromptTrialRequest(
         doi=args.doi,
@@ -227,8 +259,18 @@ def cmd_trial(args: argparse.Namespace) -> int:
     except Exception as exc:  # model server unreachable, no usable answer, ...
         print(f"trial failed: {exc}", file=sys.stderr)
         return 1
+    finally:
+        _close(methods.chunks)
     print(result.model_dump_json(indent=2) if args.json else format_trial(result))
     return 0
+
+
+def _connection(args: argparse.Namespace):
+    from dotenv import load_dotenv
+    from service.neo4j_document_service import Neo4jDocumentService
+
+    load_dotenv(REPO_ROOT / ".env", override=False)
+    return Neo4jDocumentService(uri=args.neo4j_uri)
 
 
 def _analysis_store(args: argparse.Namespace):
@@ -236,12 +278,53 @@ def _analysis_store(args: argparse.Namespace):
         from service.analysis_store import InMemoryAnalysisStore
 
         return InMemoryAnalysisStore()
-    from dotenv import load_dotenv
     from service.neo4j_analysis_store import Neo4jAnalysisStore
-    from service.neo4j_document_service import Neo4jDocumentService
 
-    load_dotenv(REPO_ROOT / ".env", override=False)
-    return Neo4jAnalysisStore(Neo4jDocumentService(uri=args.neo4j_uri))
+    return Neo4jAnalysisStore(_connection(args))
+
+
+def _embedder(args: argparse.Namespace):
+    from service.embedding_service import EmbeddingService
+
+    from main import load_llm_registry_config
+
+    registry = load_llm_registry_config(args.llm_config_path)
+    if args.embed_base_url:
+        from openai import OpenAI
+        from service.llm_client_service import OpenAIClientService
+
+        client = OpenAI(
+            base_url=OpenAIClientService._normalize_base_url(args.embed_base_url),
+            api_key="not-needed",
+        )
+        return EmbeddingService(client=client, model_name=registry.default_embedding_model)
+    from service.llm_client_service import OpenAIClientService
+
+    return EmbeddingService(llm_client_service=OpenAIClientService(registry_config=registry))
+
+
+def _methods(args: argparse.Namespace, renditions, retrieval: bool):
+    """Prompted only, unless the retrieval method (or indexing) needs embeddings and Chunks."""
+    from service.analysis_methods import MethodBuilder
+
+    if not retrieval:
+        return MethodBuilder(renditions)
+    if args.no_store:
+        from service.chunk_store import InMemoryChunkStore
+
+        chunks = InMemoryChunkStore()
+    else:
+        from service.neo4j_chunk_store import Neo4jChunkStore
+
+        chunks = Neo4jChunkStore(_connection(args))
+    return MethodBuilder(renditions, embedder=_embedder(args), chunks=chunks)
+
+
+def _close(*resources) -> None:
+    for resource in resources:
+        close = getattr(resource, "close", None)
+        if close:
+            close()
 
 
 def _split(value: str) -> list[str]:
@@ -263,15 +346,18 @@ def cmd_run(args: argparse.Namespace) -> int:
             overwrite=args.overwrite,
         )
         store = _analysis_store(args)
+        renditions = _store(args)
+        methods = _methods(args, renditions, request.method is AnalysisMethod.RETRIEVAL)
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
     service = AnalysisRunService(
-        renditions=_store(args),
+        renditions=renditions,
         prompts_dir=Path(args.prompts_dir),
         asker_factory=_asker_factory(args),
         store=store,
         ground_truth=_load_ground_truth(args.ground_truth),
+        methods=methods,
     )
     try:
         run, prompt_sets, asker = service.plan(request)
@@ -307,9 +393,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         print("interrupted: stored Findings are reused by the next run", file=sys.stderr)
         return 130
     finally:
-        close = getattr(store, "close", None)
-        if close:
-            close()
+        _close(store, methods.chunks)
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -320,12 +404,46 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0 if run.state == "completed" and not run.summary()["failed"] else 1
 
 
+def cmd_index(args: argparse.Namespace) -> int:
+    from core.property_analysis import Rendition
+
+    try:
+        methods = _methods(args, _store(args), retrieval=True)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+
+    def on_progress(outcome, done: int, total: int) -> None:
+        line = f"[{done}/{total}] {outcome.status:7} {outcome.doi} {outcome.chunk_count} chunks"
+        if outcome.duration_s:
+            line += f" ({outcome.duration_s:.1f}s)"
+        if outcome.error:
+            line += f"  {outcome.error}"
+        print(line, flush=True)
+
+    try:
+        outcomes = methods.indexer().index_many(
+            Rendition(args.rendition), _split(args.dois) or None, args.overwrite, on_progress
+        )
+    finally:
+        _close(methods.chunks)
+    failed = sum(1 for outcome in outcomes if outcome.status == "failed")
+    print(f"Done: {len(outcomes) - failed} indexed or skipped, {failed} failed.")
+    return 1 if failed else 0
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
     args = build_parser().parse_args(argv)
-    return {"documents": cmd_documents, "trial": cmd_trial, "run": cmd_run}[args.command](args)
+    commands = {
+        "documents": cmd_documents,
+        "trial": cmd_trial,
+        "run": cmd_run,
+        "index": cmd_index,
+    }
+    return commands[args.command](args)
 
 
 if __name__ == "__main__":

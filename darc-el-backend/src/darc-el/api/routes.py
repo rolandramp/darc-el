@@ -16,9 +16,11 @@ from core.property_analysis import (
     AnalysisRun,
     AnalysisRunRequest,
     FindingOutcome,
+    Rendition,
 )
 from fastapi import APIRouter, Body, File, Form, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
+from service.analysis_methods import MethodBuilder
 from service.analysis_run_service import AnalysisRunService
 from service.analysis_store import AnalysisStore
 from service.document_service import (  # type: ignore[import-not-found]
@@ -31,6 +33,7 @@ from service.finding_export import findings_to_csv
 from service.ground_truth_service import load_ground_truth, resolve_ground_truth_path
 from service.markdown_extraction_service import MarkdownExtractionService
 from service.neo4j_analysis_store import Neo4jAnalysisStore
+from service.neo4j_chunk_store import Neo4jChunkStore
 from service.ocr_service import (
     OcrService,
     UnsupportedOcrInputError,
@@ -39,6 +42,7 @@ from service.ocr_service import (
 from service.prompt_set_service import resolve_prompts_dir
 from service.prompt_trial_service import PromptTrialRequest, PromptTrialService
 from service.property_asker import PropertyAsker
+from service.rendition_index_service import RenditionIndexService
 from service.rendition_store import RenditionStore
 from starlette.concurrency import run_in_threadpool
 
@@ -695,13 +699,31 @@ def _server_ground_truth():
     return load_ground_truth(path) if path.exists() else None
 
 
+def _server_methods(request: Request, renditions: RenditionStore) -> MethodBuilder:
+    """Both Analysis Methods; Retrieval only when the embedding model and Neo4j are configured."""
+    try:
+        embedder = EmbeddingService(llm_client_service=request.app.state.llm_client_service)
+        chunks = Neo4jChunkStore()
+    except ValueError:  # no embedding model or no Neo4j password: Prompted only
+        return MethodBuilder(renditions)
+    return MethodBuilder(renditions, embedder=embedder, chunks=chunks)
+
+
+def _close_methods(methods: MethodBuilder | None) -> None:
+    close = getattr(getattr(methods, "chunks", None), "close", None)
+    if close:
+        close()
+
+
 def build_prompt_trial_service(request: Request) -> PromptTrialService:
     """Prompt Trial wiring from the server's configured paths and LLM registry."""
+    renditions = _server_renditions()
     return PromptTrialService(
-        store=_server_renditions(),
+        store=renditions,
         prompts_dir=resolve_prompts_dir(),
         asker_factory=_server_asker_factory(request),
         ground_truth=_server_ground_truth(),
+        methods=_server_methods(request, renditions),
     )
 
 
@@ -721,6 +743,7 @@ def build_prompt_trial_service(request: Request) -> PromptTrialService:
     },
 )
 async def prompt_trial(request: Request, payload: PromptTrialRequest) -> dict[str, Any]:
+    service = None
     try:
         service = build_prompt_trial_service(request)
         result = await run_in_threadpool(service.run, payload)
@@ -730,6 +753,8 @@ async def prompt_trial(request: Request, payload: PromptTrialRequest) -> dict[st
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Prompt Trial failed: {exc}") from exc
+    finally:
+        _close_methods(getattr(service, "methods", None))
     return result.model_dump(mode="json")
 
 
@@ -738,12 +763,14 @@ def build_analysis_store() -> AnalysisStore:
 
 
 def build_analysis_run_service(request: Request, store: AnalysisStore) -> AnalysisRunService:
+    renditions = _server_renditions()
     return AnalysisRunService(
-        renditions=_server_renditions(),
+        renditions=renditions,
         prompts_dir=resolve_prompts_dir(),
         asker_factory=_server_asker_factory(request),
         store=store,
         ground_truth=_server_ground_truth(),
+        methods=_server_methods(request, renditions),
     )
 
 
@@ -834,6 +861,7 @@ async def start_analysis_run(request: Request, payload: AnalysisRunRequest) -> d
             close = getattr(store, "close", None)
             if close:
                 close()
+            _close_methods(getattr(service, "methods", None))
 
     request.app.state.analysis_task = asyncio.create_task(run_job())
     return {"status": "started", "run": _run_payload(run)}
@@ -935,3 +963,52 @@ def get_analysis_run_findings_csv(run_id: str) -> Response:
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="findings_{run_id}.csv"'},
     )
+
+
+class RenditionIndexRequest(BaseModel):
+    rendition: Rendition = Rendition.OCR
+    dois: list[str] | None = Field(
+        default=None, description="Documents to index; empty = every Document with this Rendition."
+    )
+    overwrite: bool = Field(default=False, description="Re-cut and re-embed indexed Documents.")
+
+
+def build_rendition_index_service(request: Request) -> RenditionIndexService:
+    renditions = _server_renditions()
+    methods = _server_methods(request, renditions)
+    return methods.indexer()
+
+
+@router.post(
+    "/renditions/index",
+    summary="Index Markdown Renditions for the Retrieval Method",
+    description=(
+        "Cuts each Document's Markdown Rendition into page-bound Chunks (back matter removed), "
+        "embeds them and stores them in Neo4j, replacing that Rendition's earlier Chunks. "
+        "Already indexed Documents are skipped unless `overwrite` is true. Analysis Runs with "
+        "the retrieval method also index missing Documents on their own."
+    ),
+    response_description="One outcome per Document.",
+    responses={502: {"description": "The embedding model or Neo4j is not configured."}},
+)
+async def index_renditions(request: Request, payload: RenditionIndexRequest) -> dict[str, Any]:
+    indexer = None
+    try:
+        indexer = build_rendition_index_service(request)
+        outcomes = await run_in_threadpool(
+            indexer.index_many, payload.rendition, payload.dois, payload.overwrite
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    finally:
+        close = getattr(getattr(indexer, "chunks", None), "close", None)
+        if close:
+            close()
+    counts = {status: 0 for status in ("indexed", "skipped", "failed")}
+    for outcome in outcomes:
+        counts[outcome.status] += 1
+    return {
+        "rendition": payload.rendition.value,
+        "summary": counts,
+        "outcomes": [outcome.model_dump(mode="json") for outcome in outcomes],
+    }
