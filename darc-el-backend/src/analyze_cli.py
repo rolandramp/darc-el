@@ -4,11 +4,13 @@ Examples (from darc-el-backend/, with the gpu compose profile up):
     python src/analyze_cli.py documents
     python src/analyze_cli.py trial --doi 10.1039/D3MH02090H --property overpotential \\
         --rendition ocr --llm-base-url http://localhost:1235
+    python src/analyze_cli.py run --rendition ocr --llm-base-url http://localhost:1235
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -37,8 +39,32 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_model_options(parser: argparse.ArgumentParser) -> None:
+    from core.property_analysis import AnalysisMethod, Rendition
+
+    parser.add_argument("--rendition", default="ocr", choices=[r.value for r in Rendition])
+    parser.add_argument("--method", default="prompted", choices=[m.value for m in AnalysisMethod])
+    parser.add_argument("--model", default=None, help="Chat model; default = registry default")
+    parser.add_argument("--prompts-dir", default=str(REPO_ROOT / "config" / "prompts"))
+    parser.add_argument(
+        "--llm-base-url",
+        default=None,
+        help=(
+            "Chat server URL, e.g. http://localhost:1235 for the compose llama.cpp server. "
+            "Without it the URL comes from --llm-config-path, whose container host names "
+            "only resolve inside the compose network."
+        ),
+    )
+    parser.add_argument("--llm-config-path", default=str(REPO_ROOT / "config" / "llm_models.yaml"))
+    parser.add_argument(
+        "--no-json-schema",
+        action="store_true",
+        help="Don't send response_format (for providers that reject JSON schemas)",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
-    from core.property_analysis import AnalysisMethod, Property, Rendition
+    from core.property_analysis import Property
 
     parser = argparse.ArgumentParser(description="Property Analysis (DARC-EL)")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -54,26 +80,40 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(trial)
     trial.add_argument("--doi", required=True)
     trial.add_argument("--property", required=True, choices=[p.value for p in Property])
-    trial.add_argument("--rendition", default="ocr", choices=[r.value for r in Rendition])
-    trial.add_argument("--method", default="prompted", choices=[m.value for m in AnalysisMethod])
-    trial.add_argument("--model", default=None, help="Chat model; default = registry default")
-    trial.add_argument("--prompts-dir", default=str(REPO_ROOT / "config" / "prompts"))
-    trial.add_argument(
-        "--llm-base-url",
-        default=None,
-        help=(
-            "Chat server URL, e.g. http://localhost:1235 for the compose llama.cpp server. "
-            "Without it the URL comes from --llm-config-path, whose container host names "
-            "only resolve inside the compose network."
-        ),
-    )
-    trial.add_argument("--llm-config-path", default=str(REPO_ROOT / "config" / "llm_models.yaml"))
-    trial.add_argument(
-        "--no-json-schema",
-        action="store_true",
-        help="Don't send response_format (for providers that reject JSON schemas)",
-    )
+    _add_model_options(trial)
     trial.add_argument("--json", action="store_true", help="Print the full result as JSON")
+
+    run = commands.add_parser(
+        "run", help="Analysis Run: Documents x Properties, stored in Neo4j, exported as CSV"
+    )
+    _add_common(run)
+    _add_model_options(run)
+    run.add_argument(
+        "--properties",
+        default=",".join(p.value for p in Property),
+        help="Comma-separated Properties (default: all)",
+    )
+    run.add_argument(
+        "--dois", default="", help="Comma-separated DOIs (default: every Ground Truth Document)"
+    )
+    run.add_argument(
+        "--overwrite", action="store_true", help="Ask again even when a Finding is stored"
+    )
+    run.add_argument(
+        "--neo4j-uri",
+        default="bolt://localhost:7687",
+        help="Neo4j to store the run in (user/password from NEO4J_USER/NEO4J_PASS or .env)",
+    )
+    run.add_argument(
+        "--no-store",
+        action="store_true",
+        help="Keep the run in memory only (no Neo4j; nothing can be reused later)",
+    )
+    run.add_argument(
+        "--out",
+        default=str(REPO_ROOT / "extracted" / "runs"),
+        help="Folder for <run id>.csv and <run id>.json",
+    )
     return parser
 
 
@@ -191,12 +231,101 @@ def cmd_trial(args: argparse.Namespace) -> int:
     return 0
 
 
+def _analysis_store(args: argparse.Namespace):
+    if args.no_store:
+        from service.analysis_store import InMemoryAnalysisStore
+
+        return InMemoryAnalysisStore()
+    from dotenv import load_dotenv
+    from service.neo4j_analysis_store import Neo4jAnalysisStore
+    from service.neo4j_document_service import Neo4jDocumentService
+
+    load_dotenv(REPO_ROOT / ".env", override=False)
+    return Neo4jAnalysisStore(Neo4jDocumentService(uri=args.neo4j_uri))
+
+
+def _split(value: str) -> list[str]:
+    return [item.strip() for item in value.split(",") if item.strip()]
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    from core.property_analysis import AnalysisMethod, AnalysisRunRequest, Property, Rendition
+    from service.analysis_run_service import AnalysisRunService
+    from service.finding_export import findings_to_csv
+
+    try:
+        request = AnalysisRunRequest(
+            method=AnalysisMethod(args.method),
+            rendition=Rendition(args.rendition),
+            model=args.model,
+            properties=[Property(name) for name in _split(args.properties)],
+            dois=_split(args.dois) or None,
+            overwrite=args.overwrite,
+        )
+        store = _analysis_store(args)
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    service = AnalysisRunService(
+        renditions=_store(args),
+        prompts_dir=Path(args.prompts_dir),
+        asker_factory=_asker_factory(args),
+        store=store,
+        ground_truth=_load_ground_truth(args.ground_truth),
+    )
+    try:
+        run, prompt_sets, asker = service.plan(request)
+    except (ValueError, FileNotFoundError) as exc:
+        print(exc, file=sys.stderr)
+        return 2
+
+    print(
+        f"run {run.id}: {len(run.dois)} Documents x {len(run.properties)} Properties, "
+        f"{run.method.value}/{run.rendition.value}, {run.model}",
+        flush=True,
+    )
+
+    def on_progress(current, outcome) -> None:
+        line = (
+            f"[{len(current.outcomes)}/{current.total}] {outcome.status:8} "
+            f"{outcome.doi} {outcome.property.value}"
+        )
+        if outcome.reported is not None:
+            line += f" reported={outcome.reported} verified={outcome.verified}"
+        if outcome.duration_s:
+            line += f" ({outcome.duration_s:.0f}s)"
+        if outcome.error:
+            line += f"  {outcome.error}"
+        print(line, flush=True)
+
+    try:
+        run = service.execute(
+            run, prompt_sets, asker, overwrite=request.overwrite, on_progress=on_progress
+        )
+        findings = store.run_findings(run.id)
+    except KeyboardInterrupt:
+        print("interrupted: stored Findings are reused by the next run", file=sys.stderr)
+        return 130
+    finally:
+        close = getattr(store, "close", None)
+        if close:
+            close()
+
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"{run.id}.csv").write_text(findings_to_csv(run, findings), encoding="utf-8")
+    report = run.model_dump(mode="json") | {"summary": run.summary()}
+    (out / f"{run.id}.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(f"{run.state}: {run.message} Findings: {out / (run.id + '.csv')}")
+    return 0 if run.state == "completed" and not run.summary()["failed"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
     args = build_parser().parse_args(argv)
-    return {"documents": cmd_documents, "trial": cmd_trial}[args.command](args)
+    return {"documents": cmd_documents, "trial": cmd_trial, "run": cmd_run}[args.command](args)
 
 
 if __name__ == "__main__":

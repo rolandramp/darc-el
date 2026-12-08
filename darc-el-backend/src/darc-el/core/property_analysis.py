@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 from enum import Enum
+from typing import Literal
 
 from pydantic import BaseModel, Field, computed_field, model_validator
 
@@ -157,3 +159,89 @@ class PropertyFinding(BaseModel):
         if self.statement:
             evidences.append(self.statement.evidence)
         return all(e.verified for e in evidences)
+
+
+# --- Analysis Runs ---
+
+
+def finding_key(
+    doi: str,
+    prop: Property,
+    method: AnalysisMethod,
+    rendition: Rendition,
+    model: str,
+    prompt_version: str,
+) -> str:
+    """Identity of a stored Finding: the same inputs give the same answer (temperature 0),
+    so an Analysis Run reuses a stored Finding with this key instead of asking again."""
+    raw = "|".join([doi, prop.value, method.value, rendition.value, model, prompt_version])
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+class StoredFinding(PropertyFinding):
+    """A Property Finding with the inputs that produced it."""
+
+    key: str
+    file_name: str = Field(default="", description="PDF file name of the Document.")
+    method: AnalysisMethod
+    rendition: Rendition
+    model: str
+    prompt_version: str
+    pages_asked: int = 0
+    pages_failed: int = 0
+    duration_s: float = 0.0
+    created_at: str = ""
+
+
+class AnalysisRunRequest(BaseModel):
+    method: AnalysisMethod = AnalysisMethod.PROMPTED
+    rendition: Rendition = Rendition.OCR
+    model: str | None = Field(default=None, description="Chat model; empty = the default model.")
+    properties: list[Property] = Field(default_factory=lambda: list(Property), min_length=1)
+    dois: list[str] | None = Field(
+        default=None,
+        description="Documents to analyse; empty = every Ground Truth Document with this Rendition.",
+    )
+    overwrite: bool = Field(
+        default=False, description="Ask the model again even when a matching Finding is stored."
+    )
+
+
+FindingStatus = Literal["analysed", "reused", "failed"]
+RunState = Literal["running", "completed", "failed", "cancelled"]
+
+
+class FindingOutcome(BaseModel):
+    doi: str
+    property: Property
+    status: FindingStatus
+    key: str | None = None
+    reported: bool | None = None
+    verified: bool | None = None
+    error: str | None = None
+    duration_s: float = 0.0
+
+
+class AnalysisRun(BaseModel):
+    id: str
+    method: AnalysisMethod
+    rendition: Rendition
+    model: str
+    properties: list[Property]
+    prompt_versions: dict[Property, str]
+    dois: list[str]
+    state: RunState = "running"
+    message: str = ""
+    started_at: str
+    finished_at: str | None = None
+    outcomes: list[FindingOutcome] = Field(default_factory=list)
+
+    @property
+    def total(self) -> int:
+        return len(self.dois) * len(self.properties)
+
+    def summary(self) -> dict[str, int]:
+        counts = {"total": self.total, "analysed": 0, "reused": 0, "failed": 0}
+        for outcome in self.outcomes:
+            counts[outcome.status] += 1
+        return counts

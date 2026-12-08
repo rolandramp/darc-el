@@ -237,12 +237,15 @@ class Neo4jDocumentService(BaseModel):
             MATCH (d:Document {file_name: $file_name})
             OPTIONAL MATCH (d)-[:HAS_CHUNK]->(c:DocumentChunk)
             OPTIONAL MATCH (d)-[:HAS_METADATA]->(m:DocumentMetadata)
+            OPTIONAL MATCH (d)-[:HAS_FINDING]->(f:PropertyFinding)
             WITH collect(DISTINCT d) AS docs,
                  collect(DISTINCT c) AS chunks,
-                 collect(DISTINCT m) AS metadata_nodes
-            WITH docs, chunks, metadata_nodes, size(docs) AS deleted_count
+                 collect(DISTINCT m) AS metadata_nodes,
+                 collect(DISTINCT f) AS findings
+            WITH docs, chunks, metadata_nodes, findings, size(docs) AS deleted_count
             FOREACH (node IN chunks | DETACH DELETE node)
             FOREACH (node IN metadata_nodes | DETACH DELETE node)
+            FOREACH (node IN findings | DETACH DELETE node)
             FOREACH (node IN docs | DETACH DELETE node)
             RETURN deleted_count
             """,
