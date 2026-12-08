@@ -1,0 +1,121 @@
+{% extends "webapp/base.html" %}
+
+{% block title %}DARC-EL UI Prompt Set {{ label }}{% endblock %}
+
+{% block content %}
+<p><a href="{% url 'prompts' %}">← Prompt Sets</a></p>
+<h1>Prompt Set: {{ label }}</h1>
+
+{% for message in messages %}
+<section class="card notice">
+    <p class="{% if message.tags == 'error' %}error{% else %}success{% endif %}">{{ message }}</p>
+</section>
+{% endfor %}
+
+{% if load_error %}
+<section class="card"><p class="error">{{ load_error }}</p></section>
+{% else %}
+
+{% if file.error %}
+<section class="card notice">
+    <p class="error">The file on disk is not a valid Prompt Set, so Analysis Runs will fail until it is fixed:</p>
+    <pre>{{ file.error }}</pre>
+</section>
+{% endif %}
+
+{% if editing %}
+<section class="card">
+    <div class="title-row">
+        <span>Edit {{ prop }}.yaml</span>
+        <span class="pill">PUT /prompt-sets/{{ prop }}</span>
+    </div>
+    {% if save_error %}
+    <div class="notice">
+        <p class="error">Not saved: nothing was written.</p>
+        <pre>{{ save_error }}</pre>
+        {% if conflict %}
+        <p class="note">The file changed since you opened it. Copy your text, then <a href="{% url 'prompt_set' prop %}?edit=1">reload the current file</a> and apply your edit again.</p>
+        {% endif %}
+    </div>
+    {% endif %}
+    <p class="note">
+        The whole file is saved as written, comments included. Raise <code>version</code> when the
+        meaning of the prompt changes; the fingerprint after the <code>+</code> changes with every edit.
+        {% if file.version_tag %}Current version tag: <strong>{{ file.version_tag }}</strong>.{% endif %}
+    </p>
+    <form method="post" action="{% url 'prompt_set' prop %}">
+        {% csrf_token %}
+        <input type="hidden" name="base_revision" value="{{ base_revision }}">
+        <label for="text" class="sr-only">YAML</label>
+        <textarea id="text" name="text" class="input prompt-editor" rows="36" spellcheck="false">{{ text }}</textarea>
+        <p class="form-actions">
+            <button class="btn" type="submit">Save</button>
+            {% if prompt_set or file.prompt_set %}<a class="btn btn-link" href="{% url 'prompt_set' prop %}">Cancel</a>{% endif %}
+        </p>
+    </form>
+</section>
+
+{% else %}
+<section class="card">
+    <div class="title-row">
+        <span>{{ prop }}.yaml</span>
+        <span class="pill">GET /prompt-sets/{{ prop }}</span>
+    </div>
+    <div class="kv-list">
+        <div class="kv-item"><span class="kv-key">Version tag</span><span class="kv-value">{{ file.version_tag }}</span></div>
+        <div class="kv-item"><span class="kv-key">Few-shot examples</span><span class="kv-value">{{ prompt_set.examples|length }}</span></div>
+    </div>
+    <p class="form-actions">
+        <a class="btn btn-link" href="{% url 'prompt_set' prop %}?edit=1">Edit YAML</a>
+    </p>
+</section>
+
+<section class="card spaced">
+    <div class="title-row"><span>Instructions</span></div>
+    <pre>{{ prompt_set.instructions }}</pre>
+</section>
+
+<section class="card spaced">
+    <div class="title-row"><span>Few-shot examples ({{ prompt_set.examples|length }})</span></div>
+    {% for example in prompt_set.examples %}
+    <h3 class="section-title">
+        Example {{ forloop.counter }}
+        <span class="muted">· {% if example.source_doi %}from {{ example.source_doi }} (excluded from the Benchmark){% else %}constructed{% endif %}</span>
+    </h3>
+    <pre>{{ example.text }}</pre>
+    <div class="finding-value">
+        <strong>Answer: {% if example.answer.reported %}<span class="status-badge status-ok">reported</span>{% else %}<span class="status-badge status-warn">not reported</span>{% endif %}</strong>
+        {% if example.answer.assessment %}<span class="muted">assessment: {{ example.answer.assessment }}</span>{% endif %}
+    </div>
+    {% for value in example.answer.values %}
+    <div class="finding-value">
+        <strong>{% if value.value is not None %}{{ value.value|floatformat:"-3" }} {{ value.unit|default:"" }}{% else %}(no number){% endif %}</strong>
+        <span class="muted">{{ value.quantity }}{% if value.material %} · {{ value.material }}{% endif %}{% if value.conditions %} · {{ value.conditions }}{% endif %}</span>
+        <blockquote class="quote">“{{ value.evidence }}”</blockquote>
+    </div>
+    {% endfor %}
+    {% if example.answer.statement %}
+    <div class="finding-value">
+        <strong>{{ example.answer.statement }}</strong>
+        <blockquote class="quote">“{{ example.answer.statement_evidence }}”</blockquote>
+    </div>
+    {% endif %}
+    {% empty %}
+    <p>No examples: the Prompt Set is zero-shot.</p>
+    {% endfor %}
+</section>
+
+<section class="card spaced">
+    <div class="title-row"><span>Retrieval queries ({{ prompt_set.retrieval_queries|length }})</span></div>
+    <p class="note">Search texts the Retrieval Method uses to find Chunks for this Property.</p>
+    {% if prompt_set.retrieval_queries %}
+    <ul>
+        {% for query in prompt_set.retrieval_queries %}<li>{{ query }}</li>{% endfor %}
+    </ul>
+    {% else %}
+    <p>None.</p>
+    {% endif %}
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

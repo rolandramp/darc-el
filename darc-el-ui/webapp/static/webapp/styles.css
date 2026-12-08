@@ -485,3 +485,10 @@ a.status-badge {
     word-break: break-word;
     max-height: none;
 }
+
+.prompt-editor {
+    font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    font-size: 0.88rem;
+    line-height: 1.4;
+    resize: vertical;
+}

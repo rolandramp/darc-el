@@ -1,0 +1,45 @@
+{% extends "webapp/base.html" %}
+
+{% block title %}DARC-EL UI Prompts{% endblock %}
+
+{% block content %}
+<h1>Prompt Sets</h1>
+<p>
+    The instructions, few-shot examples and retrieval queries used to ask the chat model about
+    each Property, from <code>config/prompts/</code>. Every Analysis Run records the version tag
+    of the Prompt Sets it used.
+</p>
+
+<section class="card">
+    <div class="title-row">
+        <span>Prompt Sets</span>
+        <span class="pill">GET /prompt-sets</span>
+    </div>
+    {% if list_error %}
+    <p class="error">{{ list_error }}</p>
+    {% else %}
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead>
+                <tr><th>Property</th><th>Version tag</th><th>Examples</th><th>Retrieval queries</th><th></th></tr>
+            </thead>
+            <tbody>
+                {% for row in prompt_sets %}
+                <tr>
+                    <td><a href="{% url 'prompt_set' row.property %}">{{ row.label }}</a></td>
+                    {% if row.error %}
+                    <td colspan="3"><span class="error">{{ row.error }}</span></td>
+                    {% else %}
+                    <td class="nowrap">{{ row.version_tag }}</td>
+                    <td>{{ row.examples }}</td>
+                    <td>{{ row.retrieval_queries }}</td>
+                    {% endif %}
+                    <td><a class="btn btn-link btn-small" href="{% url 'prompt_set' row.property %}?edit=1">Edit</a></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+</section>
+{% endblock %}

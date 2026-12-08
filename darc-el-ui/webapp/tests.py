@@ -466,3 +466,136 @@ class VersionDisplayTest(SimpleTestCase):
         with patch.object(views.httpx, "Client", health.httpx.Client):
             response = self.client.get(reverse("monitor"))
         self.assertContains(response, "unavailable")
+
+
+PROMPT_SET = {
+    "property": "stability",
+    "version": 2,
+    "instructions": "Report how long the catalyst keeps its performance.",
+    "examples": [
+        {
+            "source_doi": None,
+            "text": "The electrode ran for 100 h at 10 mA cm-2.",
+            "answer": {
+                "reported": True,
+                "values": [
+                    {
+                        "quantity": "duration_h",
+                        "value": 100.0,
+                        "unit": "h",
+                        "material": "NiFe",
+                        "conditions": "10 mA cm-2",
+                        "evidence": "ran for 100 h",
+                    }
+                ],
+                "statement": None,
+                "statement_evidence": None,
+                "assessment": None,
+            },
+        }
+    ],
+    "retrieval_queries": ["stability test hours"],
+}
+PROMPT_FILE = {
+    "property": "stability",
+    "revision": "rev1",
+    "version_tag": "v2+aaa",
+    "error": None,
+    "text": "# v2: notes\nproperty: stability\n",
+    "prompt_set": PROMPT_SET,
+}
+
+
+class PromptsPageTest(SimpleTestCase):
+    def backend(self, overrides=None):
+        routes = {
+            ("GET", "/prompt-sets"): (
+                200,
+                {
+                    "prompt_sets": [
+                        {
+                            "property": "stability",
+                            "revision": "rev1",
+                            "version": 2,
+                            "version_tag": "v2+aaa",
+                            "examples": 1,
+                            "retrieval_queries": 1,
+                            "error": None,
+                        },
+                        {"property": "overpotential", "error": "version: must be >= 1"},
+                    ]
+                },
+            ),
+            ("GET", "/prompt-sets/stability"): (200, PROMPT_FILE),
+            ("PUT", "/prompt-sets/stability"): (
+                200,
+                PROMPT_FILE | {"version_tag": "v2+bbb", "previous_version_tag": "v2+aaa"},
+            ),
+        }
+        routes.update(overrides or {})
+        self.calls = []
+        target = patch.object(analysis_views.httpx, "Client", FakeBackend(routes, self.calls))
+        target.start()
+        self.addCleanup(target.stop)
+
+    def test_list(self):
+        self.backend()
+        response = self.client.get(reverse("prompts"))
+        self.assertContains(response, "v2+aaa")
+        self.assertContains(response, "Stability")
+        self.assertContains(response, "version: must be &gt;= 1")
+        self.assertContains(response, reverse("prompt_set", args=["stability"]))
+
+    def test_view_shows_fields(self):
+        self.backend()
+        response = self.client.get(reverse("prompt_set", args=["stability"]))
+        self.assertContains(response, "Report how long the catalyst")
+        self.assertContains(response, "ran for 100 h")
+        self.assertContains(response, "stability test hours")
+        self.assertContains(response, "constructed")
+        self.assertNotContains(response, "<textarea")
+
+    def test_edit_shows_whole_file(self):
+        self.backend()
+        response = self.client.get(reverse("prompt_set", args=["stability"]) + "?edit=1")
+        self.assertContains(response, "<textarea")
+        self.assertContains(response, "# v2: notes")
+        self.assertContains(response, 'name="base_revision" value="rev1"')
+
+    def test_invalid_file_opens_in_editor(self):
+        broken = PROMPT_FILE | {"prompt_set": None, "version_tag": None, "error": "bad yaml"}
+        self.backend({("GET", "/prompt-sets/stability"): (200, broken)})
+        response = self.client.get(reverse("prompt_set", args=["stability"]))
+        self.assertContains(response, "bad yaml")
+        self.assertContains(response, "<textarea")
+
+    def test_save_sends_text_and_revision(self):
+        self.backend()
+        response = self.client.post(
+            reverse("prompt_set", args=["stability"]),
+            {"text": "new text", "base_revision": "rev1"},
+            follow=True,
+        )
+        self.assertIn(
+            ("PUT", "/prompt-sets/stability", {"text": "new text", "base_revision": "rev1"}),
+            self.calls,
+        )
+        self.assertContains(response, "v2+aaa → v2+bbb")
+
+    def test_refused_save_keeps_text(self):
+        self.backend(
+            {("PUT", "/prompt-sets/stability"): (409, {"detail": "stability.yaml changed"})}
+        )
+        response = self.client.post(
+            reverse("prompt_set", args=["stability"]),
+            {"text": "my edit", "base_revision": "rev1"},
+        )
+        self.assertContains(response, "my edit")
+        self.assertContains(response, "stability.yaml changed")
+        self.assertContains(response, "reload the current file")
+        self.assertContains(response, 'name="base_revision" value="rev1"')
+
+    def test_unknown_property_is_404(self):
+        self.backend()
+        response = self.client.get(reverse("prompt_set", args=["colour"]))
+        self.assertEqual(response.status_code, 404)

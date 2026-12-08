@@ -21,6 +21,7 @@ from core.property_analysis import (
     AnalysisRun,
     AnalysisRunRequest,
     FindingOutcome,
+    Property,
     Rendition,
 )
 from core.version import backend_version
@@ -57,7 +58,15 @@ from service.pipeline_service import (
     PipelineService,
     StageReport,
 )
-from service.prompt_set_service import excluded_dois, load_prompt_sets, resolve_prompts_dir
+from service.prompt_set_service import (
+    PromptSetConflict,
+    PromptSetFile,
+    excluded_dois,
+    load_prompt_sets,
+    read_prompt_set_file,
+    resolve_prompts_dir,
+    save_prompt_set_file,
+)
 from service.prompt_trial_service import PromptTrialRequest, PromptTrialService
 from service.property_asker import PropertyAsker
 from service.rendition_index_service import IndexOutcome, RenditionIndexService
@@ -848,6 +857,106 @@ async def prompt_trial(request: Request, payload: PromptTrialRequest) -> dict[st
     finally:
         _close_methods(getattr(service, "methods", None))
     return result.model_dump(mode="json")
+
+
+class PromptSetSave(BaseModel):
+    text: str = Field(description="The whole YAML file, comments included, as it is to be stored.")
+    base_revision: str = Field(
+        description="The revision the editor loaded; the save is refused if the file changed since."
+    )
+
+
+def _prompt_set_summary(file: PromptSetFile) -> dict[str, Any]:
+    prompt_set = file.prompt_set
+    return {
+        "property": file.property.value,
+        "revision": file.revision,
+        "version": prompt_set.version if prompt_set else None,
+        "version_tag": file.version_tag,
+        "examples": len(prompt_set.examples) if prompt_set else None,
+        "retrieval_queries": len(prompt_set.retrieval_queries) if prompt_set else None,
+        "error": file.error,
+    }
+
+
+def _prompt_set_detail(file: PromptSetFile) -> dict[str, Any]:
+    return {
+        "property": file.property.value,
+        "revision": file.revision,
+        "version_tag": file.version_tag,
+        "error": file.error,
+        "text": file.text,
+        "prompt_set": file.prompt_set.model_dump(mode="json") if file.prompt_set else None,
+    }
+
+
+def _read_prompt_set(prop: Property) -> PromptSetFile:
+    try:
+        return read_prompt_set_file(resolve_prompts_dir(), prop)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"no Prompt Set for {prop.value}") from exc
+
+
+@router.get(
+    "/prompt-sets",
+    summary="List Prompt Sets",
+    description="The Prompt Set of every Property, with its version tag; an invalid file carries its error.",
+)
+def list_prompt_sets() -> dict[str, Any]:
+    prompt_sets = []
+    for prop in Property:
+        try:
+            prompt_sets.append(
+                _prompt_set_summary(read_prompt_set_file(resolve_prompts_dir(), prop))
+            )
+        except FileNotFoundError:
+            prompt_sets.append({"property": prop.value, "error": "file not found"})
+    return {"prompt_sets": prompt_sets}
+
+
+@router.get(
+    "/prompt-sets/{prop}",
+    summary="Read a Prompt Set",
+    description="The YAML text of one Prompt Set, its revision for saving, and its parsed content.",
+    responses={404: {"description": "No Prompt Set file for the Property."}},
+)
+def get_prompt_set(prop: Property) -> dict[str, Any]:
+    return _prompt_set_detail(_read_prompt_set(prop))
+
+
+@router.put(
+    "/prompt-sets/{prop}",
+    summary="Save a Prompt Set",
+    description=(
+        "Replaces the Prompt Set file in config/prompts/ with the given YAML text, kept as "
+        "written. Refused when the text is not a valid Prompt Set for the Property, or when "
+        "the file changed since `base_revision`. Raise `version` by hand when the meaning "
+        "of the prompt changes; the fingerprint follows every edit."
+    ),
+    responses={
+        400: {"description": "The text is not a valid Prompt Set for this Property."},
+        404: {"description": "No Prompt Set file for the Property."},
+        409: {"description": "The file changed since it was loaded."},
+        503: {"description": "The prompts folder is not writable."},
+    },
+)
+def save_prompt_set(prop: Property, payload: PromptSetSave) -> dict[str, Any]:
+    try:
+        previous, saved = save_prompt_set_file(
+            resolve_prompts_dir(), prop, payload.text, payload.base_revision
+        )
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"no Prompt Set for {prop.value}") from exc
+    except PromptSetConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail=f"cannot write the Prompt Set (is config/prompts mounted read-only?): {exc}",
+        ) from exc
+    return _prompt_set_detail(saved) | {"previous_version_tag": previous.version_tag}
 
 
 def build_analysis_store() -> AnalysisStore:

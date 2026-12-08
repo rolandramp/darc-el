@@ -7,9 +7,12 @@ from core.property_analysis import Property
 from pydantic import ValidationError
 from service.prompt_set_service import (
     PromptSet,
+    PromptSetConflict,
     excluded_dois,
     load_prompt_set,
     load_prompt_sets,
+    read_prompt_set_file,
+    save_prompt_set_file,
 )
 
 from tests.paths import REPO_ROOT
@@ -101,6 +104,65 @@ class LoadPromptSetsTest(unittest.TestCase):
             path.write_text("property: overpotential\nversion: 0\n", encoding="utf-8")
             with self.assertRaisesRegex(ValueError, "overpotential.yaml"):
                 load_prompt_set(path)
+
+
+class SavePromptSetTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.path = self.dir / "overpotential.yaml"
+        self.path.write_text(
+            "# v1: first\n" + yaml.safe_dump(prompt_set_data(), allow_unicode=True),
+            encoding="utf-8",
+        )
+        self.file = read_prompt_set_file(self.dir, Property.OVERPOTENTIAL)
+
+    def test_read_returns_text_and_prompt_set(self):
+        self.assertTrue(self.file.text.startswith("# v1: first"))
+        self.assertIsNone(self.file.error)
+        self.assertRegex(self.file.version_tag, r"^v1\+")
+
+    def test_invalid_file_is_still_readable(self):
+        self.path.write_text("property: overpotential\nversion: 0\n", encoding="utf-8")
+        file = read_prompt_set_file(self.dir, Property.OVERPOTENTIAL)
+        self.assertIsNone(file.prompt_set)
+        self.assertIn("version", file.error)
+
+    def test_save_keeps_text_and_comments(self):
+        text = self.file.text.replace("Report overpotentials.", "Report every η.")
+        text = "# v1: edited\r\n" + text
+        previous, saved = save_prompt_set_file(
+            self.dir, Property.OVERPOTENTIAL, text, self.file.revision
+        )
+        stored = self.path.read_bytes().decode("utf-8")
+        self.assertNotIn("\r", stored)
+        self.assertTrue(stored.startswith("# v1: edited\n# v1: first"))
+        self.assertIn("Report every η.", stored)
+        self.assertEqual(previous.version_tag, self.file.version_tag)
+        self.assertNotEqual(saved.version_tag, previous.version_tag)
+        self.assertEqual(
+            saved.revision, read_prompt_set_file(self.dir, Property.OVERPOTENTIAL).revision
+        )
+
+    def test_invalid_text_is_refused_and_nothing_written(self):
+        before = self.path.read_text(encoding="utf-8")
+        for text in ("property: [", "- a list", yaml.safe_dump(prompt_set_data(version=0))):
+            with self.assertRaises(ValueError):
+                save_prompt_set_file(self.dir, Property.OVERPOTENTIAL, text, self.file.revision)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), before)
+
+    def test_other_property_is_refused(self):
+        text = yaml.safe_dump(prompt_set_data(property="stability", examples=[]))
+        with self.assertRaisesRegex(ValueError, "declares property stability"):
+            save_prompt_set_file(self.dir, Property.OVERPOTENTIAL, text, self.file.revision)
+
+    def test_changed_file_is_a_conflict(self):
+        self.path.write_text(self.file.text + "# edited elsewhere\n", encoding="utf-8")
+        with self.assertRaises(PromptSetConflict):
+            save_prompt_set_file(
+                self.dir, Property.OVERPOTENTIAL, self.file.text, self.file.revision
+            )
 
 
 class RepoPromptSetsTest(unittest.TestCase):

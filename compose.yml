@@ -17,7 +17,8 @@ services:
       # Property Analysis: Prompt Sets and DOI overrides are read on every request,
       # so tailoring a prompt needs no image rebuild. The Ground Truth comes from
       # /app/data/Literature_search.xlsx (GROUND_TRUTH_PATH).
-      - ./config/prompts:/app/config/prompts:ro
+      # The Prompt Sets are writable: the UI's Prompts page saves edits here.
+      - ./config/prompts:/app/config/prompts
       - ./config/doi_overrides.yaml:/app/config/doi_overrides.yaml:ro
     healthcheck:
       # python:slim has no curl; probe the endpoint with the interpreter that
