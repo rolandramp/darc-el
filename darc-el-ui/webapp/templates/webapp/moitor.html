@@ -6,27 +6,53 @@
 <h1>DARC-EL UI</h1>
 <p>Backend target: {{ backend_base_url }}</p>
 
+<div class="kv-list kv-inline">
+    <div class="kv-item">
+        <span class="kv-key">UI version</span>
+        <span class="kv-value">{{ ui_version }}</span>
+    </div>
+    <div class="kv-item">
+        <span class="kv-key">Backend version</span>
+        <span class="kv-value">{{ backend_version|default:"unavailable" }}</span>
+    </div>
+</div>
+
 <section class="grid">
-    <article class="card">
+    <article class="card span-all">
         <div class="title-row">
-            <span>Backend Health</span>
-            <span class="pill">GET /health</span>
+            <span>Service Health</span>
+            <span class="pill">{{ services_up }} / {{ services|length }} up</span>
         </div>
-        {% if health_error %}
-            <p class="error">{{ health_error }}</p>
-        {% else %}
-            <div class="kv-list">
-                <div class="kv-item">
-                    <span class="kv-key">Status</span>
-                    <span class="status-badge {% if health_payload.status == 'ok' %}status-ok{% else %}status-warn{% endif %}">
-                        {{ health_payload.status|default:"unknown" }}
-                    </span>
-                </div>
-            </div>
-        {% endif %}
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th>Service</th>
+                        <th>Status</th>
+                        <th>Version</th>
+                        <th>Health URL</th>
+                        <th>Detail</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for service in services %}
+                        <tr>
+                            <td>
+                                {{ service.name }}
+                                {% if service.profile %}<span class="pill">profile: {{ service.profile }}</span>{% endif %}
+                            </td>
+                            <td><span class="status-badge {{ service.badge }}">{{ service.state }}</span></td>
+                            <td>{{ service.version|default:"-" }}</td>
+                            <td class="wrap">{{ service.url }}</td>
+                            <td class="wrap">{{ service.detail }}</td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
     </article>
 
-    <article class="card">
+    <article class="card span-all">
         <div class="title-row">
             <span>LLM Registry Status</span>
             <span class="pill">GET /llm/status</span>
@@ -69,7 +95,7 @@
                             <tr>
                                 <td>{{ provider_name }}</td>
                                 <td>{{ provider_data.default_model|default:"-" }}</td>
-                                <td>{{ provider_data.base_url|default:"-" }}</td>
+                                <td class="wrap">{{ provider_data.base_url|default:"-" }}</td>
                                 <td>
                                     <span class="status-badge {% if provider_data.initialized %}status-ok{% else %}status-warn{% endif %}">
                                         {% if provider_data.initialized %}yes{% else %}no{% endif %}
@@ -101,7 +127,7 @@
                             <tr>
                                 <td>{{ model_name }}</td>
                                 <td>{{ model_data.provider|default:"-" }}</td>
-                                <td>{{ model_data.base_url|default:"-" }}</td>
+                                <td class="wrap">{{ model_data.base_url|default:"-" }}</td>
                                 <td>
                                     <span class="status-badge {% if model_data.initialized %}status-ok{% else %}status-warn{% endif %}">
                                         {% if model_data.initialized %}yes{% else %}no{% endif %}

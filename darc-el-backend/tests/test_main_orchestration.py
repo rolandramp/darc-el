@@ -17,6 +17,7 @@ document_ingestion = importlib.import_module("core.document_ingestion")
 DocumentChunk = document_ingestion.DocumentChunk
 DocumentIngestionRecord = document_ingestion.DocumentIngestionRecord
 main = importlib.import_module("main")
+backend_version = importlib.import_module("core.version").backend_version
 
 LLM_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "llm_models.yaml"
 
@@ -42,7 +43,8 @@ class MainOrchestrationTests(unittest.TestCase):
 
         load_dotenv_mock.assert_called_once()
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json(), {"status": "ok"})
+        self.assertEqual(response.json(), {"status": "ok", "version": backend_version()})
+        self.assertRegex(response.json()["version"], r"^\d+\.\d+\.\d+")
 
     @patch("main.load_dotenv")
     def test_status_endpoint_reports_idle_before_download(self, load_dotenv_mock):

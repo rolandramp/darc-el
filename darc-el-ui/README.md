@@ -38,6 +38,7 @@ docker compose up -d --build --force-recreate darc-el-ui
 - `BACKEND_BASE_URL`: Base URL for the backend API consumed by the UI.
 - `DJANGO_DEBUG`: Enables debug mode when set to `true` (default in compose).
 - `DJANGO_ALLOWED_HOSTS`: Comma-separated allowed hosts (defaults to `*` in local settings).
+- `BACKEND_HEALTH_URL`, `NEO4J_HEALTH_URL`, `EMBED_HEALTH_URL`, `LLM_HEALTH_URL`, `OCR_HEALTH_URL`, `OLLAMA_HEALTH_URL`: Endpoints the Monitor page probes. They default to the host ports compose publishes (`localhost:8000`, `7474`, `8201`, `1235`, `8200`, `6543`); `docker-compose.yml` sets them to the service names for the UI container.
 
 ## Service Access
 
@@ -46,7 +47,7 @@ docker compose up -d --build --force-recreate darc-el-ui
 
 ## Pages and Navigation
 
-- Monitor page: `/monitor`
+- Monitor page: `/monitor` (health of every compose service, probed directly by the UI, plus the backend LLM registry)
 - Document page: `/document`
 - Model page: `/model`
 - Analysis page: `/analysis` (Property Analysis), with one page per run at `/analysis/runs/<id>/`

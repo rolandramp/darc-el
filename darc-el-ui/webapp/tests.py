@@ -2,11 +2,12 @@ import json
 from unittest.mock import patch
 
 import httpx
+from django.conf import settings
 from django.http import QueryDict
 from django.test import SimpleTestCase
 from django.urls import reverse
 
-from webapp import analysis_views
+from webapp import analysis_views, health, views
 
 RUN = {
     "id": "run1",
@@ -215,3 +216,92 @@ class PipelinePayloadTest(SimpleTestCase):
         self.assertNotIn("dois", payload)
         self.assertNotIn("model", payload)
         json.dumps(payload)
+
+
+class ServiceHealthTest(SimpleTestCase):
+    def transport(self, handler):
+        real_client = httpx.Client
+
+        def client(timeout=None):
+            return real_client(transport=httpx.MockTransport(handler), timeout=timeout)
+
+        target = patch.object(health.httpx, "Client", client)
+        target.start()
+        self.addCleanup(target.stop)
+
+    def test_classifies_each_service(self):
+        checks = [
+            health.ServiceCheck("Up", "http://up/health"),
+            health.ServiceCheck("Loading", "http://loading/health", profile="gpu"),
+            health.ServiceCheck("Down", "http://down/health"),
+            health.ServiceCheck("Gone", "http://gone/health"),
+            health.ServiceCheck("Optional", "http://optional/health", profile="ocr"),
+        ]
+
+        def handler(request):
+            host = request.url.host
+            if host == "up":
+                return httpx.Response(200, json={"status": "ok"})
+            if host == "loading":
+                return httpx.Response(503, json={"error": {"code": 503, "message": "Loading model"}})
+            if host == "down":
+                return httpx.Response(500, text="boom")
+            raise httpx.ConnectError("refused", request=request)
+
+        self.transport(handler)
+        results = {r.name: r for r in health.check_all(checks)}
+        self.assertEqual(results["Up"].state, "up")
+        self.assertEqual(results["Up"].badge, "status-ok")
+        self.assertEqual(results["Loading"].state, "loading")
+        self.assertEqual(results["Loading"].detail, "Loading model")
+        self.assertEqual(results["Down"].state, "down")
+        self.assertIn("boom", results["Down"].detail)
+        self.assertEqual(results["Gone"].state, "unreachable")
+        self.assertEqual(results["Gone"].badge, "status-fail")
+        self.assertEqual(results["Optional"].state, "not running")
+        self.assertIn("--profile ocr", results["Optional"].detail)
+
+    def test_monitor_page_lists_all_services(self):
+        def handler(request):
+            if request.url.path == "/llm/status":
+                return httpx.Response(200, json={"providers": {}, "models": {}})
+            if request.url.port == 8201:
+                raise httpx.ConnectError("refused", request=request)
+            return httpx.Response(200, json={"status": "ok"})
+
+        self.transport(handler)
+        with patch.object(views.httpx, "Client", health.httpx.Client):
+            response = self.client.get(reverse("monitor"))
+        for check in health.configured_checks():
+            self.assertContains(response, check.name)
+        self.assertContains(response, "5 / 6 up")
+        self.assertContains(response, "unreachable")
+
+
+class VersionDisplayTest(SimpleTestCase):
+    transport = ServiceHealthTest.transport
+
+    def test_monitor_shows_ui_and_backend_versions(self):
+        def handler(request):
+            if request.url.path == "/llm/status":
+                return httpx.Response(200, json={"providers": {}, "models": {}})
+            if request.url.path == "/health" and request.url.port == 8000:
+                return httpx.Response(200, json={"status": "ok", "version": "9.8.7"})
+            return httpx.Response(200, json={"status": "ok"})
+
+        self.transport(handler)
+        with patch.object(views.httpx, "Client", health.httpx.Client):
+            response = self.client.get(reverse("monitor"))
+        self.assertContains(response, "UI version")
+        self.assertContains(response, settings.UI_VERSION)
+        self.assertRegex(settings.UI_VERSION, r"^\d+\.\d+\.\d+")
+        self.assertContains(response, "9.8.7", count=2)  # header and service table
+
+    def test_backend_version_unavailable_when_backend_down(self):
+        def handler(request):
+            raise httpx.ConnectError("refused", request=request)
+
+        self.transport(handler)
+        with patch.object(views.httpx, "Client", health.httpx.Client):
+            response = self.client.get(reverse("monitor"))
+        self.assertContains(response, "unavailable")

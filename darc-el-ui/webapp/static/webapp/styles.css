@@ -17,9 +17,10 @@ body {
 }
 
 .page {
-    max-width: 980px;
+    /* Fluid width: fills the window, capped so lines stay readable on ultrawide screens. */
+    max-width: 1680px;
     margin: 0 auto;
-    padding: 1.25rem 1rem 4rem;
+    padding: 1.25rem clamp(0.75rem, 3vw, 2.5rem) 4rem;
 }
 
 .menu {
@@ -105,8 +106,17 @@ p {
 .grid {
     display: grid;
     gap: 1rem;
-    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    /* min() keeps a single column from overflowing on screens narrower than the minimum. */
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
     margin-top: 1.4rem;
+}
+
+.grid .span-all {
+    grid-column: 1 / -1;
+}
+
+.card {
+    min-width: 0; /* lets tables scroll inside a grid cell instead of widening it */
 }
 
 .card {
@@ -119,6 +129,8 @@ p {
 
 .title-row {
     display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
     justify-content: space-between;
     align-items: center;
     font-weight: 600;
@@ -353,7 +365,7 @@ pre {
 
 .data-table td.wrap {
     word-break: break-word;
-    max-width: 14rem;
+    max-width: clamp(14rem, 25vw, 32rem);
 }
 
 .data-table td.nowrap {
@@ -396,8 +408,47 @@ pre {
         padding-top: 0.9rem;
     }
 
+    h1 {
+        font-size: 1.5rem;
+    }
+
     .menu-links {
         width: 100%;
         margin-left: 0;
+        gap: 0.25rem;
     }
+
+    .menu a {
+        padding: 0.35rem 0.6rem;
+    }
+
+    .card {
+        padding: 0.8rem;
+        border-radius: 12px;
+    }
+
+    /* Key/value rows stack so long values (URLs, model names) do not squeeze the key. */
+    .kv-item {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 0.2rem;
+    }
+
+    .kv-value {
+        text-align: left;
+    }
+
+    .data-table {
+        min-width: 480px;
+    }
+
+    .form-actions .btn {
+        flex: 1 1 auto;
+    }
+}
+
+/* Short key/value facts shown as tiles across the page width. */
+.kv-inline {
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr));
+    margin-top: 0.8rem;
 }

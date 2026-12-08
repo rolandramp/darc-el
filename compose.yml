@@ -41,6 +41,12 @@ services:
     environment:
       - BACKEND_BASE_URL=http://darc-el-backend:8000
       - DJANGO_DEBUG=true
+      # Monitor page health probes (container ports on the compose network).
+      - NEO4J_HEALTH_URL=http://darc-el-neo4j-kg:7474/
+      - EMBED_HEALTH_URL=http://darc-el-embed-backend:8080/health
+      - LLM_HEALTH_URL=http://darc-el-llama-cpp-backend:8080/health
+      - OCR_HEALTH_URL=http://darc-el-ocr-backend:8080/health
+      - OLLAMA_HEALTH_URL=http://darc-el-ollama-backend:11434/
     depends_on:
       darc-el-backend:
         condition: service_started

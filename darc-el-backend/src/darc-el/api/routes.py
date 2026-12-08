@@ -19,6 +19,7 @@ from core.property_analysis import (
     FindingOutcome,
     Rendition,
 )
+from core.version import backend_version
 from fastapi import APIRouter, Body, File, Form, HTTPException, Request, Response, UploadFile
 from pydantic import BaseModel, Field
 from service.analysis_methods import MethodBuilder
@@ -109,11 +110,11 @@ def _resolve_under_root(root_env: str, default_root: str, relative: str, label: 
 @router.get(
     "/health",
     summary="Health check",
-    description="Returns a lightweight service health indicator.",
-    response_description="Service health status.",
+    description="Returns a lightweight service health indicator and the backend version.",
+    response_description="Service health status and version.",
 )
 def health() -> dict[str, str]:
-    return {"status": "ok"}
+    return {"status": "ok", "version": backend_version()}
 
 
 @router.get(

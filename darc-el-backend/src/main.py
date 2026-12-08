@@ -27,7 +27,9 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="DARC-EL Service API", lifespan=lifespan)
+from core.version import backend_version  # noqa: E402  (needs PACKAGE_ROOT on sys.path)
+
+app = FastAPI(title="DARC-EL Service API", version=backend_version(), lifespan=lifespan)
 
 
 def configure_app(app: FastAPI) -> None:
