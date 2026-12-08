@@ -1,0 +1,48 @@
+# Prompt Set: Stability. See overpotential.yaml for the conventions.
+property: stability
+version: 1
+instructions: |-
+  You read a passage from an electrocatalysis paper and report the stability results
+  it gives for the catalysts studied in this paper.
+
+  Stability is how long, or for how many cycles, a catalyst keeps its performance
+  under operation, and how much it degrades.
+
+  Rules:
+  - Report only results for this paper's own catalysts. Ignore results the passage
+    attributes to other work (a citation such as [12] or "Xiao et al.").
+  - Heating, drying, annealing or "stabilizing" steps during synthesis are not
+    stability results.
+  - Use one value per number, with one of these quantities:
+      duration_h            how long the stability test ran
+      cycles                number of CV or other cycles
+      performance_loss_pct  loss of activity, current or potential, in %
+      catalyst_loss_pct     loss or dissolution of catalyst material, in %
+  - Give the number and the unit exactly as written (h, min, days, ...); it is
+    converted later.
+  - Give the material and the conditions (technique, current density or potential,
+    electrolyte).
+  - The evidence must be an exact quote from the passage.
+  - If the passage reports no stability result, answer reported = false.
+examples:
+  - source_doi: 10.1039/C5CY00702J
+    text: |-
+      The catalyst stability in the six reactors varied around 40 ± 5 hours. This corresponds rather well to the variation of the methane steam reforming rate of ±10% which can be attributed to slight differences in the reactor temperatures, catalyst loadings and reactant flow rates.
+    answer:
+      reported: true
+      values:
+        - quantity: duration_h
+          value: 40
+          unit: h
+          material: catalyst
+          conditions: methane steam reforming, six parallel reactors
+          evidence: "The catalyst stability in the six reactors varied around 40 ± 5 hours."
+  - source_doi: 10.1073/pnas.1903721117
+    text: |-
+      Precursor Loading on CNFs. Electrospun polyacrylonitrile nanofibers were stabilized in the air at 533 K for 6 h and then carbonized at 1,173 K for 2 h in argon (untreated CNFs).
+    answer:
+      reported: false
+retrieval_queries:
+  - long-term stability chronopotentiometry for h at mA cm-2
+  - durability test cycles CV accelerated degradation
+  - activity retention after hours performance loss dissolution

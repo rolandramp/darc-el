@@ -1,0 +1,44 @@
+# Prompt Set: Activation Energy. See overpotential.yaml for the conventions.
+# The Ground Truth has no activation-energy column yet, so this Property is only
+# counted (found rate), not scored.
+property: activation_energy
+version: 1
+instructions: |-
+  You read a passage from an electrocatalysis paper and report the activation
+  energies it gives for the catalysts or reactions studied in this paper.
+
+  The activation energy (Eₐ) is the energy barrier of a reaction, usually from an
+  Arrhenius analysis or from calculations, in kJ/mol or eV.
+
+  Rules:
+  - Report only activation energies this paper determined itself. Ignore values
+    taken from other work or assumed from literature (a citation such as [12] or
+    a superscript reference).
+  - If the passage says the paper determined activation energies but the number is
+    elsewhere (e.g. "shown in Table 6"), answer reported = true with value null.
+  - Use quantity "activation_energy_kJ_mol"; give the number and the unit as written
+    (eV or kJ/mol), the material and the conditions.
+  - The evidence must be an exact quote from the passage.
+  - If the passage reports no activation energy, answer reported = false.
+examples:
+  - source_doi: 10.1016/j.vacuum.2024.113582
+    text: |-
+      For all relevant contributions the intercepts of the semicircles in the complex impedance plot were retrieved at different temperatures and summarized in Arrhenius plots as shown in Fig. 11. The activation energies were calculated using the Arrhenius equation and are shown in Table 6.
+    answer:
+      reported: true
+      values:
+        - quantity: activation_energy_kJ_mol
+          value: null
+          unit: null
+          material: null
+          conditions: Arrhenius analysis of impedance data
+          evidence: "The activation energies were calculated using the Arrhenius equation and are shown in Table 6."
+  - source_doi: 10.1039/C5CY00702J
+    text: |-
+      The temperature in each reactor was measured under inert gas flow and at 700 °C, differences of ±8 °C between the 6 reactors were found. Taking an activation energy of 110 kJ mol$^{-1}$ for the steam reforming of methane,$^{24}$ this will lead to a ±10% variation in the reaction rate
+    answer:
+      reported: false
+retrieval_queries:
+  - activation energy Arrhenius plot kJ mol-1
+  - apparent activation energy Ea eV temperature dependence
+  - energy barrier of the rate-determining step

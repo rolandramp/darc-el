@@ -1,0 +1,159 @@
+"""Domain models for Property Analysis. Terms follow GLOSSARY.md at the repo root."""
+
+from __future__ import annotations
+
+from enum import Enum
+
+from pydantic import BaseModel, Field, computed_field, model_validator
+
+
+class Property(str, Enum):
+    """A catalyst characteristic whose reporting the project assesses."""
+
+    OVERPOTENTIAL = "overpotential"
+    ACTIVATION_ENERGY = "activation_energy"
+    STABILITY = "stability"
+    ECONOMIC_VIABILITY = "economic_viability"
+
+
+class AnalysisMethod(str, Enum):
+    PROMPTED = "prompted"
+    RETRIEVAL = "retrieval"
+
+
+class Rendition(str, Enum):
+    """Which Markdown Rendition of a Document is read (matches ExtractionMethod values)."""
+
+    PYPDF = "pypdf"
+    OCR = "ocr"
+
+
+class Quantity(str, Enum):
+    """A measurable value that is reported for a Property, in its normalized unit."""
+
+    OVERPOTENTIAL_MV = "overpotential_mV"
+    ACTIVATION_ENERGY_KJ_MOL = "activation_energy_kJ_mol"
+    DURATION_H = "duration_h"
+    CYCLES = "cycles"
+    PERFORMANCE_LOSS_PCT = "performance_loss_pct"
+    CATALYST_LOSS_PCT = "catalyst_loss_pct"
+
+
+PROPERTY_QUANTITIES: dict[Property, tuple[Quantity, ...]] = {
+    Property.OVERPOTENTIAL: (Quantity.OVERPOTENTIAL_MV,),
+    Property.ACTIVATION_ENERGY: (Quantity.ACTIVATION_ENERGY_KJ_MOL,),
+    Property.STABILITY: (
+        Quantity.DURATION_H,
+        Quantity.CYCLES,
+        Quantity.PERFORMANCE_LOSS_PCT,
+        Quantity.CATALYST_LOSS_PCT,
+    ),
+    # Reported as a qualitative statement, never as a number.
+    Property.ECONOMIC_VIABILITY: (),
+}
+
+# Properties whose reported values are scored against the Ground Truth; the
+# others are scored on whether they are Reported only.
+VALUE_SCORED_PROPERTIES = frozenset({Property.OVERPOTENTIAL, Property.STABILITY})
+
+
+def _check_quantities(prop: Property, quantities: list[Quantity]) -> None:
+    allowed = PROPERTY_QUANTITIES[prop]
+    wrong = [q.value for q in quantities if q not in allowed]
+    if wrong:
+        raise ValueError(
+            f"quantities {wrong} do not belong to property {prop.value}; "
+            f"allowed: {[q.value for q in allowed]}"
+        )
+
+
+# --- What the chat model answers (also the shape of few-shot example answers) ---
+
+
+class AnswerValue(BaseModel):
+    quantity: Quantity
+    value: float | None = None
+    unit: str | None = None
+    material: str | None = None
+    conditions: str | None = None
+    evidence: str = Field(min_length=1, description="Exact quote from the text.")
+
+
+class PropertyAnswer(BaseModel):
+    """One model answer about one Property for one piece of text."""
+
+    reported: bool
+    values: list[AnswerValue] = Field(default_factory=list)
+    statement: str | None = None
+    statement_evidence: str | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "PropertyAnswer":
+        if not self.reported and (self.values or self.statement):
+            raise ValueError("an answer that is not reported must not carry values or a statement")
+        if self.statement and not self.statement_evidence:
+            raise ValueError("a statement needs statement_evidence")
+        return self
+
+    def check_for(self, prop: Property) -> None:
+        _check_quantities(prop, [v.quantity for v in self.values])
+
+    def evidence_quotes(self) -> list[str]:
+        quotes = [v.evidence for v in self.values]
+        if self.statement_evidence:
+            quotes.append(self.statement_evidence)
+        return quotes
+
+
+# --- What the system keeps after checking the answers ---
+
+
+class Evidence(BaseModel):
+    quote: str
+    page: int | None = None
+    verified: bool = Field(
+        default=False, description="The quote was found verbatim in the text the model was shown."
+    )
+
+
+class PropertyValue(BaseModel):
+    quantity: Quantity
+    value: float | None = None
+    unit: str | None = None
+    normalized_value: float | None = Field(
+        default=None, description="value converted to the quantity's normalized unit."
+    )
+    material: str | None = None
+    conditions: str | None = None
+    evidence: Evidence
+
+
+class Statement(BaseModel):
+    text: str
+    evidence: Evidence
+
+
+class PropertyFinding(BaseModel):
+    """The result for one Property in one Document."""
+
+    doi: str
+    property: Property
+    reported: bool
+    values: list[PropertyValue] = Field(default_factory=list)
+    statement: Statement | None = None
+
+    @model_validator(mode="after")
+    def _consistent(self) -> "PropertyFinding":
+        if not self.reported and (self.values or self.statement):
+            raise ValueError("a finding that is not reported must not carry values or a statement")
+        _check_quantities(self.property, [v.quantity for v in self.values])
+        return self
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def verified(self) -> bool:
+        """Every evidence quote was found in the source text."""
+        evidences = [v.evidence for v in self.values]
+        if self.statement:
+            evidences.append(self.statement.evidence)
+        return all(e.verified for e in evidences)

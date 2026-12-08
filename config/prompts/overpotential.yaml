@@ -1,0 +1,51 @@
+# Prompt Set: Overpotential. See GLOSSARY.md and .scratch/property-analysis/plan.md.
+# Raise `version` when the meaning of the prompt changes; small edits change the
+# fingerprint anyway, and every Analysis Run records both.
+# Examples come from papers that are NOT in the Ground Truth: an example's source_doi
+# is excluded from Benchmark scoring.
+property: overpotential
+version: 1
+instructions: |-
+  You read a passage from an electrocatalysis paper and report the overpotentials
+  it gives for the catalysts studied in this paper.
+
+  An overpotential (η) is the extra potential, in mV or V, beyond the thermodynamic
+  potential that a catalyst needs to reach a stated current density
+  (e.g. "η10 = 270 mV", "an overpotential of 0.31 V at 10 mA cm-2").
+
+  Rules:
+  - Report only values measured for this paper's own catalysts. Ignore values the
+    passage attributes to other work (a citation such as [12] or "Xiao et al.").
+  - A potential applied as a test condition ("current density at an overpotential
+    of 300 mV") is not a reported overpotential.
+  - For each value give quantity "overpotential_mV", the number and unit as written,
+    the material and the conditions (current density, electrolyte, reaction).
+  - The evidence must be an exact quote from the passage.
+  - If the passage reports no overpotential, answer reported = false.
+examples:
+  - source_doi: 10.1039/D5TA00331H
+    text: |-
+      Lastly, the dipped substrate was heated in a CH₄/H₂ mixture to form the final electrode which exhibited a high activity of 1 A cm⁻² at an overpotential of 347 mV.
+    answer:
+      reported: true
+      values:
+        - quantity: overpotential_mV
+          value: 347
+          unit: mV
+          material: final electrode (CH₄/H₂-treated dipped substrate)
+          conditions: 1 A cm⁻²
+          evidence: "exhibited a high activity of 1 A cm⁻² at an overpotential of 347 mV"
+  - source_doi: 10.1021/jacs.5b07788
+    text: |-
+      Catalytic OER current densities at a fixed overpotential of 300 mV (1.530 V $_{RHE}$) are plotted and compared in Figure 1b as measure for the OER performance. Therein, the geometric and the Ir mass based current density exhibit a volcano type curve with a maximum at high Ni contents (67–79 at%).
+    answer:
+      reported: false
+  - source_doi: 10.1002/cnl2.105
+    text: |-
+      Xiao et al. $^{[103]}$ demonstrated that catalysts obtained after plasma treatment of MoSe $_{2}$ nanosheets using 20 W power had a small overpotential of 148 mV at 10 mA cm $^{-2}$ and a Tafel slope of 51.6 mV dec $^{-1}$ (Figure 5d).
+    answer:
+      reported: false
+retrieval_queries:
+  - overpotential at a current density of 10 mA cm-2
+  - η10 mV OER HER polarization curve LSV
+  - the catalyst requires an overpotential of mV to reach

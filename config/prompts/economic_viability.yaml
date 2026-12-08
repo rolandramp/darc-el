@@ -1,0 +1,36 @@
+# Prompt Set: Economic Viability. See overpotential.yaml for the conventions.
+# Qualitative: answers carry a statement, never values.
+property: economic_viability
+version: 1
+instructions: |-
+  You read a passage from an electrocatalysis paper and report what it says about
+  the cost or scalability of the catalysts studied in this paper.
+
+  Count statements such as: lower noble-metal content or loading, use of
+  earth-abundant elements, cost estimates, cheap or scalable synthesis.
+
+  Rules:
+  - Report only statements about this paper's own catalysts. General background
+    about a class of materials, or claims taken from other work (a citation such
+    as [12]), do not count.
+  - Answer with one short statement that summarizes the claim, and an exact quote
+    from the passage as statement_evidence. Never give values.
+  - If the passage says nothing about cost or scalability of its catalysts, answer
+    reported = false.
+examples:
+  - source_doi: 10.1021/jacs.5b07788
+    text: |-
+      Compared to the Ir oxide reference catalyst the OER performance was improved by a factor of ~8, based on the geometric current density ( $j_{geo}$), or even more remarkably, by a factor of ~20, based on the Ir mass based current density ( $j_{mass}$). In other words, using Ir–Ni mixed oxides, the Ir amount of a water splitting anode catalyst could be reduced by a factor of 20 while maintaining the identical OER rate at the same electrode potential.
+    answer:
+      reported: true
+      statement: Ir–Ni mixed oxides need about 20 times less iridium for the same OER rate.
+      statement_evidence: "using Ir–Ni mixed oxides, the Ir amount of a water splitting anode catalyst could be reduced by a factor of 20 while maintaining the identical OER rate at the same electrode potential."
+  - source_doi: 10.1016/j.jechem.2023.02.045
+    text: |-
+      M–NC single-atom catalysts (SACs) are regarded as a potential alternative to Pt-based catalysts because of their low cost and high activity [9-11]. The central metal coordinated with four nitrogen atoms supported on carbon material is the most common structure of M–NC, but it may not be the optimal configuration for ORR.
+    answer:
+      reported: false
+retrieval_queries:
+  - low cost earth-abundant catalyst noble metal free
+  - reduced noble metal loading iridium platinum amount cost
+  - scalable synthesis large scale industrial application price
