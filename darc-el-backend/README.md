@@ -300,9 +300,17 @@ retrieval_queries:          # search texts for the retrieval method
   - long-term stability chronopotentiometry for h at mA cm-2
 ```
 
+`source_doi: null` marks a constructed example, written to show a pattern that no
+unlabelled paper contains; it must be given explicitly. Economic Viability examples
+carry an `assessment` (`cost or price figure`, `cost comparison`,
+`precious-metal saving` or `none`): the model has to classify its answer the same way,
+and `none` always means not reported.
+
 Loading checks every example: its answer must fit the Property, and each `evidence`
 must be a quote from its `text`. A run records `v<version>+<content hash>`, so **any**
-edit to the file gives new Findings instead of reusing stored ones. Take examples from
+edit to the file gives new Findings instead of reusing stored ones. The hash also covers
+`ANSWER_FORMAT` (`core/property_analysis.py`), the version of how prompts are put to
+the model. Take examples from
 papers that are *not* in the Ground Truth, or that paper is dropped from the Benchmark.
 
 ### Tailoring a prompt (the trial loop)

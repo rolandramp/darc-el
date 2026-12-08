@@ -7,7 +7,13 @@ import re
 from typing import Any
 
 from core.completion_text import extract_completion_text
-from core.property_analysis import PROPERTY_QUANTITIES, Property, PropertyAnswer
+from core.property_analysis import (
+    ECONOMIC_ASSESSMENTS,
+    NO_ASSESSMENT,
+    PROPERTY_QUANTITIES,
+    Property,
+    PropertyAnswer,
+)
 from pydantic import ValidationError
 from service.prompt_set_service import PromptSet
 
@@ -22,10 +28,11 @@ class AskError(RuntimeError):
 def answer_schema(prop: Property) -> dict[str, Any]:
     """JSON schema of a PropertyAnswer, narrowed to the Property's own quantities.
 
-    Evidence comes first in each value, so the model quotes before it reads a number off.
+    Evidence comes first in each value, so the model quotes before it reads a number off,
+    and `reported` comes last, so it is decided after the evidence is written down.
     """
     quantities = PROPERTY_QUANTITIES[prop]
-    properties: dict[str, Any] = {"reported": {"type": "boolean"}}
+    properties: dict[str, Any] = {}
     if quantities:
         properties["values"] = {
             "type": "array",
@@ -46,6 +53,8 @@ def answer_schema(prop: Property) -> dict[str, Any]:
     else:
         properties["statement_evidence"] = _NULLABLE_STRING
         properties["statement"] = _NULLABLE_STRING
+        properties["assessment"] = {"type": "string", "enum": list(ECONOMIC_ASSESSMENTS)}
+    properties["reported"] = {"type": "boolean"}
     return {
         "type": "object",
         "properties": properties,
@@ -55,7 +64,7 @@ def answer_schema(prop: Property) -> dict[str, Any]:
 
 
 def _example_json(answer: PropertyAnswer, prop: Property) -> str:
-    data: dict[str, Any] = {"reported": answer.reported}
+    data: dict[str, Any] = {}
     if PROPERTY_QUANTITIES[prop]:
         data["values"] = [
             {
@@ -71,6 +80,8 @@ def _example_json(answer: PropertyAnswer, prop: Property) -> str:
     else:
         data["statement_evidence"] = answer.statement_evidence
         data["statement"] = answer.statement
+        data["assessment"] = answer.assessment or NO_ASSESSMENT
+    data["reported"] = answer.reported
     return json.dumps(data, ensure_ascii=False)
 
 
@@ -104,6 +115,9 @@ def parse_answer(raw: str, prop: Property) -> PropertyAnswer:
         raise ValueError(f"answer is not JSON: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError("answer is not a JSON object")
+    if data.get("assessment") == NO_ASSESSMENT:
+        # The classification wins over a statement: "none" means not reported.
+        data.update(reported=False, statement=None, statement_evidence=None)
     # Small models often say reported=false and still list what they found:
     # the content wins over the flag.
     if data.get("values") or data.get("statement"):
@@ -127,7 +141,7 @@ class PropertyAsker:
         client: Any,
         model: str,
         temperature: float = 0.0,
-        max_tokens: int = 1024,
+        max_tokens: int = 2048,
         use_json_schema: bool = True,
         retries: int = 1,
     ) -> None:

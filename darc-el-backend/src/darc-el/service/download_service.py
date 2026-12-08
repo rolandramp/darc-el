@@ -47,17 +47,20 @@ class ZoteroDownloadService(BaseModel):
         library_id = str(
             request_data.get("library_id") or os.getenv("ZOTERO_LIBRARY_ID", "")
         ).strip()
-        api_key = str(
-            request_data.get("api_key") or os.getenv("ZOTERO_API_KEY", "")
-        ).strip()
-        library_type = str(
-            request_data.get("library_type")
-            or os.getenv("ZOTERO_LIBRARY_TYPE", "group")
-        ).strip() or "group"
-        output_file = str(
-            request_data.get("output_file")
-            or os.getenv("ZOTERO_OUTPUT_FILE", "zotero_group_items.json")
-        ).strip() or "zotero_group_items.json"
+        api_key = str(request_data.get("api_key") or os.getenv("ZOTERO_API_KEY", "")).strip()
+        library_type = (
+            str(
+                request_data.get("library_type") or os.getenv("ZOTERO_LIBRARY_TYPE", "group")
+            ).strip()
+            or "group"
+        )
+        output_file = (
+            str(
+                request_data.get("output_file")
+                or os.getenv("ZOTERO_OUTPUT_FILE", "zotero_group_items.json")
+            ).strip()
+            or "zotero_group_items.json"
+        )
 
         if not library_id:
             raise ValueError("Missing Zotero library ID")

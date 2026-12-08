@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 from core.doi import normalize_doi
-from core.property_analysis import Property, PropertyAnswer
+from core.property_analysis import ANSWER_FORMAT, Property, PropertyAnswer
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 PROMPTS_DIR_ENV = "PROMPTS_DIR"
@@ -26,16 +26,19 @@ def _squash(text: str) -> str:
 
 
 class FewShotExample(BaseModel):
-    source_doi: str = Field(
-        description="Document the example text comes from; it is excluded from Benchmark scoring."
+    source_doi: str | None = Field(
+        description=(
+            "Document the example text comes from; it is excluded from Benchmark scoring. "
+            "Must be given explicitly: null marks a constructed example that quotes no paper."
+        )
     )
     text: str = Field(min_length=1)
     answer: PropertyAnswer
 
     @field_validator("source_doi")
     @classmethod
-    def _normalize(cls, value: str) -> str:
-        return normalize_doi(value)
+    def _normalize(cls, value: str | None) -> str | None:
+        return None if value is None else normalize_doi(value)
 
 
 class PromptSet(BaseModel):
@@ -51,6 +54,12 @@ class PromptSet(BaseModel):
     def _examples_fit(self) -> "PromptSet":
         for number, example in enumerate(self.examples, start=1):
             example.answer.check_for(self.property)
+            if (
+                self.property is Property.ECONOMIC_VIABILITY
+                and example.answer.reported
+                and not example.answer.assessment
+            ):
+                raise ValueError(f"example {number}: a reported example needs an assessment")
             text = _squash(example.text)
             for quote in example.answer.evidence_quotes():
                 if _squash(quote) not in text:
@@ -61,14 +70,15 @@ class PromptSet(BaseModel):
 
     def fingerprint(self) -> str:
         """Hash of the content, so a run records exactly which prompt it used."""
-        canonical = json.dumps(self.model_dump(mode="json"), sort_keys=True, ensure_ascii=False)
+        content = self.model_dump(mode="json") | {"answer_format": ANSWER_FORMAT}
+        canonical = json.dumps(content, sort_keys=True, ensure_ascii=False)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
 
     def version_tag(self) -> str:
         return f"v{self.version}+{self.fingerprint()}"
 
     def excluded_dois(self) -> set[str]:
-        return {example.source_doi for example in self.examples}
+        return {example.source_doi for example in self.examples if example.source_doi}
 
 
 def load_prompt_set(path: str | Path) -> PromptSet:

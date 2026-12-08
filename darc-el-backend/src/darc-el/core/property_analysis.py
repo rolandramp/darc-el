@@ -8,6 +8,23 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, computed_field, model_validator
 
+# Version of how a Prompt Set is put to the model (message layout, JSON schema, field
+# order). It is part of every Prompt Set's fingerprint, so changing the format gives
+# new Findings instead of reusing ones asked the old way.
+# 2: `reported` moved after the evidence; Economic Viability answers classify the
+#    assessment first (ECONOMIC_ASSESSMENTS).
+ANSWER_FORMAT = 2
+
+# What an Economic Viability answer rests on. "none" means not reported, whatever
+# else the answer says: small models otherwise call any good result "viable".
+NO_ASSESSMENT = "none"
+ECONOMIC_ASSESSMENTS = (
+    "cost or price figure",
+    "cost comparison",
+    "precious-metal saving",
+    NO_ASSESSMENT,
+)
+
 
 class Property(str, Enum):
     """A catalyst characteristic whose reporting the project assesses."""
@@ -88,9 +105,17 @@ class PropertyAnswer(BaseModel):
     values: list[AnswerValue] = Field(default_factory=list)
     statement: str | None = None
     statement_evidence: str | None = None
+    assessment: str | None = Field(
+        default=None,
+        description="Economic Viability only: what the statement rests on (ECONOMIC_ASSESSMENTS).",
+    )
 
     @model_validator(mode="after")
     def _consistent(self) -> "PropertyAnswer":
+        if self.assessment is not None and self.assessment not in ECONOMIC_ASSESSMENTS:
+            raise ValueError(f"assessment must be one of {', '.join(ECONOMIC_ASSESSMENTS)}")
+        if self.reported and self.assessment == NO_ASSESSMENT:
+            raise ValueError(f"a reported answer cannot have assessment {NO_ASSESSMENT!r}")
         if not self.reported and (self.values or self.statement):
             raise ValueError("an answer that is not reported must not carry values or a statement")
         if self.statement and not self.statement_evidence:

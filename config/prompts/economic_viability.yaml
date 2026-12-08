@@ -1,22 +1,40 @@
 # Prompt Set: Economic Viability. See overpotential.yaml for the conventions.
 # Qualitative: answers carry a statement, never values.
+#
+# v2: only an actual assessment of cost counts (cost figure, cost comparison,
+# quantified saving of precious metal). Motivating adjectives such as "low-cost",
+# "earth-abundant" or "scalable" do not: v1 reported them for every paper, while
+# the Ground Truth reports Economic Viability for none.
 property: economic_viability
-version: 1
+version: 2
 instructions: |-
-  You read a passage from an electrocatalysis paper and report what it says about
-  the cost or scalability of the catalysts studied in this paper.
+  You read a passage from an electrocatalysis paper and decide whether the paper
+  assesses the economic viability of the catalysts it studies.
 
-  Count statements such as: lower noble-metal content or loading, use of
-  earth-abundant elements, cost estimates, cheap or scalable synthesis.
+  It counts only if the passage gives an actual assessment:
+  - a cost or price figure (e.g. $ per kg, $ per kW, cost per m² of electrode),
+  - a techno-economic analysis or a cost comparison with a reference catalyst, or
+  - a quantified saving of precious metal ("20 times less iridium for the same
+    current").
+
+  It does not count:
+  - adjectives that motivate the work or describe a class of materials: "low-cost",
+    "cheap", "inexpensive", "earth-abundant", "noble-metal-free", "facile", "simple",
+    "scalable", even when used for the paper's own catalyst;
+  - statements about activity, overpotential, stability or durability, however
+    good they are;
+  - claims taken from other work (a citation such as [12]).
 
   Rules:
-  - Report only statements about this paper's own catalysts. General background
-    about a class of materials, or claims taken from other work (a citation such
-    as [12]), do not count.
-  - Answer with one short statement that summarizes the claim, and an exact quote
-    from the passage as statement_evidence. Never give values.
-  - If the passage says nothing about cost or scalability of its catalysts, answer
-    reported = false.
+  - Classify the passage with "assessment": "cost or price figure", "cost
+    comparison", "precious-metal saving", or "none". Choose "none" unless the
+    passage contains one of the first three; then reported is false, whatever else
+    the passage claims.
+  - Answer with one short statement that summarizes the assessment, and a quote
+    copied character for character from the passage as statement_evidence. Never
+    give values.
+  - If the passage makes no such assessment, answer reported = false. Most papers
+    make none.
 examples:
   - source_doi: 10.1021/jacs.5b07788
     text: |-
@@ -24,13 +42,34 @@ examples:
     answer:
       reported: true
       statement: Ir–Ni mixed oxides need about 20 times less iridium for the same OER rate.
-      statement_evidence: "using Ir–Ni mixed oxides, the Ir amount of a water splitting anode catalyst could be reduced by a factor of 20 while maintaining the identical OER rate at the same electrode potential."
+      assessment: precious-metal saving
+      statement_evidence: "the Ir amount of a water splitting anode catalyst could be reduced by a factor of 20 while maintaining the identical OER rate"
+  - source_doi: null
+    text: |-
+      Owing to its low cost and the facile, scalable synthesis, the earth-abundant NiFe-LDH/NF electrode is a promising anode for alkaline water electrolysis. It delivers 500 mA cm⁻² at 1.62 V and operates stably for 200 h.
+    answer:
+      reported: false
+  - source_doi: 10.1002/aenm.202505497
+    text: |-
+      As a result, the optimized Ru₀.₂₀(Ir, Fe, Co, Ni)₀.₈₀ catalyst exhibits excellent OER activity, showing an average overpotential of ~237 mV at 10 mA cm⁻². Simultaneously, the catalyst stability is also improved; the optimized system shows an activity decay rate of only about 1.1 mV h⁻¹ after 24 h of continuous operation.
+    answer:
+      reported: false
+  - source_doi: 10.1002/cnl2.105
+    text: |-
+      The MnFeCoNi-based catalyst exhibits a current density of 10 mA cm⁻² at a low overpotential of 302 mV and a small Tafel slope of 83.7 mV dec⁻¹, which is comparable to that of RuO₂.
+    answer:
+      reported: false
+  - source_doi: 10.1021/acselectrochem.5c00440
+    text: |-
+      A simple, scalable, and inexpensive way to synthesize various multicomponent metal oxide composition gradients at atmospheric pressure is enabled by combinatorial spray pyrolysis.
+    answer:
+      reported: false
   - source_doi: 10.1016/j.jechem.2023.02.045
     text: |-
       M–NC single-atom catalysts (SACs) are regarded as a potential alternative to Pt-based catalysts because of their low cost and high activity [9-11]. The central metal coordinated with four nitrogen atoms supported on carbon material is the most common structure of M–NC, but it may not be the optimal configuration for ORR.
     answer:
       reported: false
 retrieval_queries:
-  - low cost earth-abundant catalyst noble metal free
-  - reduced noble metal loading iridium platinum amount cost
-  - scalable synthesis large scale industrial application price
+  - cost estimate price per kg of catalyst electrode USD
+  - techno-economic analysis cost comparison with commercial noble metal catalyst
+  - reduced amount of iridium platinum noble metal loading by a factor

@@ -86,7 +86,7 @@ class PromptTrialServiceTest(TrialFixture):
         )
         self.assertEqual(result.doi, "10.1039/d3mh02090h")
         self.assertEqual(result.model, "default-model")
-        self.assertRegex(result.prompt_version, r"^v1\+")
+        self.assertRegex(result.prompt_version, r"^v\d+\+[0-9a-f]{12}$")
         self.assertEqual(result.back_matter_from, 4)
         self.assertEqual([p.page for p in result.pages], [1, 2, 3])
         self.assertTrue(result.finding.reported)

@@ -47,7 +47,9 @@ class DocumentService(BaseModel):
         "text/plain": "text",
     }
 
-    def ingest_upload(self, file_name: str, content_type: str | None, data: bytes) -> DocumentIngestionRecord:
+    def ingest_upload(
+        self, file_name: str, content_type: str | None, data: bytes
+    ) -> DocumentIngestionRecord:
         detected_type = self._detect_type(file_name, content_type)
         metadata: dict[str, Any]
         text: str
@@ -60,12 +62,16 @@ class DocumentService(BaseModel):
         elif detected_type == "text":
             metadata, text, parser_name = self._parse_text(file_name, data)
         else:  # pragma: no cover - guarded by supported_types
-            raise UnsupportedDocumentTypeError(f"Unsupported document type: {content_type or file_name}")
+            raise UnsupportedDocumentTypeError(
+                f"Unsupported document type: {content_type or file_name}"
+            )
 
         chunks = self._chunk_text(text)
         return DocumentIngestionRecord(
             file_name=file_name,
-            content_type=content_type or mimetypes.guess_type(file_name)[0] or "application/octet-stream",
+            content_type=content_type
+            or mimetypes.guess_type(file_name)[0]
+            or "application/octet-stream",
             source_type=detected_type,
             metadata=metadata,
             text=text,
@@ -101,7 +107,9 @@ class DocumentService(BaseModel):
         if suffix in {".txt", ".text"}:
             return "text"
 
-        raise UnsupportedDocumentTypeError(f"Unsupported document type: {content_type or file_name}")
+        raise UnsupportedDocumentTypeError(
+            f"Unsupported document type: {content_type or file_name}"
+        )
 
     def _parse_pdf(self, data: bytes) -> tuple[dict[str, Any], str, str]:
         metadata, page_texts = self.extract_pdf_pages(data)
@@ -150,16 +158,27 @@ class DocumentService(BaseModel):
 
     def _parse_text(self, file_name: str, data: bytes) -> tuple[dict[str, Any], str, str]:
         text = data.decode("utf-8", errors="replace")
-        return {"encoding": "utf-8", "file_extension": Path(file_name).suffix.lower()}, text, "utf-8-text"
+        return (
+            {"encoding": "utf-8", "file_extension": Path(file_name).suffix.lower()},
+            text,
+            "utf-8-text",
+        )
 
-    def _chunk_text(self, text: str, chunk_size: int = 1200, overlap: int = 150) -> list[DocumentChunk]:
+    def _chunk_text(
+        self, text: str, chunk_size: int = 1200, overlap: int = 150
+    ) -> list[DocumentChunk]:
         return [
             DocumentChunk(index=index, text=piece)
             for index, piece in enumerate(chunk_text(text, chunk_size, overlap))
         ]
 
     def _stringify_metadata(self, metadata: dict[str, Any]) -> dict[str, Any]:
-        return {key: (value if isinstance(value, (str, int, float, bool)) or value is None else str(value)) for key, value in metadata.items()}
+        return {
+            key: (
+                value if isinstance(value, (str, int, float, bool)) or value is None else str(value)
+            )
+            for key, value in metadata.items()
+        }
 
     def _docx_properties(self, document: Any) -> dict[str, Any]:
         properties = getattr(document, "core_properties", None)
@@ -170,8 +189,12 @@ class DocumentService(BaseModel):
             "title": getattr(properties, "title", None),
             "subject": getattr(properties, "subject", None),
             "keywords": getattr(properties, "keywords", None),
-            "created": getattr(properties, "created", None).isoformat() if getattr(properties, "created", None) else None,
-            "modified": getattr(properties, "modified", None).isoformat() if getattr(properties, "modified", None) else None,
+            "created": getattr(properties, "created", None).isoformat()
+            if getattr(properties, "created", None)
+            else None,
+            "modified": getattr(properties, "modified", None).isoformat()
+            if getattr(properties, "modified", None)
+            else None,
         }
 
     def to_payload(self, record: DocumentIngestionRecord) -> dict[str, Any]:

@@ -2,27 +2,73 @@
 # Raise `version` when the meaning of the prompt changes; small edits change the
 # fingerprint anyway, and every Analysis Run records both.
 # Examples come from papers that are NOT in the Ground Truth: an example's source_doi
-# is excluded from Benchmark scoring.
+# is excluded from Benchmark scoring. `source_doi: null` marks a constructed example.
+#
+# v2: report every catalyst the paper measured, including controls, bare substrates
+# and commercial references (the Ground Truth records them all), one value per
+# material, reaction and current density; shorter verbatim evidence.
 property: overpotential
-version: 1
+version: 2
 instructions: |-
-  You read a passage from an electrocatalysis paper and report the overpotentials
-  it gives for the catalysts studied in this paper.
+  You read a passage from an electrocatalysis paper and report every overpotential
+  it gives for catalysts measured in this paper.
 
   An overpotential (η) is the extra potential, in mV or V, beyond the thermodynamic
   potential that a catalyst needs to reach a stated current density
   (e.g. "η10 = 270 mV", "an overpotential of 0.31 V at 10 mA cm-2").
 
   Rules:
-  - Report only values measured for this paper's own catalysts. Ignore values the
-    passage attributes to other work (a citation such as [12] or "Xiao et al.").
+  - Report every material the authors measured themselves: the main catalyst, but
+    also the comparison samples, controls, bare substrates (e.g. nickel foam, carbon
+    cloth) and commercial references (e.g. RuO₂, IrO₂, Pt/C).
+  - Give one value per material, reaction (OER or HER) and current density. When a
+    sentence lists several materials ("lower than A (300 mV), B (320 mV) and C
+    (410 mV)"), give a separate value for each of them.
+  - Ignore values the passage attributes to other work: a citation such as [12] or
+    a superscript reference, "Xiao et al.", or a comparison with literature values.
   - A potential applied as a test condition ("current density at an overpotential
-    of 300 mV") is not a reported overpotential.
+    of 300 mV") is not a reported overpotential. Tafel slopes (mV dec⁻¹) are not
+    overpotentials.
+  - Every value needs a number written in the passage. A figure caption or a
+    sentence that only refers to curves ("LSV curves of A, B and C") is not a value.
   - For each value give quantity "overpotential_mV", the number and unit as written,
-    the material and the conditions (current density, electrolyte, reaction).
-  - The evidence must be an exact quote from the passage.
+    the material as named in the passage and the conditions (current density,
+    reaction, electrolyte).
+  - The evidence is copied from the passage, character for character: a short span
+    (about 5 to 25 words) that contains the number. Do not rephrase, reorder or
+    shorten it, do not join separate sentences, and keep symbols as written.
   - If the passage reports no overpotential, answer reported = false.
 examples:
+  - source_doi: null
+    text: |-
+      As shown in Fig. 4a, the NiMoP/CC electrode needs an overpotential of only 245 mV to reach 100 mA cm⁻² in 1.0 M KOH, which is lower than those of MoP/CC (η100 = 301 mV), bare CC (η100 = 486 mV) and commercial RuO₂/CC (η100 = 352 mV). Its Tafel slope of 48 mV dec⁻¹ is also the smallest.
+    answer:
+      reported: true
+      values:
+        - quantity: overpotential_mV
+          value: 245
+          unit: mV
+          material: NiMoP/CC
+          conditions: OER, 100 mA cm⁻², 1.0 M KOH
+          evidence: "needs an overpotential of only 245 mV to reach 100 mA cm⁻²"
+        - quantity: overpotential_mV
+          value: 301
+          unit: mV
+          material: MoP/CC
+          conditions: OER, 100 mA cm⁻², 1.0 M KOH
+          evidence: "MoP/CC (η100 = 301 mV)"
+        - quantity: overpotential_mV
+          value: 486
+          unit: mV
+          material: bare CC
+          conditions: OER, 100 mA cm⁻², 1.0 M KOH
+          evidence: "bare CC (η100 = 486 mV)"
+        - quantity: overpotential_mV
+          value: 352
+          unit: mV
+          material: commercial RuO₂/CC
+          conditions: OER, 100 mA cm⁻², 1.0 M KOH
+          evidence: "commercial RuO₂/CC (η100 = 352 mV)"
   - source_doi: 10.1039/D5TA00331H
     text: |-
       Lastly, the dipped substrate was heated in a CH₄/H₂ mixture to form the final electrode which exhibited a high activity of 1 A cm⁻² at an overpotential of 347 mV.
@@ -34,7 +80,7 @@ examples:
           unit: mV
           material: final electrode (CH₄/H₂-treated dipped substrate)
           conditions: 1 A cm⁻²
-          evidence: "exhibited a high activity of 1 A cm⁻² at an overpotential of 347 mV"
+          evidence: "1 A cm⁻² at an overpotential of 347 mV"
   - source_doi: 10.1021/jacs.5b07788
     text: |-
       Catalytic OER current densities at a fixed overpotential of 300 mV (1.530 V $_{RHE}$) are plotted and compared in Figure 1b as measure for the OER performance. Therein, the geometric and the Ir mass based current density exhibit a volcano type curve with a maximum at high Ni contents (67–79 at%).
@@ -49,3 +95,4 @@ retrieval_queries:
   - overpotential at a current density of 10 mA cm-2
   - η10 mV OER HER polarization curve LSV
   - the catalyst requires an overpotential of mV to reach
+  - lower than those of commercial RuO2 Pt/C and the bare substrate mV

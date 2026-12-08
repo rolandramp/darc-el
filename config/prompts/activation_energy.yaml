@@ -1,8 +1,12 @@
 # Prompt Set: Activation Energy. See overpotential.yaml for the conventions.
 # The Ground Truth has no activation-energy column yet, so this Property is only
 # counted (found rate), not scored.
+#
+# v2: only values the passage itself calls an activation energy or a kinetic
+# energy barrier; v1 also took Gibbs free energies, Tafel slopes and desorption
+# temperatures. Shorter verbatim evidence.
 property: activation_energy
-version: 1
+version: 2
 instructions: |-
   You read a passage from an electrocatalysis paper and report the activation
   energies it gives for the catalysts or reactions studied in this paper.
@@ -11,6 +15,10 @@ instructions: |-
   Arrhenius analysis or from calculations, in kJ/mol or eV.
 
   Rules:
+  - Report a value only if the passage itself calls it an activation energy, Eₐ or
+    a (kinetic) energy barrier. Gibbs free energy changes (ΔG) of reaction steps,
+    adsorption or binding energies, formation energies, d-band centres, Tafel slopes
+    and desorption temperatures are not activation energies.
   - Report only activation energies this paper determined itself. Ignore values
     taken from other work or assumed from literature (a citation such as [12] or
     a superscript reference).
@@ -18,7 +26,9 @@ instructions: |-
     elsewhere (e.g. "shown in Table 6"), answer reported = true with value null.
   - Use quantity "activation_energy_kJ_mol"; give the number and the unit as written
     (eV or kJ/mol), the material and the conditions.
-  - The evidence must be an exact quote from the passage.
+  - The evidence is copied from the passage, character for character: a short span
+    (about 5 to 25 words) that contains the value. Do not rephrase, reorder or
+    shorten it, do not join separate sentences, and keep symbols as written.
   - If the passage reports no activation energy, answer reported = false.
 examples:
   - source_doi: 10.1016/j.vacuum.2024.113582
@@ -36,6 +46,16 @@ examples:
   - source_doi: 10.1039/C5CY00702J
     text: |-
       The temperature in each reactor was measured under inert gas flow and at 700 °C, differences of ±8 °C between the 6 reactors were found. Taking an activation energy of 110 kJ mol$^{-1}$ for the steam reforming of methane,$^{24}$ this will lead to a ±10% variation in the reaction rate
+    answer:
+      reported: false
+  - source_doi: 10.1016/j.fuel.2025.137940
+    text: |-
+      The free energies (ΔG) of the various reaction intermediates in the NORR pathway are calculated using the computational hydrogen electrode (CHE) method [40].
+    answer:
+      reported: false
+  - source_doi: null
+    text: |-
+      For FeCoOOH, the highest energy demand is associated with the O* → OOH* step, with a free energy change of 1.62 eV, compared with 1.85 eV for CoOOH.
     answer:
       reported: false
 retrieval_queries:

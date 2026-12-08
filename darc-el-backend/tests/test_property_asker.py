@@ -43,7 +43,13 @@ class AnswerSchemaTest(unittest.TestCase):
 
     def test_economic_viability_has_statement_not_values(self):
         schema = answer_schema(Property.ECONOMIC_VIABILITY)
-        self.assertEqual(set(schema["required"]), {"reported", "statement", "statement_evidence"})
+        self.assertEqual(
+            schema["required"], ["statement_evidence", "statement", "assessment", "reported"]
+        )
+
+    def test_reported_comes_after_the_evidence(self):
+        schema = answer_schema(Property.OVERPOTENTIAL)
+        self.assertEqual(schema["required"], ["values", "reported"])
 
 
 class BuildMessagesTest(unittest.TestCase):
@@ -56,10 +62,33 @@ class BuildMessagesTest(unittest.TestCase):
         self.assertIn("PAGE TEXT", messages[-1]["content"])
         first_answer = json.loads(messages[2]["content"])
         self.assertTrue(first_answer["reported"])
-        self.assertEqual(first_answer["values"][0]["value"], 347)
+        example = OVERPOTENTIAL.examples[0].answer
+        self.assertEqual(first_answer["values"][0]["value"], example.values[0].value)
 
 
 class ParseAnswerTest(unittest.TestCase):
+    def test_no_assessment_means_not_reported(self):
+        raw = {
+            "statement_evidence": "an overpotential of only 195 mV",
+            "statement": "Low overpotential, so economically viable.",
+            "assessment": "none",
+            "reported": True,
+        }
+        answer = parse_answer(json.dumps(raw), Property.ECONOMIC_VIABILITY)
+        self.assertFalse(answer.reported)
+        self.assertIsNone(answer.statement)
+
+    def test_assessment_keeps_a_statement(self):
+        raw = {
+            "statement_evidence": "costs 12 $ per m²",
+            "statement": "Electrode material costs 12 $ per m².",
+            "assessment": "cost or price figure",
+            "reported": True,
+        }
+        answer = parse_answer(json.dumps(raw), Property.ECONOMIC_VIABILITY)
+        self.assertTrue(answer.reported)
+        self.assertEqual(answer.assessment, "cost or price figure")
+
     def test_plain_json(self):
         answer = parse_answer(json.dumps(GOOD), Property.OVERPOTENTIAL)
         self.assertEqual(answer.values[0].quantity, Quantity.OVERPOTENTIAL_MV)

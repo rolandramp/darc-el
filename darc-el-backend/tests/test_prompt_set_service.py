@@ -51,6 +51,14 @@ class PromptSetTest(unittest.TestCase):
         self.assertEqual(prompt_set.excluded_dois(), {"10.1039/d5ta00331h"})
         self.assertRegex(prompt_set.version_tag(), r"^v1\+[0-9a-f]{12}$")
 
+    def test_constructed_example_needs_explicit_null_doi(self):
+        data = prompt_set_data()
+        data["examples"][0]["source_doi"] = None
+        self.assertEqual(PromptSet.model_validate(data).excluded_dois(), set())
+        del data["examples"][0]["source_doi"]
+        with self.assertRaises(ValidationError):
+            PromptSet.model_validate(data)
+
     def test_evidence_must_be_quoted_from_example_text(self):
         data = prompt_set_data()
         data["examples"][0]["answer"]["values"][0]["evidence"] = "overpotential of 350 mV"
