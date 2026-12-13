@@ -14,10 +14,11 @@ import math
 import re
 from typing import Any, ClassVar
 
-from core.ocr_prompts import prompt_for_mode
-from core.ocr_request import OcrDocumentResult, OcrMode, OcrPageResult
 from infra.completion_text import extract_completion_text, extract_finish_reason
 from pydantic import BaseModel, ConfigDict, Field
+
+from .ocr_prompts import prompt_for_mode
+from .ocr_request import OcrDocumentResult, OcrMode, OcrPageResult
 
 DEFAULT_OCR_MODEL = "ATH-MaaS/OvisOCR3-GGUF:Q4_K_M"
 

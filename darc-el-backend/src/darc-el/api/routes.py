@@ -3,15 +3,9 @@ from __future__ import annotations
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any
 
-from core.extraction import (
-    BatchExtractionRequest,
-    ExtractionMethod,
-    FileOutcome,
-)
-from core.ocr_request import OcrMode
+import text_extraction
 from core.property_analysis import AnalysisRun, AnalysisRunRequest, FindingOutcome
 from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
@@ -21,7 +15,6 @@ from infra.background_operations import (
     Operation,
     OperationBusy,
 )
-from infra.doi import normalize_doi
 from infra.errors import DOMAIN_ERRORS, NotFound, upstream
 from pydantic import BaseModel, Field
 from service.analysis_store import AnalysisStore
@@ -37,13 +30,9 @@ from service.corpus_analysis import (
     readiness,
     reporting_matrix,
 )
-from service.corpus_service import CorpusService, DuplicateDocument, UploadRejected
+from service.corpus_service import DuplicateDocument, UploadRejected
 from service.finding_export import findings_to_csv
 from service.ground_truth_service import MAX_UPLOAD_BYTES, XLSX_MEDIA_TYPE
-from service.ocr_service import (
-    UnsupportedOcrInputError,
-    describe_ocr_unavailable,
-)
 from service.pipeline_service import (
     PipelineEvents,
     PipelineReport,
@@ -60,12 +49,15 @@ from service.prompt_set_service import (
 from service.prompt_trial_service import PromptTrialRequest
 from service.rendition_index_service import IndexOutcome
 from starlette.concurrency import run_in_threadpool
-from vocabulary import Property, Rendition
-from workspace import (
-    EXTRACTION_OUTPUT_ROOT_ENV,
-    EXTRACTION_SOURCE_ROOT_ENV,
-    Workspace,
+from text_extraction import (
+    BatchExtractionRequest,
+    ExtractionMethod,
+    OcrMode,
+    UnsupportedOcrInputError,
+    describe_ocr_unavailable,
 )
+from vocabulary import Property, Rendition
+from workspace import Workspace
 
 router = APIRouter()
 
@@ -81,14 +73,6 @@ def _set_upload_status(request: Request, **updates: object | None) -> None:
 def _workspace(request: Request) -> Workspace:
     """A fresh Workspace for this request; whoever takes it closes it."""
     return request.app.state.workspace()
-
-
-def _inside(root: Path, relative: str, label: str, root_env: str) -> Path:
-    """Resolve a client-supplied folder inside a server-configured root, or reject it."""
-    candidate = (root / relative.strip()).resolve()
-    if not candidate.is_relative_to(root):
-        raise ValueError(f"{label} must stay inside the configured root ({root_env})")
-    return candidate
 
 
 @router.get(
@@ -234,8 +218,10 @@ async def upload_documents(
     extraction: dict[str, Any] = {"status": "not_requested"}
     if extract and stored:
         try:
-            extraction = await _start_extraction(
-                request, BatchExtractionRequest(methods=extract, dois=stored)
+            extraction = await _launch(
+                request,
+                text_extraction.KIND,
+                text_extraction.start(BatchExtractionRequest(methods=extract, dois=stored)),
             )
         except DOMAIN_ERRORS as exc:
             extraction = {"status": "not_started", "reason": getattr(exc, "detail", str(exc))}
@@ -447,124 +433,6 @@ async def ocr_documents(
         "failed_count": failed_count,
         "results": results,
     }
-
-
-@router.post(
-    "/extract/batch",
-    status_code=202,
-    summary="Extract PDFs to Markdown",
-    description=(
-        "Starts a background job that turns every PDF in `source_dir` (or only the Documents in "
-        "`dois`) into Markdown, one file per PDF and method, at `<output_dir>/<method>/<stem>.md`. "
-        "Paths are relative to the EXTRACTION_SOURCE_ROOT and EXTRACTION_OUTPUT_ROOT folders. "
-        "Existing files are skipped unless `overwrite` is true. Outcomes are merged into "
-        "`<output_dir>/_report.json`. Poll GET /extract/status for progress."
-    ),
-    response_description="The started job.",
-    responses={
-        400: {"description": "A folder escapes its root, or a DOI has no PDF."},
-        404: {"description": "The source folder does not exist."},
-        409: {
-            "description": "Text Extraction, Indexing, a pipeline or an Analysis Run is running."
-        },
-    },
-)
-async def extract_batch(request: Request, payload: BatchExtractionRequest) -> dict[str, Any]:
-    return await _start_extraction(request, payload)
-
-
-async def _start_extraction(request: Request, payload: BatchExtractionRequest) -> dict[str, Any]:
-    """Start Text Extraction as a Background Operation, or raise the error that stops it."""
-
-    def setup(workspace: Workspace) -> Launch:
-        source_dir = _inside(
-            workspace.source_root, payload.source_dir, "source_dir", EXTRACTION_SOURCE_ROOT_ENV
-        )
-        output_dir = _inside(
-            workspace.extracted_root, payload.output_dir, "output_dir", EXTRACTION_OUTPUT_ROOT_ENV
-        )
-        if not source_dir.is_dir():
-            raise FileNotFoundError(f"Source folder not found: {source_dir}")
-
-        pdfs: list[Path] | None = None
-        if payload.dois:
-            corpus = CorpusService(
-                source_root=source_dir,
-                extracted_root=output_dir,
-                doi_overrides=workspace.doi_overrides,
-            )
-            available = corpus.pdfs()
-            wanted = list(dict.fromkeys(normalize_doi(d) for d in payload.dois))
-            unknown = [doi for doi in wanted if doi not in available]
-            if unknown:
-                raise ValueError(f"No PDF for: {', '.join(unknown)}")
-            pdfs = [available[doi] for doi in wanted]
-
-        service = workspace.text_extraction_service(payload.methods)
-        methods = [method.value for method in payload.methods]
-
-        def work(operation: Operation) -> dict[str, Any]:
-            def on_progress(outcome: FileOutcome, done: int, total: int) -> None:
-                operation.progress(
-                    outcome.model_dump(mode="json"),
-                    done=done,
-                    total=total,
-                    current=f"{outcome.method.value}:{outcome.source}",
-                )
-
-            if pdfs is None:
-                report = service.extract_directory(
-                    source_dir, output_dir, payload.methods, payload.overwrite, on_progress
-                )
-            else:
-                report = service.extract_files(
-                    pdfs, output_dir, payload.methods, payload.overwrite, on_progress
-                )
-                service.write_report(output_dir, report)
-            summary = report.summary()
-            return {
-                "summary": summary,
-                "message": (
-                    f"{summary['written']} written, {summary['skipped']} skipped, "
-                    f"{summary['failed']} failed. Full report: {output_dir / '_report.json'}"
-                ),
-            }
-
-        return Launch(
-            work,
-            fields={
-                "source_dir": str(source_dir),
-                "output_dir": str(output_dir),
-                "methods": methods,
-                "dois": list(payload.dois or []),
-                "overwrite": payload.overwrite,
-                "done": 0,
-                "total": None,
-                "recent": [],
-                "summary": None,
-            },
-            message="Extraction started.",
-            reply={
-                "status": "started",
-                "source_dir": str(source_dir),
-                "output_dir": str(output_dir),
-                "methods": methods,
-                "dois": payload.dois,
-                "overwrite": payload.overwrite,
-            },
-        )
-
-    return await _launch(request, "extraction", setup)
-
-
-@router.get(
-    "/extract/status",
-    summary="Get extraction status",
-    description="Progress of the current or last PDF-to-Markdown extraction job.",
-    response_description="Extraction job status.",
-)
-def extract_status(request: Request) -> dict[str, Any]:
-    return dict(_operations(request).status("extraction"))
 
 
 def _operations(request: Request) -> BackgroundOperations:

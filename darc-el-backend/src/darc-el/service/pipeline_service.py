@@ -12,15 +12,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from core.extraction import ExtractionMethod, FileOutcome
 from core.property_analysis import AnalysisRun, AnalysisRunRequest, FindingOutcome, RunScope
 from infra.doi import doi_from_file_stem, normalize_doi
 from pydantic import BaseModel, Field
 from service.analysis_run_service import AnalysisRunService
 from service.benchmark_service import BenchmarkReport, BenchmarkService
 from service.ground_truth_service import GroundTruth
-from service.ocr_service import describe_ocr_unavailable
 from service.prompt_set_service import excluded_dois, load_prompt_sets
+from text_extraction import ExtractionMethod, FileOutcome, describe_ocr_unavailable
 from vocabulary import AnalysisMethod, Property, Rendition
 
 StageName = Literal["scope", "extraction", "indexing", "analysis", "benchmark"]

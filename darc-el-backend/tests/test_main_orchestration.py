@@ -12,7 +12,7 @@ if str(SRC_ROOT) not in sys.path:
 
 api_routes = importlib.import_module("api.routes")
 api_module = importlib.import_module("api")
-ocr_request = importlib.import_module("core.ocr_request")
+ocr_request = importlib.import_module("text_extraction")
 main = importlib.import_module("main")
 backend_version = importlib.import_module("infra.version").backend_version
 
@@ -91,7 +91,7 @@ class MainOrchestrationTests(unittest.TestCase):
         ocr_service.model_name = "ATH-MaaS/OvisOCR3-GGUF:Q4_K_M"
         ocr_service.ocr_document.return_value = ocr_result
 
-        with patch("service.ocr_service.OcrService", return_value=ocr_service):
+        with patch("text_extraction.OcrService", return_value=ocr_service):
             with TestClient(main.app) as client:
                 response = client.post(
                     "/ocr",
@@ -136,7 +136,7 @@ class MainOrchestrationTests(unittest.TestCase):
             api_routes.UnsupportedOcrInputError("Unsupported OCR input: application/zip"),
         ]
 
-        with patch("service.ocr_service.OcrService", return_value=ocr_service):
+        with patch("text_extraction.OcrService", return_value=ocr_service):
             with TestClient(main.app) as client:
                 response = client.post(
                     "/ocr",

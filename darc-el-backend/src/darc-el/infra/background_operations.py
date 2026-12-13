@@ -3,17 +3,21 @@
 Text Extraction, Indexing, Analysis Runs and the pipeline share models, files and Chunks, so
 only one of them may run at once. This module owns that rule, the status each operation reports while
 it runs, its cancel flag and the cleanup after it ends. Routes only say what work to do.
+
+The work of an operation sees only `OperationInterface`: `update`, `progress` and
+`cancelled`. `Operation` is the server's; `PrintingOperation` runs the same work in a CLI.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import sys
 import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Protocol, TypeVar
+from typing import Any, Protocol, TextIO, TypeVar
 
 from infra.errors import Conflict
 
@@ -54,6 +58,18 @@ class NotRunning(Conflict):
     """There is no running operation of this kind to cancel."""
 
 
+class OperationInterface(Protocol):
+    """What the work of an operation reports through, wherever it runs."""
+
+    def update(self, **fields: Any) -> None: ...
+
+    def progress(
+        self, outcome: dict[str, Any], *, done: int, total: int | None, current: str
+    ) -> None: ...
+
+    def cancelled(self) -> bool: ...
+
+
 class Operation:
     """What the work of a running operation sees: its status and its cancel flag.
 
@@ -78,7 +94,33 @@ class Operation:
         return self._cancel.is_set()
 
 
-Work = Callable[[Operation], dict[str, Any]]
+class PrintingOperation:
+    """The operation interface for a CLI: the work runs in the foreground and each progress
+    item is printed as `[done/total] <describe(outcome)>`. Nothing else is printed."""
+
+    def __init__(
+        self, describe: Callable[[dict[str, Any]], str], out: TextIO | None = None
+    ) -> None:
+        self.status: dict[str, Any] = {}
+        self._describe = describe
+        self._out = out
+
+    def update(self, **fields: Any) -> None:
+        self.status.update(fields)
+
+    def progress(
+        self, outcome: dict[str, Any], *, done: int, total: int | None, current: str
+    ) -> None:
+        self.update(done=done, total=total, current=current)
+        out = self._out if self._out is not None else sys.stdout
+        print(f"[{done}/{'?' if total is None else total}] {self._describe(outcome)}", file=out)
+        out.flush()
+
+    def cancelled(self) -> bool:
+        return False
+
+
+Work = Callable[[OperationInterface], dict[str, Any]]
 
 
 class Closeable(Protocol):

@@ -10,10 +10,10 @@ SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-extraction = importlib.import_module("core.extraction")
-ocr_request = importlib.import_module("core.ocr_request")
-pdf_pages = importlib.import_module("service.pdf_pages")
-markdown_module = importlib.import_module("service.markdown_extraction_service")
+extraction = importlib.import_module("text_extraction")
+ocr_request = importlib.import_module("text_extraction")
+pdf_pages = importlib.import_module("text_extraction")
+markdown_module = importlib.import_module("text_extraction")
 
 ExtractionMethod = extraction.ExtractionMethod
 MarkdownExtractionService = markdown_module.MarkdownExtractionService

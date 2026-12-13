@@ -4,22 +4,26 @@ import json
 import os
 import re
 import time
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
-from core.extraction import (
+from pydantic import BaseModel, ConfigDict, Field
+from service.rendition_store import rendition_file
+from vocabulary import Rendition
+
+from .models import (
     BatchExtractionReport,
     ExtractedPage,
     ExtractionMethod,
     FileOutcome,
 )
-from core.ocr_request import OcrMode
-from pydantic import BaseModel, ConfigDict, Field
-from service.pdf_pages import read_pdf_pages
+from .ocr_request import OcrMode
+from .outcomes import TextExtractionOutcomes
+from .pdf_pages import read_pdf_pages
 
 ProgressCallback = Callable[[FileOutcome, int, int], None]
-REPORT_FILE_NAME = "_report.json"
 
 _BLANK_RUNS = re.compile(r"\n{3,}")
 
@@ -47,43 +51,11 @@ def _yaml_value(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def load_report(output_dir: Path) -> BatchExtractionReport | None:
-    """The merged extraction report in `output_dir`, or None when there is none or it is unreadable."""
-    path = output_dir / REPORT_FILE_NAME
-    if not path.is_file():
-        return None
-    try:
-        return BatchExtractionReport.model_validate_json(path.read_text(encoding="utf-8"))
-    except ValueError:
-        return None
+class StopExtraction(Exception):
+    """Raised by an `on_progress` callback to end the batch after the file it was told about.
 
-
-def merge_reports(
-    previous: BatchExtractionReport | None, latest: BatchExtractionReport
-) -> BatchExtractionReport:
-    """Last outcome per (PDF, method). A `skipped` outcome never replaces an earlier one:
-    it only says the Markdown was already there."""
-    outcomes: dict[tuple[str, str], FileOutcome] = {}
-    for outcome in previous.outcomes if previous else []:
-        outcomes[(outcome.source, outcome.method.value)] = outcome
-    for outcome in latest.outcomes:
-        key = (outcome.source, outcome.method.value)
-        if outcome.status == "skipped" and key in outcomes:
-            continue
-        outcomes[key] = outcome
-    return latest.model_copy(update={"outcomes": list(outcomes.values()), "total": len(outcomes)})
-
-
-def drop_report_entries(output_dir: Path, source: str) -> None:
-    """Forget every outcome for one PDF, e.g. after its Document was deleted."""
-    report = load_report(output_dir)
-    if report is None:
-        return
-    kept = [outcome for outcome in report.outcomes if outcome.source != source]
-    if len(kept) == len(report.outcomes):
-        return
-    report = report.model_copy(update={"outcomes": kept, "total": len(kept)})
-    (output_dir / REPORT_FILE_NAME).write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    The batch then returns the outcomes so far, like a finished one.
+    """
 
 
 class MarkdownExtractionService(BaseModel):
@@ -179,7 +151,8 @@ class MarkdownExtractionService(BaseModel):
 
     @staticmethod
     def target_path(output_dir: Path, method: ExtractionMethod, pdf_path: Path) -> Path:
-        return output_dir / method.value / f"{pdf_path.stem}.md"
+        """Where the Rendition is written: the Corpus decides."""
+        return rendition_file(output_dir, Rendition(method.value), pdf_path.stem)
 
     def extract_directory(
         self,
@@ -201,17 +174,8 @@ class MarkdownExtractionService(BaseModel):
 
     @staticmethod
     def write_report(output_dir: Path, report: BatchExtractionReport) -> BatchExtractionReport:
-        """Merge `report` into `<output_dir>/_report.json` and return what was written.
-
-        The file keeps the last outcome per PDF and method, so a failure stays
-        visible after later jobs that touched other files.
-        """
-        output_dir.mkdir(parents=True, exist_ok=True)
-        merged = merge_reports(load_report(output_dir), report)
-        (output_dir / REPORT_FILE_NAME).write_text(
-            merged.model_dump_json(indent=2), encoding="utf-8"
-        )
-        return merged
+        """Merge `report` into the Text Extraction Outcomes of `output_dir`; return what was kept."""
+        return TextExtractionOutcomes(output_dir).merge(report)
 
     def extract_files(
         self,
@@ -221,7 +185,10 @@ class MarkdownExtractionService(BaseModel):
         overwrite: bool = False,
         on_progress: ProgressCallback | None = None,
     ) -> BatchExtractionReport:
-        """Extract the given PDFs; existing Markdown is skipped unless `overwrite`."""
+        """Extract the given PDFs; existing Markdown is skipped unless `overwrite`.
+
+        `on_progress` may raise StopExtraction to end the batch after the file it was given.
+        """
         # Fast method first, so pypdf output is usable while OCR is still running.
         ordered_methods = sorted(set(methods), key=lambda m: m != ExtractionMethod.PYPDF)
         report = BatchExtractionReport(
@@ -231,17 +198,20 @@ class MarkdownExtractionService(BaseModel):
             total=len(pdfs) * len(ordered_methods),
         )
 
-        for method in ordered_methods:
-            aborted_reason: str | None = None
-            for pdf_path in pdfs:
-                outcome, server_unreachable = self._process_one(
-                    pdf_path, method, output_dir, overwrite, aborted_reason
-                )
-                if server_unreachable and aborted_reason is None:
-                    aborted_reason = f"Skipped after earlier failure: {outcome.error}"
-                report.outcomes.append(outcome)
-                if on_progress is not None:
-                    on_progress(outcome, len(report.outcomes), report.total)
+        try:
+            for method in ordered_methods:
+                aborted_reason: str | None = None
+                for pdf_path in pdfs:
+                    outcome, server_unreachable = self._process_one(
+                        pdf_path, method, output_dir, overwrite, aborted_reason
+                    )
+                    if server_unreachable and aborted_reason is None:
+                        aborted_reason = f"Skipped after earlier failure: {outcome.error}"
+                    report.outcomes.append(outcome)
+                    if on_progress is not None:
+                        on_progress(outcome, len(report.outcomes), report.total)
+        except StopExtraction:
+            pass
 
         report.finished_at = _now_iso()
         return report
@@ -285,10 +255,4 @@ class MarkdownExtractionService(BaseModel):
         return outcome, False
 
 
-__all__ = [
-    "MarkdownExtractionService",
-    "REPORT_FILE_NAME",
-    "drop_report_entries",
-    "load_report",
-    "merge_reports",
-]
+__all__ = ["MarkdownExtractionService", "ProgressCallback", "StopExtraction"]

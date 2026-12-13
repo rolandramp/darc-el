@@ -13,10 +13,10 @@ from service.analysis_run_service import AnalysisRunService
 from service.analysis_store import InMemoryAnalysisStore
 from service.chunk_store import InMemoryChunkStore
 from service.ground_truth_service import parse_ground_truth_rows
-from service.markdown_extraction_service import MarkdownExtractionService
 from service.pipeline_service import PipelineEvents, PipelineRequest, PipelineService
 from service.property_asker import PropertyAsker
 from service.rendition_store import RenditionStore
+from text_extraction import MarkdownExtractionService
 from vocabulary import AnalysisMethod, Property
 from workspace import MemoryStorage, Workspace
 

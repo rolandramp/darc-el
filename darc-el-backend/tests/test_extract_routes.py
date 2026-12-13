@@ -15,7 +15,7 @@ if str(SRC_ROOT) not in sys.path:
 
 workspace = importlib.import_module("workspace")
 api_module = importlib.import_module("api")
-extraction = importlib.import_module("core.extraction")
+extraction = importlib.import_module("text_extraction")
 main = importlib.import_module("main")
 
 LLM_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "llm_models.yaml"

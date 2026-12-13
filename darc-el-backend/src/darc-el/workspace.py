@@ -13,7 +13,6 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
-from core.extraction import ExtractionMethod
 from infra.doi import load_doi_overrides, resolve_doi_overrides_path
 from infra.errors import NotConfigured
 from service.analysis_methods import MethodBuilder
@@ -21,26 +20,28 @@ from service.analysis_run_service import AnalysisRunService
 from service.analysis_store import AnalysisStore, InMemoryAnalysisStore
 from service.benchmark_service import BenchmarkService
 from service.chunk_store import ChunkStore, InMemoryChunkStore
-from service.corpus_service import CorpusService
+from service.corpus_service import (
+    EXTRACTION_OUTPUT_ROOT_ENV,
+    EXTRACTION_SOURCE_ROOT_ENV,
+    CorpusService,
+)
 from service.ground_truth_service import (
     GroundTruth,
     GroundTruthFile,
     load_ground_truth,
     resolve_ground_truth_path,
 )
-from service.markdown_extraction_service import MarkdownExtractionService
 from service.pipeline_service import PipelineService
 from service.prompt_set_service import excluded_dois, load_prompt_sets, resolve_prompts_dir
 from service.prompt_trial_service import PromptTrialService
 from service.property_asker import PropertyAsker
 from service.rendition_index_service import RenditionIndexService
 from service.rendition_store import RenditionStore
+from text_extraction import ExtractionMethod, MarkdownExtractionService, TextExtractionOutcomes
 
 if TYPE_CHECKING:
     from infra.neo4j import Neo4jConnection
 
-EXTRACTION_SOURCE_ROOT_ENV = "EXTRACTION_SOURCE_ROOT"
-EXTRACTION_OUTPUT_ROOT_ENV = "EXTRACTION_OUTPUT_ROOT"
 DEFAULT_EXTRACTION_SOURCE_ROOT = "/app/data"
 DEFAULT_EXTRACTION_OUTPUT_ROOT = "/app/extracted"
 
@@ -114,7 +115,7 @@ class LlmModels:
         return EmbeddingService(llm_client_service=self.registry())
 
     def ocr(self) -> Any:
-        from service.ocr_service import OcrService
+        from text_extraction import OcrService
 
         if self.ocr_url:
             return OcrService(client=_url_client(self.ocr_url))
@@ -292,6 +293,7 @@ class Workspace:
             extracted_root=self.extracted_root,
             doi_overrides=self.doi_overrides,
             ground_truth_dois=truth.dois() if truth else None,
+            outcomes=self.text_extraction_outcomes(),
         )
 
     def renditions(self) -> RenditionStore:
@@ -300,6 +302,9 @@ class Workspace:
                 root=self.extracted_root, doi_overrides=self.doi_overrides
             )
         return self._renditions
+
+    def text_extraction_outcomes(self) -> TextExtractionOutcomes:
+        return TextExtractionOutcomes(self.extracted_root)
 
     def text_extraction_service(self, methods: list[ExtractionMethod]) -> MarkdownExtractionService:
         ocr = self.models.ocr() if ExtractionMethod.OCR in methods else None

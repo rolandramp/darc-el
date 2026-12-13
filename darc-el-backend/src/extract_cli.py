@@ -49,8 +49,11 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def build_ocr_service(args: argparse.Namespace):
-    from workspace import LlmModels
+def workspace_from_args(args: argparse.Namespace):
+    """The CLI's Workspace: the folders from the arguments, the OCR model from --ocr-base-url or
+    the registry file. Nothing is stored, so storage stays in memory."""
+    from infra.doi import resolve_doi_overrides_path
+    from workspace import LlmModels, MemoryStorage, Workspace
 
     def registry():
         from infra.llm import OpenAIClientService
@@ -59,41 +62,49 @@ def build_ocr_service(args: argparse.Namespace):
 
         return OpenAIClientService(registry_config=load_llm_registry_config(args.llm_config_path))
 
-    return LlmModels(registry, ocr_url=args.ocr_base_url).ocr()
+    return Workspace(
+        source_root=Path(args.source).resolve(),
+        extracted_root=Path(args.out).resolve(),
+        prompts_dir=REPO_ROOT / "config" / "prompts",
+        ground_truth=None,
+        doi_overrides=resolve_doi_overrides_path(),
+        models=LlmModels(registry, ocr_url=args.ocr_base_url),
+        storage=MemoryStorage(),
+    )
+
+
+def describe(outcome: dict) -> str:
+    """One progress line after `[done/total]`, from a Text Extraction Outcome."""
+    line = f"{outcome['method']:5} {outcome['status']:7} {outcome['source']}"
+    if outcome["status"] == "written":
+        line += f" ({outcome['duration_s']:.1f}s)"
+    if outcome.get("error"):
+        line += f"  {outcome['error']}"
+    return line
 
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
-    from core.extraction import ExtractionMethod, FileOutcome
-    from service.markdown_extraction_service import REPORT_FILE_NAME, MarkdownExtractionService
+    import text_extraction
+    from infra.background_operations import PrintingOperation
 
-    methods = [ExtractionMethod(name) for name in METHOD_CHOICES[args.method]]
-    ocr_service = build_ocr_service(args) if ExtractionMethod.OCR in methods else None
-    service = MarkdownExtractionService(ocr_service=ocr_service)
+    request = text_extraction.BatchExtractionRequest(
+        methods=METHOD_CHOICES[args.method], overwrite=args.overwrite
+    )
+    with workspace_from_args(args) as workspace:
+        try:
+            launch = text_extraction.start(request)(workspace)
+        except text_extraction.SourceFolderMissing as exc:
+            print(f"Source directory not found: {exc.folder}", file=sys.stderr)
+            return 2
+        result = launch.work(PrintingOperation(describe))
+        report = workspace.text_extraction_outcomes().path
 
-    def on_progress(outcome: FileOutcome, done: int, total: int) -> None:
-        line = f"[{done}/{total}] {outcome.method.value:5} {outcome.status:7} {outcome.source}"
-        if outcome.status == "written":
-            line += f" ({outcome.duration_s:.1f}s)"
-        if outcome.error:
-            line += f"  {outcome.error}"
-        print(line, flush=True)
-
-    source_dir = Path(args.source).resolve()
-    output_dir = Path(args.out).resolve()
-    try:
-        report = service.extract_directory(
-            source_dir, output_dir, methods, overwrite=args.overwrite, on_progress=on_progress
-        )
-    except FileNotFoundError as exc:
-        print(exc, file=sys.stderr)
-        return 2
-
-    summary = report.summary()
+    summary = result["summary"]
     print(
         f"Done: {summary['written']} written, {summary['skipped']} skipped, "
-        f"{summary['failed']} failed. Report: {output_dir / REPORT_FILE_NAME}"
+        f"{summary['failed']} failed. Report: {report}"
     )
     return 1 if summary["failed"] else 0
 

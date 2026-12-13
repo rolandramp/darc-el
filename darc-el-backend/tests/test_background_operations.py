@@ -1,8 +1,15 @@
 import asyncio
+import io
 import threading
 import unittest
 
-from infra.background_operations import BackgroundOperations, Launch, NotRunning, OperationBusy
+from infra.background_operations import (
+    BackgroundOperations,
+    Launch,
+    NotRunning,
+    OperationBusy,
+    PrintingOperation,
+)
 
 
 class BackgroundOperationsTest(unittest.IsolatedAsyncioTestCase):
@@ -205,6 +212,25 @@ class LaunchTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(seen, [0])
         self.assertEqual(self.resources[0].closed, 1)
         self.assertEqual(self.operations.status("indexing")["message"], "1 indexed.")
+
+
+class PrintingOperationTest(unittest.TestCase):
+    def test_each_progress_item_is_printed_as_one_line(self):
+        out = io.StringIO()
+        operation = PrintingOperation(lambda outcome: f"{outcome['status']} {outcome['doi']}", out)
+
+        operation.progress({"status": "written", "doi": "a"}, done=1, total=2, current="a")
+        operation.progress({"status": "failed", "doi": "b"}, done=2, total=None, current="b")
+
+        self.assertEqual(out.getvalue(), "[1/2] written a\n[2/?] failed b\n")
+        self.assertEqual(operation.status["done"], 2)
+
+    def test_updates_are_kept_but_not_printed(self):
+        out = io.StringIO()
+        operation = PrintingOperation(str, out)
+        operation.update(rendition="ocr")
+        self.assertEqual(operation.status["rendition"], "ocr")
+        self.assertEqual(out.getvalue(), "")
 
 
 if __name__ == "__main__":

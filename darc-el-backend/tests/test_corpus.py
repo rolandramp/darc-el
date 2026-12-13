@@ -6,17 +6,19 @@ from unittest.mock import MagicMock, patch
 
 import api
 import workspace
-from core.extraction import BatchExtractionReport, ExtractionMethod, FileOutcome
 from fastapi.testclient import TestClient
 from service.chunk_store import IndexRecord, InMemoryChunkStore
 from service.corpus_service import CorpusService, DuplicateDocument, UploadRejected
-from service.markdown_extraction_service import (
+from service.rendition_index_service import RenditionIndexService
+from service.rendition_store import RenditionStore, fingerprint
+from text_extraction import (
+    BatchExtractionReport,
+    ExtractionMethod,
+    FileOutcome,
     MarkdownExtractionService,
     load_report,
     merge_reports,
 )
-from service.rendition_index_service import RenditionIndexService
-from service.rendition_store import RenditionStore, fingerprint
 from vocabulary import Rendition
 from workspace import Neo4jStorage
 

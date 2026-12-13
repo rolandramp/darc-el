@@ -3,9 +3,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from core.extraction import ExtractionMethod
 from service.analysis_store import InMemoryAnalysisStore
 from service.chunk_store import InMemoryChunkStore
+from text_extraction import ExtractionMethod
 from vocabulary import AnalysisMethod
 from workspace import LlmModels, MemoryStorage, Neo4jStorage, Workspace
 

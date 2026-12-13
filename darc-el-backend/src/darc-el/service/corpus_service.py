@@ -2,8 +2,8 @@
 
 A Document exists when its PDF is in the source folder, named after its DOI
 (docs/adr/0002). Its Markdown Renditions are the files Text Extraction wrote under
-the extracted folder; the last extraction outcomes come from the merged
-`_report.json`. Indexing outcomes come from the chunk store.
+the extracted folder; the last Text Extraction Outcomes come from Text Extraction.
+Indexing outcomes come from the chunk store.
 """
 
 from __future__ import annotations
@@ -13,21 +13,45 @@ import re
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from core.extraction import FileOutcome
 from infra.doi import doi_from_file_stem, normalize_doi
 from pydantic import BaseModel, Field
 from service.chunk_store import IndexRecord
-from service.markdown_extraction_service import drop_report_entries, load_report
 from service.rendition_store import RenditionStore, fingerprint
 from vocabulary import Rendition
+
+if TYPE_CHECKING:
+    from text_extraction import FileOutcome
+
+EXTRACTION_SOURCE_ROOT_ENV = "EXTRACTION_SOURCE_ROOT"
+EXTRACTION_OUTPUT_ROOT_ENV = "EXTRACTION_OUTPUT_ROOT"
 
 ExtractionState = Literal["exists", "missing", "failed"]
 IndexingState = Literal["indexed", "not_indexed", "failed", "stale", "unknown"]
 
 # Characters that are not allowed in a file name on any platform the corpus lives on.
 _UNSAFE_FILE_CHARACTERS = re.compile(r'[<>:"\\|?*\x00-\x1f]')
+
+
+def folder_inside(root: Path, relative: str, label: str, root_env: str) -> Path:
+    """Resolve a client-supplied folder inside a server-configured root, or reject it."""
+    candidate = (root / relative.strip()).resolve()
+    if not candidate.is_relative_to(root):
+        raise ValueError(f"{label} must stay inside the configured root ({root_env})")
+    return candidate
+
+
+class ExtractionOutcomes(Protocol):
+    """The Text Extraction Outcomes the Corpus reads and forgets; Text Extraction keeps them."""
+
+    def last(self) -> Mapping[tuple[str, str], FileOutcome]:
+        """(PDF file name, Rendition value) -> the last outcome."""
+        ...
+
+    def forget(self, source: str) -> None:
+        """Forget every outcome for the PDF named `source`."""
+        ...
 
 
 class UploadRejected(ValueError):
@@ -116,12 +140,23 @@ class CorpusService:
         extracted_root: Path,
         doi_overrides: Mapping[str, str] | None = None,
         ground_truth_dois: Iterable[str] | None = None,
+        outcomes: ExtractionOutcomes | None = None,
     ) -> None:
         self.source_root = source_root
         self.extracted_root = extracted_root
         self.doi_overrides = dict(doi_overrides or {})
         self.ground_truth_dois = set(ground_truth_dois or [])
         self.renditions = RenditionStore(root=extracted_root, doi_overrides=self.doi_overrides)
+        self._outcomes = outcomes
+
+    @property
+    def outcomes(self) -> ExtractionOutcomes:
+        if self._outcomes is None:
+            # Until the Corpus slice (ticket 05) always gets them from the Workspace.
+            from text_extraction import TextExtractionOutcomes
+
+            self._outcomes = TextExtractionOutcomes(self.extracted_root)
+        return self._outcomes
 
     # -- reading --------------------------------------------------------
 
@@ -149,11 +184,7 @@ class CorpusService:
 
         `index_states` None means the chunk store could not be asked: indexing is `unknown`.
         """
-        report = load_report(self.extracted_root)
-        last_outcomes = {
-            (outcome.source, outcome.method.value): outcome
-            for outcome in (report.outcomes if report else [])
-        }
+        last_outcomes = self.outcomes.last()
         available = {rendition: self.renditions.available(rendition) for rendition in Rendition}
 
         documents: list[CorpusDocument] = []
@@ -246,7 +277,7 @@ class CorpusService:
                 markdown.unlink(missing_ok=True)
                 removed.append(rendition.value)
         pdf.unlink()
-        drop_report_entries(self.extracted_root, pdf.name)
+        self.outcomes.forget(pdf.name)
         return {"doi": normalized, "file_name": pdf.name, "renditions_removed": removed}
 
 
@@ -254,8 +285,12 @@ __all__ = [
     "CorpusDocument",
     "CorpusService",
     "DuplicateDocument",
+    "EXTRACTION_OUTPUT_ROOT_ENV",
+    "EXTRACTION_SOURCE_ROOT_ENV",
+    "ExtractionOutcomes",
     "UploadRejected",
     "extraction_status",
     "file_stem_for_doi",
+    "folder_inside",
     "indexing_status",
 ]

@@ -36,8 +36,11 @@ def routers() -> list[APIRouter]:
     """Every router the server offers; each slice adds its own here."""
     from api.routes import router as old_routes  # type: ignore[import-not-found]
     from infra.routes import router as infra_routes  # type: ignore[import-not-found]
+    from text_extraction.routes import (  # type: ignore[import-not-found]
+        router as text_extraction_routes,
+    )
 
-    return [infra_routes, old_routes]
+    return [infra_routes, text_extraction_routes, old_routes]
 
 
 def configure_app(app: FastAPI) -> None:

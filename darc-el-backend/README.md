@@ -116,7 +116,7 @@ Request (multipart/form-data):
 Each page is rasterised with pypdfium2 at 200 DPI, downscaled if needed to stay
 within the 4096-image-token budget, and sent as a single-image chat completion.
 `mode` selects one of the task prompts vendored in
-[`src/darc-el/core/ocr_prompts.py`](src/darc-el/core/ocr_prompts.py) from the
+[`src/darc-el/text_extraction/ocr_prompts.py`](src/darc-el/text_extraction/ocr_prompts.py) from the
 model repository. Responses report `finish_reason` per page so truncated
 generations are visible.
 
@@ -414,6 +414,7 @@ older Documents their DOI. Deleting a Document also deletes its Findings.
 | `vocabulary/` | The shared enums: Property, Analysis Method, Rendition, Quantity |
 | `infra/` | Technical modules: LLM registry, Background Operation runner, base errors, DOI, version, `/health` and `/llm/status` |
 | `workspace.py` | Builds and wires everything for the server and both CLIs |
+| `text_extraction/` | Text Extraction: pypdf and OCR, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation and `/extract` routes |
 | `core/property_analysis.py` | Findings, runs, Finding keys |
 | `service/ground_truth_service.py` | Reads the Ground Truth sheet |
 | `service/prompt_set_service.py` | Loads and checks Prompt Sets |
@@ -426,6 +427,7 @@ older Documents their DOI. Deleting a Document also deletes its Findings.
 | `service/prompt_trial_service.py` | Prompt Trials |
 | `service/benchmark_service.py` | Scoring |
 | `service/pipeline_service.py` | The full pipeline |
+| `src/extract_cli.py` | The `extract-pdfs` CLI |
 | `src/analyze_cli.py` | The `analyze` CLI |
 
 ## Static Analysis

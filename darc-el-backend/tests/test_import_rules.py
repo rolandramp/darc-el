@@ -155,6 +155,10 @@ class ImportRuleTests(unittest.TestCase):
     def test_the_backend_keeps_the_import_rules(self) -> None:
         self.assertEqual(violations(project_imports()), [])
 
+    def test_the_slices_that_exist_are_walked(self) -> None:
+        walked = {_top(module) for module in project_imports()} & SLICES
+        self.assertLessEqual({"text_extraction"}, walked)
+
     def test_every_top_level_package_is_a_slice_or_known(self) -> None:
         unknown = {_top(module) for module in project_imports()} - KNOWN
         self.assertEqual(unknown, set())

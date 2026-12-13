@@ -21,6 +21,11 @@ _BACK_MATTER_HEADING = re.compile(
 )
 
 
+def rendition_file(root: Path, rendition: Rendition, file_stem: str) -> Path:
+    """Where the Rendition of the Document whose PDF is `<file_stem>.pdf` lives under `root`."""
+    return Path(root) / rendition.value / f"{file_stem}.md"
+
+
 def fingerprint(path: Path) -> str:
     """Content hash of a Markdown Rendition; Chunks cut from another version are Stale."""
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()

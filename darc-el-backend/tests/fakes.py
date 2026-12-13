@@ -100,3 +100,27 @@ def cli_workspace(**changes: Any) -> Any:
     return patch.object(
         analyze_cli, "workspace_from_args", lambda args: real(args).replace(**changes)
     )
+
+
+class RecordingOperation:
+    """The operation interface a Background Operation's work reports through, recording what it
+    is told. `cancel_after` progress items, `cancelled()` starts returning True."""
+
+    def __init__(self, cancel_after: int | None = None) -> None:
+        self.fields: dict[str, Any] = {}
+        self.progress_items: list[dict[str, Any]] = []
+        self.cancel_after = cancel_after
+
+    def update(self, **fields: Any) -> None:
+        self.fields.update(fields)
+
+    def progress(
+        self, outcome: dict[str, Any], *, done: int, total: int | None, current: str
+    ) -> None:
+        self.progress_items.append(
+            {"outcome": outcome, "done": done, "total": total, "current": current}
+        )
+        self.update(done=done, total=total, current=current)
+
+    def cancelled(self) -> bool:
+        return self.cancel_after is not None and len(self.progress_items) >= self.cancel_after

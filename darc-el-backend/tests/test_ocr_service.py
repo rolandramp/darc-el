@@ -6,21 +6,21 @@ import io
 import unittest
 from unittest.mock import MagicMock, patch
 
-from core.ocr_prompts import (
+from text_extraction import (
+    OcrMode,
+    OcrService,
+    UnsupportedOcrInputError,
+    describe_ocr_unavailable,
+    estimate_image_tokens,
+    parse_page_spec,
+)
+from text_extraction.ocr_prompts import (
     DOCUMENT_LAYOUT_PROMPT,
     DOCUMENT_MARKDOWN_PROMPT,
     KIE_OPEN_PROMPT,
     KIE_SCHEMA_PROMPT,
     PLAIN_OCR_PROMPT,
     prompt_for_mode,
-)
-from core.ocr_request import OcrMode
-from service.ocr_service import (
-    OcrService,
-    UnsupportedOcrInputError,
-    describe_ocr_unavailable,
-    estimate_image_tokens,
-    parse_page_spec,
 )
 
 
