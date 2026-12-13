@@ -51,8 +51,8 @@ Nomic Embed requires task instruction prefixes:
 
 Omitting the prefixes silently degrades retrieval quality. The backend applies
 them in `darc-el-backend/src/darc-el/service/embedding_service.py`, the one
-place that calls this server: `POST /upload` embeds chunks and `POST /search`
-embeds queries. Do not call the endpoint from elsewhere without going through
+place that calls this server: Indexing (`POST /renditions/index`) embeds Chunks
+and the Retrieval Method embeds its queries. Do not call the endpoint from elsewhere without going through
 `EmbeddingService`.
 
 ## Run standalone

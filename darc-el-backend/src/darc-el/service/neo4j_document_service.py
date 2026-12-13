@@ -52,17 +52,6 @@ class Neo4jDocumentService(BaseModel):
 
         ensure_schema(session, self.uri, self.doi_overrides())
 
-    def search_chunks(self, query_embedding: list[float], top_k: int) -> list[dict[str, Any]]:
-        """Return the ``top_k`` chunks closest to ``query_embedding`` (cosine)."""
-        driver = self._create_driver()
-        try:
-            with driver.session() as session:
-                if not session.execute_read(self._vector_index_exists):
-                    return []
-                return session.execute_read(self._query_chunks, query_embedding, top_k)
-        finally:
-            driver.close()
-
     @staticmethod
     def _vector_index_statement(dimensions: int) -> str:
         # Index names and options cannot be parameters in Cypher; both values
@@ -76,48 +65,6 @@ class Neo4jDocumentService(BaseModel):
             f"`vector.dimensions`: {int(dimensions)}, "
             "`vector.similarity_function`: 'cosine'}}"
         )
-
-    @staticmethod
-    def _vector_index_exists(tx) -> bool:
-        result = tx.run(
-            "SHOW VECTOR INDEXES YIELD name WHERE name = $name RETURN count(*) AS n",
-            name=CHUNK_VECTOR_INDEX,
-        )
-        record = result.single()
-        return bool(record and record["n"])
-
-    @staticmethod
-    def _query_chunks(tx, query_embedding: list[float], top_k: int) -> list[dict[str, Any]]:
-        result = tx.run(
-            """
-            CALL db.index.vector.queryNodes($index_name, $top_k, $embedding)
-            YIELD node, score
-            MATCH (d:Document)-[:HAS_CHUNK]->(node)
-            RETURN d.file_name AS file_name,
-                   d.doi AS doi,
-                   node.rendition AS rendition,
-                   node.page AS page,
-                   node.index AS chunk_index,
-                   node.text AS text,
-                   score
-            ORDER BY score DESC
-            """,
-            index_name=CHUNK_VECTOR_INDEX,
-            top_k=top_k,
-            embedding=query_embedding,
-        )
-        return [
-            {
-                "file_name": row.get("file_name") or "",
-                "doi": row.get("doi"),
-                "rendition": row.get("rendition"),
-                "page": row.get("page"),
-                "chunk_index": int(row.get("chunk_index") or 0),
-                "text": row.get("text") or "",
-                "score": float(row.get("score") or 0.0),
-            }
-            for row in result
-        ]
 
     def _create_driver(self):
         from neo4j import GraphDatabase

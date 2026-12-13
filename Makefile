@@ -1,9 +1,8 @@
 COMPOSE ?= docker compose
 SERVICE ?= darc-el-backend
 UI_SERVICE ?= darc-el-ui
-OUTPUT_FILE ?= zotero_group_items.json
 
-.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell lint lint-fix clean
+.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell lint lint-fix
 
 help:
 	@echo "Available targets:"
@@ -33,7 +32,6 @@ help:
 	@echo "  make ocr-shell     - Open a shell in darc-el-ocr-backend"
 	@echo "  make lint          - Run static analysis with Ruff"
 	@echo "  make lint-fix      - Run Ruff with auto-fixes"
-	@echo "  make clean  - Remove generated output file"
 
 build:
 	cd darc-el-backend && hatch build
@@ -112,5 +110,3 @@ lint-fix:
 
 docker-build: compose-build
 
-clean:
-	rm -f $(OUTPUT_FILE)

@@ -118,7 +118,7 @@ flowchart TD
 	LLM -.-> OLLP[Ollama Provider\nlegacy fallback]
 	LLM --> ORP[OpenRouter Provider]
 
-	STATUS --> CFG[GET /health, /status, /upload/status, /llm/status]
+	STATUS --> CFG[GET /health, /upload/status, /llm/status]
 ```
 
 Backend API endpoint details and upload internals are maintained in `darc-el-backend/README.md`.

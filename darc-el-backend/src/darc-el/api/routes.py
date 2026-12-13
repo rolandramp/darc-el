@@ -12,9 +12,8 @@ from api.background_operations import (
     Operation,
     OperationBusy,
 )
-from api.errors import DOMAIN_ERRORS, Unavailable, upstream
+from api.errors import DOMAIN_ERRORS, upstream
 from core.doi import normalize_doi
-from core.download_request import DownloadRequest
 from core.errors import NotFound
 from core.extraction import (
     BatchExtractionRequest,
@@ -30,7 +29,7 @@ from core.property_analysis import (
     Rendition,
 )
 from core.version import backend_version
-from fastapi import APIRouter, Body, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 from service.analysis_store import AnalysisStore
@@ -47,9 +46,6 @@ from service.corpus_analysis import (
     reporting_matrix,
 )
 from service.corpus_service import CorpusService, DuplicateDocument, UploadRejected
-from service.document_service import DocumentService  # type: ignore[import-not-found]
-from service.download_service import ZoteroDownloadService
-from service.embedding_service import EmbeddingService
 from service.finding_export import findings_to_csv
 from service.ground_truth_service import MAX_UPLOAD_BYTES, XLSX_MEDIA_TYPE
 from service.ocr_service import (
@@ -81,17 +77,8 @@ from starlette.concurrency import run_in_threadpool
 router = APIRouter()
 
 
-class SearchRequest(BaseModel):
-    query: str = Field(description="Natural-language search text.")
-    top_k: int = Field(default=5, ge=1, le=100, description="Number of chunks to return.")
-
-
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
-
-
-def _set_download_status(request: Request, **updates: object | None) -> None:
-    request.app.state.download_status.update(updates)
 
 
 def _set_upload_status(request: Request, **updates: object | None) -> None:
@@ -119,81 +106,6 @@ def _inside(root: Path, relative: str, label: str, root_env: str) -> Path:
 )
 def health() -> dict[str, str]:
     return {"status": "ok", "version": backend_version()}
-
-
-@router.get(
-    "/status",
-    summary="Get download status",
-    description="Returns the latest state for the Zotero download workflow.",
-    response_description="Current download status payload.",
-)
-def status(request: Request) -> dict[str, object | None]:
-    return dict(request.app.state.download_status)
-
-
-@router.post(
-    "/download",
-    summary="Download Zotero items",
-    description=(
-        "Downloads items from a Zotero library and persists the raw item data to disk. "
-        "When no request body is supplied, server-side defaults or environment values are used."
-    ),
-    response_description="Download result including item count, items, and output file path.",
-    responses={
-        400: {"description": "Invalid or missing download configuration."},
-        502: {"description": "Upstream Zotero download failed."},
-    },
-)
-def download(
-    request: Request,
-    download_request: DownloadRequest | None = Body(
-        default=None,
-        description="Optional Zotero credentials and output settings.",
-    ),
-) -> dict[str, object]:
-    download_service, output_file = ZoteroDownloadService.from_download_request(download_request)
-
-    library_id = download_service.library_id
-    library_type = download_service.library_type
-
-    _set_download_status(
-        request,
-        state="running",
-        updated_at=_now_iso(),
-        library_id=library_id,
-        library_type=library_type,
-        output_file=output_file,
-        item_count=None,
-        message="Download in progress.",
-    )
-
-    try:
-        items = download_service.download_items()
-        download_service.save_items_to_file(items, output_file)
-    except Exception as exc:  # pragma: no cover - exercised through API tests
-        _set_download_status(
-            request,
-            state="failed",
-            updated_at=_now_iso(),
-            message=str(exc),
-        )
-        raise Unavailable(f"Download failed: {exc}") from exc
-
-    item_count = len(items)
-    _set_download_status(
-        request,
-        state="completed",
-        updated_at=_now_iso(),
-        item_count=item_count,
-        message=f"Downloaded {item_count} item(s).",
-    )
-
-    return {
-        "status": "completed",
-        "item_count": item_count,
-        "items": items,
-        "output_file": output_file,
-    }
 
 
 @router.get(
@@ -461,42 +373,6 @@ def delete_ground_truth(request: Request) -> dict[str, Any]:
     with _workspace(request) as workspace:
         removed = workspace.ground_truth_file().delete()
     return {"removed": removed}
-
-
-@router.post(
-    "/search",
-    summary="Semantic search over document chunks",
-    description=(
-        "Embeds the query with the configured embedding model and returns the most "
-        "similar document chunks from the Neo4j vector index."
-    ),
-    response_description="Matching chunks ordered by cosine similarity.",
-    responses={
-        400: {"description": "The query is empty."},
-        502: {"description": "The embedding server or Neo4j failed."},
-    },
-)
-async def search_documents(request: Request, search_request: SearchRequest) -> dict[str, Any]:
-    query = search_request.query.strip()
-    if not query:
-        raise ValueError("query must not be empty")
-
-    with upstream("Query embedding"):
-        embedding_service = EmbeddingService(
-            llm_client_service=request.app.state.llm_client_service
-        )
-        query_embedding = await run_in_threadpool(embedding_service.embed_query, query)
-    with upstream("Vector search"):
-        results = await run_in_threadpool(
-            DocumentService().search_chunks, query_embedding, search_request.top_k
-        )
-
-    return {
-        "query": query,
-        "model": embedding_service.model_name,
-        "top_k": search_request.top_k,
-        "results": results,
-    }
 
 
 @router.post(
@@ -1196,7 +1072,6 @@ async def start_pipeline(request: Request, payload: PipelineRequest) -> dict[str
                 ),
             )
             finished = service.run(payload, events, operation.cancelled, report)
-            request.app.state.pipeline_report = finished
             return {
                 "state": finished.state,
                 "message": f"Pipeline {finished.state}.",

@@ -8,12 +8,6 @@
       "program": "${workspaceFolder}/darc-el-backend/src/main.py",
       "console": "integratedTerminal",
       "justMyCode": true,
-      "env": {
-        "ZOTERO_LIBRARY_ID": "${env:ZOTERO_LIBRARY_ID}",
-        "ZOTERO_API_KEY": "${env:ZOTERO_API_KEY}",
-        "ZOTERO_LIBRARY_TYPE": "${env:ZOTERO_LIBRARY_TYPE}",
-        "ZOTERO_OUTPUT_FILE": "${env:ZOTERO_OUTPUT_FILE}"
-      },
       "args": [
         "--llm-config-path",
         "${workspaceFolder}/config/llm_models.yaml"
@@ -43,12 +37,6 @@
       "console": "integratedTerminal",
       "justMyCode": false,
       "stopOnEntry": false,
-      "env": {
-        "ZOTERO_LIBRARY_ID": "${env:ZOTERO_LIBRARY_ID}",
-        "ZOTERO_API_KEY": "${env:ZOTERO_API_KEY}",
-        "ZOTERO_LIBRARY_TYPE": "${env:ZOTERO_LIBRARY_TYPE}",
-        "ZOTERO_OUTPUT_FILE": "${env:ZOTERO_OUTPUT_FILE}"
-      },
       "args": [
         "--llm-config-path",
         "${workspaceFolder}/config/llm_models.yaml"

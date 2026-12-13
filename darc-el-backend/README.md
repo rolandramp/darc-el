@@ -31,11 +31,9 @@ docker compose up -d --build --force-recreate darc-el-backend
 ## API Endpoints
 
 - `GET /health` checks backend service health.
-- `GET /status` reports runtime status.
+- `GET /upload/status` reports the state of the latest upload.
 - `GET /llm/status` returns non-secret LLM client configuration and initialization state.
-- `POST /download` triggers literature download processing.
 - `POST /upload` adds PDFs to the corpus as Documents, optionally starting Text Extraction.
-- `POST /search` returns the document chunks most similar to a query.
 - `POST /ocr` transcribes PDFs and images with OvisOCR3 (does not write to Neo4j).
 - `GET /documents` lists the Documents with their Text Extraction and Indexing state per Rendition.
 - `GET /documents/{doi}/renditions/{rendition}` returns a Markdown Rendition.
@@ -96,17 +94,9 @@ configurable through `PDF_ZLIB_MAX_OUTPUT_LENGTH` (default: `200000000` bytes).
 
 The current Neo4j connection used by the app inside Docker is `bolt://darc-el-neo4j-kg:7687`, with credentials controlled by `NEO4J_USER` and `NEO4J_PASS`.
 
-## Semantic Search
-
-Use `POST /search` with JSON `{"query": "...", "top_k": 5}` (`top_k` 1-100, default 5).
-The query is embedded with the `search_query: ` prefix and matched against the chunk
-vector index. Each result carries `file_name`, `source_type`, `doi`, `rendition`,
-`chunk_index`, `page` (Rendition chunks only), `text` and a cosine `score`. Results include
-uploaded and Rendition chunks. An empty result list means no chunks have vectors yet.
-
 Changing the embedding model means re-embedding: vectors from different models are not
-comparable, and the index keeps its original dimensions. Drop it with
-`DROP INDEX document_chunk_embedding` and re-upload the documents.
+comparable, and the Chunk vector index keeps its original dimensions. Drop it with
+`DROP INDEX document_chunk_embedding` and index the Renditions again (`POST /renditions/index`).
 
 ## OCR
 

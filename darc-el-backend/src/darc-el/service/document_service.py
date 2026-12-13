@@ -1,4 +1,4 @@
-"""Text helpers shared by Text Extraction and Indexing, and search over all Chunks."""
+"""Text helpers shared by Text Extraction and Indexing."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ import os
 from typing import Any, ClassVar
 
 from pydantic import BaseModel
-from service.neo4j_document_service import Neo4jDocumentService
 
 CHUNK_SIZE = 1200
 CHUNK_OVERLAP = 150
@@ -35,10 +34,6 @@ def chunk_text(text: str, chunk_size: int = CHUNK_SIZE, overlap: int = CHUNK_OVE
 class DocumentService(BaseModel):
     default_pdf_zlib_max_output_length: ClassVar[int] = 200_000_000
     pdf_zlib_max_output_length_env_name: ClassVar[str] = "PDF_ZLIB_MAX_OUTPUT_LENGTH"
-
-    def search_chunks(self, query_embedding: list[float], top_k: int) -> list[dict[str, Any]]:
-        neo4j_service = Neo4jDocumentService()
-        return neo4j_service.search_chunks(query_embedding, top_k)
 
     def extract_pdf_pages(self, data: bytes) -> tuple[dict[str, Any], list[str]]:
         """Return PDF metadata and the pypdf text of every page, in page order."""

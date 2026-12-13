@@ -1,4 +1,3 @@
-import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -7,60 +6,13 @@ from unittest.mock import patch
 import yaml
 from pydantic import ValidationError
 from service.document_service import DocumentService, chunk_text
-from service.download_service import ZoteroDownloadService
 from service.llm_client_service import LLMRegistryFileConfig, OpenAIClientService
 from service.neo4j_document_service import Neo4jDocumentService
 
 import main
 
 
-class FakeZoteroClient:
-    def __init__(self, items_payload):
-        self._items_payload = items_payload
-
-    def items(self):
-        return ["raw-items"]
-
-    def everything(self, raw_items):
-        return self._items_payload if raw_items == ["raw-items"] else []
-
-
-class DownloadServiceTests(unittest.TestCase):
-    def test_download_items_uses_client_factory(self):
-        payload = [{"data": {"title": "A"}}]
-
-        def client_factory(library_id, library_type, api_key):
-            self.assertEqual(library_id, "lib-id")
-            self.assertEqual(library_type, "group")
-            self.assertEqual(api_key, "api-key")
-            return FakeZoteroClient(payload)
-
-        service = ZoteroDownloadService(
-            library_id="lib-id",
-            api_key="api-key",
-            library_type="group",
-            client_factory=client_factory,
-        )
-
-        items = service.download_items()
-        self.assertEqual(items, payload)
-
-    def test_save_items_to_file_writes_json(self):
-        items = [{"data": {"title": "Paper"}}]
-        service = ZoteroDownloadService(
-            library_id="lib-id",
-            api_key="api-key",
-            library_type="group",
-        )
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            output_file = Path(temp_dir) / "items.json"
-            service.save_items_to_file(items, str(output_file))
-
-            self.assertTrue(output_file.exists())
-            written = json.loads(output_file.read_text(encoding="utf-8"))
-            self.assertEqual(written, items)
-
+class DocumentServiceTests(unittest.TestCase):
     def test_chunk_text_cuts_overlapping_windows(self):
         chunks = chunk_text("a" * 2500, chunk_size=1000, overlap=100)
 
@@ -98,7 +50,6 @@ class DownloadServiceTests(unittest.TestCase):
             limit = service._pdf_zlib_max_output_length()
 
         self.assertEqual(limit, service.default_pdf_zlib_max_output_length)
-
 
 
 class PydanticValidationTests(unittest.TestCase):

@@ -53,7 +53,6 @@ class Neo4jChunkStore:
             raise ValueError(f"Chunks carry embeddings of mixed sizes: {sorted(dimensions)}")
         with self._session() as session:
             if dimensions:
-                # The same index serves POST /search over every chunk.
                 session.run(
                     Neo4jDocumentService._vector_index_statement(dimensions.pop())
                 ).consume()
