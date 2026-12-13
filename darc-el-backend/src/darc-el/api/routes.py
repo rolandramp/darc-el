@@ -6,7 +6,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from api.background_jobs import BackgroundJobs, Job, JobBusy, NotRunning, Slot
+from api.background_operations import (
+    BackgroundOperations,
+    NotRunning,
+    Operation,
+    OperationBusy,
+    Slot,
+)
 from core.completion_text import extract_completion_text
 from core.doi import load_doi_overrides, normalize_doi, resolve_doi_overrides_path
 from core.download_request import DownloadRequest
@@ -373,7 +379,7 @@ def read_rendition(doi: str, rendition: Rendition) -> PlainTextResponse:
     },
 )
 def delete_document(request: Request, doi: str) -> dict[str, Any]:
-    busy = _jobs(request).busy()
+    busy = _operations(request).busy()
     if busy:
         raise HTTPException(status_code=409, detail=f"{busy} is running")
     try:
@@ -677,9 +683,9 @@ def _start_extraction(request: Request, payload: BatchExtractionRequest) -> dict
         service = MarkdownExtractionService(ocr_service=ocr_service)
         methods = [method.value for method in payload.methods]
 
-        def work(job: Job) -> dict[str, Any]:
+        def work(operation: Operation) -> dict[str, Any]:
             def on_progress(outcome: FileOutcome, done: int, total: int) -> None:
-                job.progress(
+                operation.progress(
                     outcome.model_dump(mode="json"),
                     done=done,
                     total=total,
@@ -736,18 +742,18 @@ def _start_extraction(request: Request, payload: BatchExtractionRequest) -> dict
     response_description="Extraction job status.",
 )
 def extract_status(request: Request) -> dict[str, Any]:
-    return dict(_jobs(request).status("extraction"))
+    return dict(_operations(request).status("extraction"))
 
 
-def _jobs(request: Request) -> BackgroundJobs:
-    return request.app.state.jobs
+def _operations(request: Request) -> BackgroundOperations:
+    return request.app.state.operations
 
 
 def _reserve(request: Request, kind: str) -> Slot:
     """Hold the single job slot for `kind`, or answer 409 when another job has it."""
     try:
-        return _jobs(request).reserve(kind)
-    except JobBusy as exc:
+        return _operations(request).reserve(kind)
+    except OperationBusy as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
@@ -988,9 +994,9 @@ async def start_analysis_run(request: Request, payload: AnalysisRunRequest) -> d
                 status_code=502, detail=f"Analysis Run setup failed: {exc}"
             ) from exc
 
-        def work(job: Job) -> dict[str, Any]:
+        def work(operation: Operation) -> dict[str, Any]:
             def on_progress(current: AnalysisRun, outcome: FindingOutcome) -> None:
-                job.progress(
+                operation.progress(
                     outcome.model_dump(mode="json"),
                     done=len(current.outcomes),
                     total=current.total,
@@ -998,7 +1004,7 @@ async def start_analysis_run(request: Request, payload: AnalysisRunRequest) -> d
                 )
 
             finished = service.execute(
-                run, prompt_sets, asker, payload.overwrite, on_progress, job.cancelled
+                run, prompt_sets, asker, payload.overwrite, on_progress, operation.cancelled
             )
             return {
                 "state": finished.state,
@@ -1034,7 +1040,7 @@ async def start_analysis_run(request: Request, payload: AnalysisRunRequest) -> d
     description="Progress of the current or last Analysis Run.",
 )
 def analysis_status(request: Request) -> dict[str, Any]:
-    return dict(_jobs(request).status("analysis"))
+    return dict(_operations(request).status("analysis"))
 
 
 @router.post(
@@ -1045,10 +1051,10 @@ def analysis_status(request: Request) -> dict[str, Any]:
 )
 def cancel_analysis_run(request: Request) -> dict[str, Any]:
     try:
-        _jobs(request).cancel("analysis")
+        _operations(request).cancel("analysis")
     except NotRunning as exc:
         raise HTTPException(status_code=409, detail="No Analysis Run is running") from exc
-    return {"status": "cancelling", "run_id": _jobs(request).status("analysis").get("run_id")}
+    return {"status": "cancelling", "run_id": _operations(request).status("analysis").get("run_id")}
 
 
 def _with_store(action):
@@ -1165,9 +1171,9 @@ async def index_renditions(request: Request, payload: RenditionIndexRequest) -> 
         except ValueError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-        def work(job: Job) -> dict[str, Any]:
+        def work(operation: Operation) -> dict[str, Any]:
             def on_progress(outcome: IndexOutcome, done: int, total: int) -> None:
-                job.progress(
+                operation.progress(
                     outcome.model_dump(mode="json"), done=done, total=total, current=outcome.doi
                 )
 
@@ -1213,7 +1219,7 @@ async def index_renditions(request: Request, payload: RenditionIndexRequest) -> 
     description="Progress of the current or last Indexing job.",
 )
 def index_status(request: Request) -> dict[str, Any]:
-    return dict(_jobs(request).status("indexing"))
+    return dict(_operations(request).status("indexing"))
 
 
 class BenchmarkRequest(BaseModel):
@@ -1332,20 +1338,20 @@ async def start_pipeline(request: Request, payload: PipelineRequest) -> dict[str
 
         report = PipelineReport(id=uuid.uuid4().hex[:12], started_at=_now_iso())
 
-        def work(job: Job) -> dict[str, Any]:
+        def work(operation: Operation) -> dict[str, Any]:
             stages: list[dict[str, Any]] = []
             run_ids: list[str] = []
 
             def progress(stage: str, current: str, done: int, total: int | None) -> None:
-                job.update(stage=stage, current=current, done=done, total=total)
+                operation.update(stage=stage, current=current, done=done, total=total)
 
             def on_stage(stage: StageReport) -> None:
                 stages.append(stage.model_dump(mode="json"))
-                job.update(stages=list(stages), current=None)
+                operation.update(stages=list(stages), current=None)
 
             def on_run_start(run: AnalysisRun) -> None:
                 run_ids.append(run.id)
-                job.update(
+                operation.update(
                     stage="analysis",
                     run_ids=list(run_ids),
                     current=f"{run.method.value}/{run.rendition.value}",
@@ -1367,7 +1373,7 @@ async def start_pipeline(request: Request, payload: PipelineRequest) -> dict[str
                     run.total,
                 ),
             )
-            finished = service.run(payload, events, job.cancelled, report)
+            finished = service.run(payload, events, operation.cancelled, report)
             request.app.state.pipeline_report = finished
             return {
                 "state": finished.state,
@@ -1406,7 +1412,7 @@ async def start_pipeline(request: Request, payload: PipelineRequest) -> dict[str
     description="Stage, progress, finished stages, run ids and (at the end) the benchmark table.",
 )
 def pipeline_status(request: Request) -> dict[str, Any]:
-    return dict(_jobs(request).status("pipeline"))
+    return dict(_operations(request).status("pipeline"))
 
 
 @router.post(
@@ -1417,12 +1423,12 @@ def pipeline_status(request: Request) -> dict[str, Any]:
 )
 def cancel_pipeline(request: Request) -> dict[str, Any]:
     try:
-        _jobs(request).cancel("pipeline")
+        _operations(request).cancel("pipeline")
     except NotRunning as exc:
         raise HTTPException(status_code=409, detail="No pipeline is running") from exc
     return {
         "status": "cancelling",
-        "pipeline_id": _jobs(request).status("pipeline").get("pipeline_id"),
+        "pipeline_id": _operations(request).status("pipeline").get("pipeline_id"),
     }
 
 
