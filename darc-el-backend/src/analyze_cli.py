@@ -36,7 +36,7 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     )
     parser.add_argument(
         "--ground-truth",
-        default=str(REPO_ROOT / "data" / "Literature_search.xlsx"),
+        default=str(REPO_ROOT / "data" / "ground_truth" / "ground_truth.xlsx"),
         help="Ground Truth spreadsheet (optional: missing = no comparison)",
     )
     parser.add_argument(

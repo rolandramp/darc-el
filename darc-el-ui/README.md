@@ -61,6 +61,11 @@ From the page the user uploads PDFs (`POST /upload`, with an optional DOI and ex
 checkboxes), starts Text Extraction (`POST /extract/batch`) or Indexing (`POST /renditions/index`)
 for one Document or for every Document that needs it, and deletes Documents
 (`DELETE /documents/{doi}`). Re-extracting, re-indexing and deleting ask for confirmation.
+Its Ground Truth card shows whether the Ground Truth workbook is there (`GET /ground-truth`), when
+it and the previous version were uploaded, how many papers and material rows it holds and which
+Properties it covers. It uploads or replaces the workbook (`PUT /ground-truth`), downloads it
+(`/document/ground-truth.xlsx`), restores the previous version (`POST /ground-truth/restore`) and
+deletes it (`DELETE /ground-truth`); restore and delete ask for confirmation.
 Actions are disabled while a job runs (the page then reloads every 5 s) and when the OCR server,
 embedding server or Neo4j they need is not up.
 

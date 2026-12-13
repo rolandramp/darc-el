@@ -16,7 +16,8 @@ services:
       - ./extracted:/app/extracted
       # Property Analysis: Prompt Sets and DOI overrides are read on every request,
       # so tailoring a prompt needs no image rebuild. The Ground Truth comes from
-      # /app/data/Literature_search.xlsx (GROUND_TRUTH_PATH).
+      # /app/data/ground_truth/ground_truth.xlsx (GROUND_TRUTH_PATH); the UI's Documents
+      # page uploads, replaces, restores and deletes it there.
       # The Prompt Sets are writable: the UI's Prompts page saves edits here.
       - ./config/prompts:/app/config/prompts
       - ./config/doi_overrides.yaml:/app/config/doi_overrides.yaml:ro

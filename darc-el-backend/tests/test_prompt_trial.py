@@ -208,7 +208,12 @@ class AnalyzeCliTest(TrialFixture):
         ):
             code = analyze_cli.main(["documents", "--extracted-root", str(self.root)])
         self.assertEqual(code, 0)
-        rows = [str(call.args[0]) for call in printed.call_args_list if call.args]
+        # stdout only: whether the default Ground Truth file exists locally is no matter here
+        rows = [
+            str(call.args[0])
+            for call in printed.call_args_list
+            if call.args and "file" not in call.kwargs
+        ]
         self.assertTrue(rows[1].startswith("10.1039/d3mh02090h"))
         self.assertIn("yes", rows[1])
 

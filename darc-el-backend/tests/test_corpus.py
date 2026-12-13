@@ -58,7 +58,8 @@ class CorpusFixture(unittest.TestCase):
         self.source.mkdir()
         (self.source / "10.1002_adfm.202107862.pdf").write_bytes(PDF)
         (self.source / "10.1039_D3MH02090H.pdf").write_bytes(PDF)
-        (self.source / "Literature_search.xlsx").write_bytes(b"not a Document")
+        (self.source / "ground_truth").mkdir()  # the Ground Truth folder is no Document
+        (self.source / "notes.xlsx").write_bytes(b"not a Document")
         (self.source / "notes.pdf").write_bytes(PDF)  # not named after a DOI
         self.corpus = CorpusService(self.source, self.extracted, ground_truth_dois=[DOI_B])
 

@@ -20,6 +20,93 @@
 
 <section class="card">
     <div class="title-row">
+        <span>Ground Truth</span>
+        <span class="pill">GET · PUT · DELETE /ground-truth</span>
+    </div>
+    <p class="muted">
+        The hand-labelled workbook that Benchmarks score against. An upload is stored as
+        <code>ground_truth.xlsx</code> whatever its name; it is checked first, so a bad file leaves the current
+        one in place, and the version it replaces is kept for Restore. Changes apply to the next run.
+    </p>
+    {% if ground_truth_error %}
+    <p class="error">{{ ground_truth_error }}</p>
+    {% elif ground_truth %}
+    <div class="kv-list">
+        <div class="kv-item">
+            <span class="kv-key">Current</span>
+            <span class="kv-value">
+                {% if not ground_truth.present %}
+                <span class="status-badge status-warn">none</span> Benchmarks are unavailable until one is uploaded.
+                {% elif ground_truth.error %}
+                <span class="status-badge status-fail">unreadable</span> {{ ground_truth.error }}
+                {% else %}
+                <span class="status-badge status-ok">present</span>
+                uploaded {{ ground_truth.current.uploaded_at|slice:":19" }} · {{ ground_truth.paper_count }} papers · {{ ground_truth.row_count }} material rows
+                {% endif %}
+            </span>
+        </div>
+        {% if ground_truth.present and not ground_truth.error %}
+        <div class="kv-item">
+            <span class="kv-key">Properties</span>
+            <span class="kv-value">{{ ground_truth.covered_properties|join:", "|default:"none" }}</span>
+        </div>
+        {% if ground_truth.orphan_rows or ground_truth.unparsed_cell_count %}
+        <div class="kv-item">
+            <span class="kv-key">Warnings</span>
+            <span class="kv-value">
+                {% if ground_truth.orphan_rows %}Rows above the first DOI are ignored: {{ ground_truth.orphan_rows|join:", " }}.{% endif %}
+                {% if ground_truth.unparsed_cell_count %}{{ ground_truth.unparsed_cell_count }} non-blank cell(s) are not numbers.{% endif %}
+            </span>
+        </div>
+        {% endif %}
+        {% endif %}
+        <div class="kv-item">
+            <span class="kv-key">Previous</span>
+            <span class="kv-value">{% if ground_truth.previous %}uploaded {{ ground_truth.previous.uploaded_at|slice:":19" }}{% else %}<span class="muted">none</span>{% endif %}</span>
+        </div>
+        <div class="kv-item">
+            <span class="kv-key">Path</span>
+            <span class="kv-value"><code>{{ ground_truth.path }}</code></span>
+        </div>
+    </div>
+    {% endif %}
+    <form method="post" enctype="multipart/form-data">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="ground_truth_upload">
+        <div class="form-grid">
+            <p>
+                <label for="ground_truth">Workbook (.xlsx, at most 10 MB):</label>
+                <input id="ground_truth" class="input" type="file" name="ground_truth"
+                       accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required>
+            </p>
+        </div>
+        <div class="form-actions">
+            <button class="btn" type="submit">{% if ground_truth.present %}Replace{% else %}Upload{% endif %}</button>
+            {% if ground_truth.present %}<a class="btn btn-link" href="{% url 'ground_truth_download' %}">Download</a>{% endif %}
+        </div>
+    </form>
+    {% if ground_truth.previous or ground_truth.present %}
+    <div class="form-actions">
+        {% if ground_truth.previous %}
+        <form method="post" class="inline-form"
+              onsubmit="return confirm('Restore the previous Ground Truth? The current one becomes the previous, so you can restore again to undo.');">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="ground_truth_restore">
+            <button class="btn" type="submit">Restore previous</button>
+        </form>
+        {% endif %}
+        <form method="post" class="inline-form"
+              onsubmit="return confirm('Delete the Ground Truth and its previous version? Benchmarks are unavailable until a new one is uploaded. Property Findings are kept.');">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="ground_truth_delete">
+            <button class="btn btn-danger" type="submit">Delete</button>
+        </form>
+    </div>
+    {% endif %}
+</section>
+
+<section class="card spaced">
+    <div class="title-row">
         <span>Upload PDFs</span>
         <span class="pill">POST /upload</span>
     </div>

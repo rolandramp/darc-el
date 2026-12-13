@@ -232,6 +232,20 @@ def service(name, state="up"):
     return health.ServiceHealth(name, "http://x", None, state, "detail")
 
 
+GROUND_TRUTH_STATUS = {
+    "path": "/app/data/ground_truth/ground_truth.xlsx",
+    "present": True,
+    "current": {"uploaded_at": "2026-12-10T09:00:00+00:00", "size_bytes": 1000},
+    "previous": {"uploaded_at": "2026-12-01T09:00:00+00:00", "size_bytes": 900},
+    "error": None,
+    "paper_count": 27,
+    "row_count": 80,
+    "covered_properties": ["overpotential", "stability"],
+    "orphan_rows": [3],
+    "unparsed_cell_count": 2,
+}
+
+
 class DocumentPageTest(SimpleTestCase):
     def backend(self, overrides=None, health_state="up"):
         documents = [
@@ -262,6 +276,14 @@ class DocumentPageTest(SimpleTestCase):
                 {"doi": DOI_A, "renditions_removed": ["pypdf"], "chunks_removed": 3, "chunk_error": None},
             ),
             ("GET", f"/documents/{DOI_A}/renditions/ocr"): (200, "# Page text\n\n## Page 1\n"),
+            ("GET", "/ground-truth"): (200, GROUND_TRUTH_STATUS),
+            ("PUT", "/ground-truth"): (200, {**GROUND_TRUTH_STATUS, "paper_count": 9}),
+            ("POST", "/ground-truth/restore"): (200, GROUND_TRUTH_STATUS),
+            ("DELETE", "/ground-truth"): (
+                200,
+                {"removed": ["ground_truth.xlsx", "ground_truth.previous.xlsx"]},
+            ),
+            ("GET", "/ground-truth/file"): (200, "workbook bytes"),
         }
         routes.update(overrides or {})
         self.calls = []
@@ -360,6 +382,71 @@ class DocumentPageTest(SimpleTestCase):
             follow=True,
         )
         self.assertContains(response, "Indexing is running")
+
+    def test_ground_truth_card_shows_status_and_actions(self):
+        self.backend()
+        content = self.client.get(reverse("document")).content.decode()
+        self.assertIn("27 papers", content)
+        self.assertIn("80 material rows", content)
+        self.assertIn("overpotential, stability", content)
+        self.assertIn("Rows above the first DOI are ignored: 3", content)
+        self.assertIn("Restore previous", content)
+        self.assertIn(reverse("ground_truth_download"), content)
+        self.assertIn(">Replace<", content)
+
+    def test_ground_truth_card_without_a_file(self):
+        absent = {"path": "/x.xlsx", "present": False, "current": None, "previous": None}
+        self.backend({("GET", "/ground-truth"): (200, absent)})
+        content = self.client.get(reverse("document")).content.decode()
+        self.assertIn("Benchmarks are unavailable", content)
+        self.assertNotIn("Restore previous", content)
+        self.assertNotIn(reverse("ground_truth_download"), content)
+        self.assertIn(">Upload<", content)
+
+    def test_ground_truth_upload(self):
+        self.backend()
+        upload = SimpleUploadedFile("Literature_search.xlsx", b"PK\x03\x04data")
+        response = self.client.post(
+            reverse("document"),
+            {"action": "ground_truth_upload", "ground_truth": upload},
+            follow=True,
+        )
+        self.assertContains(response, "Literature_search.xlsx stored as the Ground Truth: 9 papers")
+        self.assertContains(response, "kept as the previous one")
+
+    def test_rejected_ground_truth_upload_keeps_the_current_one(self):
+        self.backend({("PUT", "/ground-truth"): (400, {"detail": "missing column 'doi'"})})
+        upload = SimpleUploadedFile("bad.xlsx", b"PK")
+        response = self.client.post(
+            reverse("document"),
+            {"action": "ground_truth_upload", "ground_truth": upload},
+            follow=True,
+        )
+        self.assertContains(response, "the current one stays")
+        self.assertContains(response, "missing column")
+
+    def test_ground_truth_restore_and_delete(self):
+        self.backend()
+        response = self.client.post(
+            reverse("document"), {"action": "ground_truth_restore"}, follow=True
+        )
+        self.assertContains(response, "Previous Ground Truth restored")
+        response = self.client.post(
+            reverse("document"), {"action": "ground_truth_delete"}, follow=True
+        )
+        self.assertContains(response, "ground_truth.previous.xlsx")
+        self.assertContains(response, "Property Findings are kept")
+
+    def test_ground_truth_download(self):
+        self.backend()
+        response = self.client.get(reverse("ground_truth_download"))
+        self.assertEqual(response.content, b"workbook bytes")
+        self.assertIn("ground_truth.xlsx", response["Content-Disposition"])
+
+    def test_ground_truth_download_when_missing(self):
+        self.backend({("GET", "/ground-truth/file"): (404, {"detail": "No Ground Truth"})})
+        response = self.client.get(reverse("ground_truth_download"))
+        self.assertEqual(response.status_code, 404)
 
     def test_rendition_page_shows_markdown(self):
         self.backend()

@@ -5,6 +5,9 @@ Rendition (pypdf, OCR) the page shows whether Text Extraction wrote it and wheth
 it is indexed, and lets the user upload PDFs, delete Documents and start Text
 Extraction or Indexing, one Document at a time or for every Document that needs it.
 Only one backend job runs at a time; the page reloads while one does.
+
+The page also manages the Ground Truth workbook: upload or replace it, download it,
+restore the version the last upload replaced, or delete it.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ from urllib.parse import quote
 import httpx
 from django.conf import settings
 from django.contrib import messages
+from django.http import HttpResponse
 from django.shortcuts import redirect, render
 
 from webapp.analysis_views import _call, _error_detail, _url
@@ -123,6 +127,55 @@ def _delete(request) -> None:
         messages.error(request, f"Chunks could not be removed: {result['chunk_error']}")
 
 
+def _upload_ground_truth(request) -> None:
+    upload = request.FILES.get("ground_truth")
+    if upload is None:
+        messages.error(request, "Choose the Ground Truth workbook (.xlsx) to upload.")
+        return
+    content_type = upload.content_type or "application/octet-stream"
+    files = {"file": (upload.name, upload.read(), content_type)}
+    result, error = _call("PUT", "/ground-truth", timeout=60.0, files=files)
+    if error:
+        messages.error(request, f"Ground Truth not stored, the current one stays: {error}")
+        return
+    replaced = ""
+    if result.get("previous"):
+        replaced = " The version it replaced is kept as the previous one."
+    messages.success(
+        request,
+        f"{upload.name} stored as the Ground Truth: {result.get('paper_count', 0)} papers, "
+        f"{result.get('row_count', 0)} material rows.{replaced}",
+    )
+
+
+def _restore_ground_truth(request) -> None:
+    result, error = _call("POST", "/ground-truth/restore")
+    if error:
+        messages.error(request, error)
+    else:
+        messages.success(
+            request,
+            f"Previous Ground Truth restored ({result.get('paper_count', 0)} papers). "
+            "Restore again to undo.",
+        )
+
+
+def _delete_ground_truth(request) -> None:
+    result, error = _call("DELETE", "/ground-truth")
+    if error:
+        messages.error(request, error)
+    else:
+        removed = ", ".join(result.get("removed") or [])
+        messages.success(request, f"Ground Truth deleted ({removed}). Property Findings are kept.")
+
+
+GROUND_TRUTH_ACTIONS = {
+    "ground_truth_upload": _upload_ground_truth,
+    "ground_truth_restore": _restore_ground_truth,
+    "ground_truth_delete": _delete_ground_truth,
+}
+
+
 def _start_extraction(request, dois: list[str], rendition: str, overwrite: bool) -> None:
     payload = {"dois": dois, "methods": [rendition], "overwrite": overwrite}
     _, error = _call("POST", "/extract/batch", json=payload)
@@ -178,7 +231,9 @@ def _handle_post(request) -> None:
     overwrite = request.POST.get("overwrite") == "1"
     doi = str(request.POST.get("doi", "")).strip()
 
-    if action == "upload":
+    if action in GROUND_TRUTH_ACTIONS:
+        GROUND_TRUTH_ACTIONS[action](request)
+    elif action == "upload":
         _upload(request)
     elif action == "delete":
         _delete(request)
@@ -249,6 +304,7 @@ def document_page(request):
         return redirect("document")
 
     listing, documents_error = _call("GET", "/documents")
+    ground_truth, ground_truth_error = _call("GET", "/ground-truth")
     statuses = {}
     for endpoint, name in JOBS:
         status, _ = _call("GET", endpoint)
@@ -297,6 +353,8 @@ def document_page(request):
         "rows": rows,
         "pending": pending,
         "documents_error": documents_error,
+        "ground_truth": ground_truth,
+        "ground_truth_error": ground_truth_error,
         "index_error": (listing or {}).get("index_error"),
         "extraction_status": statuses["Text Extraction"],
         "index_status": statuses["Indexing"],
@@ -305,6 +363,26 @@ def document_page(request):
         "refresh_seconds": REFRESH_SECONDS if busy else None,
     }
     return render(request, "webapp/document.html", context)
+
+
+def ground_truth_download(request):
+    """The workbook the backend uses as the Ground Truth, passed through unchanged."""
+    endpoint = "/ground-truth/file"
+    try:
+        with httpx.Client(timeout=60.0) as client:
+            response = client.request("GET", _url(endpoint))
+    except Exception as exc:
+        return HttpResponse(f"GET {endpoint} failed: {exc}", status=502, content_type="text/plain")
+    if not response.is_success:
+        return HttpResponse(
+            _error_detail(response), status=response.status_code, content_type="text/plain"
+        )
+    download = HttpResponse(
+        response.content,
+        content_type=response.headers.get("content-type", "application/octet-stream"),
+    )
+    download["Content-Disposition"] = 'attachment; filename="ground_truth.xlsx"'
+    return download
 
 
 def rendition_page(request, rendition: str, doi: str):

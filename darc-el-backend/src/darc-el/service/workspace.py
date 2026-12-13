@@ -22,7 +22,12 @@ from service.analysis_store import AnalysisStore, InMemoryAnalysisStore
 from service.benchmark_service import BenchmarkService
 from service.chunk_store import ChunkStore, InMemoryChunkStore
 from service.corpus_service import CorpusService
-from service.ground_truth_service import GroundTruth, load_ground_truth, resolve_ground_truth_path
+from service.ground_truth_service import (
+    GroundTruth,
+    GroundTruthFile,
+    load_ground_truth,
+    resolve_ground_truth_path,
+)
 from service.markdown_extraction_service import MarkdownExtractionService
 from service.pipeline_service import PipelineService
 from service.prompt_set_service import excluded_dois, load_prompt_sets, resolve_prompts_dir
@@ -244,6 +249,13 @@ class Workspace:
                 source = load_ground_truth(source) if source.exists() else None
             self._ground_truth = source
         return self._ground_truth
+
+    def ground_truth_file(self) -> GroundTruthFile:
+        """The workbook behind the Ground Truth, to replace, restore or delete it."""
+        source = self.ground_truth_source
+        if not isinstance(source, Path):
+            raise NotConfigured("This Workspace's Ground Truth is not read from a file")
+        return GroundTruthFile(source)
 
     @property
     def doi_overrides(self) -> dict[str, str]:

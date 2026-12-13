@@ -49,6 +49,7 @@ Property Analysis (see [Property Analysis](#property-analysis)):
 - `GET /analysis/runs`, `GET /analysis/runs/{id}`, `GET /analysis/runs/{id}/findings`, `GET /analysis/runs/{id}/findings.csv` read stored runs and Property Findings.
 - `POST /renditions/index`, `GET /renditions/index/status` cut, embed and store Rendition Chunks for the Retrieval Method, in the background.
 - `POST /benchmark` scores runs against the Ground Truth.
+- `GET`, `PUT`, `DELETE /ground-truth`, `GET /ground-truth/file`, `POST /ground-truth/restore` show, upload or replace, download, delete and restore the Ground Truth workbook.
 - `POST /pipeline`, `GET /pipeline/status`, `POST /pipeline/cancel` run everything from PDFs to the Benchmark.
 
 ## Shared LLM Clients
@@ -246,9 +247,19 @@ quote is then searched in the text: a value whose quote is not found word for wo
 | --- | --- | --- | --- |
 | PDFs | `data/*.pdf` | `/app/data` | `EXTRACTION_SOURCE_ROOT` |
 | Markdown Renditions | `extracted/{pypdf,ocr}/<stem>.md` | `/app/extracted` | `EXTRACTION_OUTPUT_ROOT` |
-| Ground Truth | `data/Literature_search.xlsx` | `/app/data/Literature_search.xlsx` | `GROUND_TRUTH_PATH` |
+| Ground Truth | `data/ground_truth/ground_truth.xlsx` | `/app/data/ground_truth/ground_truth.xlsx` | `GROUND_TRUTH_PATH` |
 | Prompt Sets | `config/prompts/<property>.yaml` | `/app/config/prompts` (mounted) | `PROMPTS_DIR` |
 | DOI overrides | `config/doi_overrides.yaml` | `/app/config/doi_overrides.yaml` (mounted) | `DOI_OVERRIDES_PATH` |
+
+**Managing the Ground Truth.** `GET /ground-truth` tells whether the workbook is there and
+what it holds; `PUT /ground-truth` uploads or replaces it (`.xlsx`, at most 10 MB, stored under
+its fixed name). An upload is read in full first: one that is not a readable Ground Truth is
+rejected and the current one stays. The version it replaces is kept as
+`ground_truth.previous.xlsx`; `POST /ground-truth/restore` swaps the two, so a restore can be
+undone. `GET /ground-truth/file` downloads the workbook, `DELETE /ground-truth` removes it and
+its previous version. Changes apply from the next request; runs already going on keep the
+version they loaded. Before this, the workbook was `data/Literature_search.xlsx`: move it to
+`data/ground_truth/ground_truth.xlsx` (the old path is no longer read).
 
 **Ground Truth sheet.** A row with a DOI starts a paper; the rows below it, up to the
 next DOI, are further materials of the same paper. Columns are found by header name
