@@ -54,9 +54,7 @@ class MainOrchestrationTests(unittest.TestCase):
         self.assertIsNone(payload["item_count"])
 
     @patch("main.load_dotenv")
-    def test_download_endpoint_uses_service_and_updates_status(
-        self, load_dotenv_mock
-    ):
+    def test_download_endpoint_uses_service_and_updates_status(self, load_dotenv_mock):
         service_instance = MagicMock()
         service_instance.library_id = "library-id"
         service_instance.library_type = "group"
@@ -247,7 +245,7 @@ class MainOrchestrationTests(unittest.TestCase):
         ocr_service.model_name = "ATH-MaaS/OvisOCR3-GGUF:Q4_K_M"
         ocr_service.ocr_document.return_value = ocr_result
 
-        with patch.object(api_routes, "OcrService", return_value=ocr_service):
+        with patch("service.ocr_service.OcrService", return_value=ocr_service):
             with TestClient(main.app) as client:
                 response = client.post(
                     "/ocr",
@@ -292,7 +290,7 @@ class MainOrchestrationTests(unittest.TestCase):
             api_routes.UnsupportedOcrInputError("Unsupported OCR input: application/zip"),
         ]
 
-        with patch.object(api_routes, "OcrService", return_value=ocr_service):
+        with patch("service.ocr_service.OcrService", return_value=ocr_service):
             with TestClient(main.app) as client:
                 response = client.post(
                     "/ocr",

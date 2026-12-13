@@ -100,6 +100,14 @@ class LLMRegistryFileConfig(BaseModel):
         return self
 
 
+def normalize_base_url(base_url: str) -> str:
+    """An OpenAI-compatible server URL ending in /v1, as the openai client expects."""
+    normalized = base_url.strip().rstrip("/")
+    if normalized.endswith("/v1"):
+        return normalized
+    return f"{normalized}/v1"
+
+
 class OpenAIClientService(BaseModel):
     """Create and hold OpenAI-compatible clients in a model-keyed registry."""
 
@@ -178,13 +186,6 @@ class OpenAIClientService(BaseModel):
         return defaults
 
     @staticmethod
-    def _normalize_base_url(base_url: str) -> str:
-        normalized = base_url.strip().rstrip("/")
-        if normalized.endswith("/v1"):
-            return normalized
-        return f"{normalized}/v1"
-
-    @staticmethod
     def _build_openai_compatible_client(base_url: str, api_key: str) -> Any:
         from openai import OpenAI  # type: ignore[import-not-found]
 
@@ -208,7 +209,7 @@ class OpenAIClientService(BaseModel):
 
     def _build_client(self, model_name: str) -> Any | None:
         model_definition = self._model_definitions[model_name]
-        base_url = self._normalize_base_url(model_definition.base_url)
+        base_url = normalize_base_url(model_definition.base_url)
         api_key = model_definition.api_key or self.api_key or "not-needed"
 
         try:
@@ -272,7 +273,7 @@ class OpenAIClientService(BaseModel):
         for model_name, model_definition in self._model_definitions.items():
             models_payload[model_name] = {
                 "provider": model_definition.provider,
-                "base_url": self._normalize_base_url(model_definition.base_url),
+                "base_url": normalize_base_url(model_definition.base_url),
                 "initialized": self._model_client_registry.get(model_name) is not None,
                 "error": self._model_errors.get(model_name),
             }
@@ -286,7 +287,7 @@ class OpenAIClientService(BaseModel):
             providers_payload[provider] = {
                 "default_model": provider_model,
                 "base_url": (
-                    self._normalize_base_url(provider_definition.base_url)
+                    normalize_base_url(provider_definition.base_url)
                     if provider_definition is not None
                     else None
                 ),

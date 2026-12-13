@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,7 +13,7 @@ from api.background_operations import (
     Slot,
 )
 from core.completion_text import extract_completion_text
-from core.doi import load_doi_overrides, normalize_doi, resolve_doi_overrides_path
+from core.doi import normalize_doi
 from core.download_request import DownloadRequest
 from core.extraction import (
     BatchExtractionRequest,
@@ -33,12 +32,9 @@ from core.version import backend_version
 from fastapi import APIRouter, Body, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
-from service.analysis_methods import MethodBuilder
-from service.analysis_run_service import AnalysisRunService
 from service.analysis_store import AnalysisStore
 from service.benchmark_service import (
     BenchmarkReport,
-    BenchmarkService,
     documents_to_csv,
     rows_to_csv,
 )
@@ -55,12 +51,7 @@ from service.document_service import DocumentService  # type: ignore[import-not-
 from service.download_service import ZoteroDownloadService
 from service.embedding_service import EmbeddingService
 from service.finding_export import findings_to_csv
-from service.ground_truth_service import load_ground_truth, resolve_ground_truth_path
-from service.markdown_extraction_service import MarkdownExtractionService
-from service.neo4j_analysis_store import Neo4jAnalysisStore
-from service.neo4j_chunk_store import Neo4jChunkStore
 from service.ocr_service import (
-    OcrService,
     UnsupportedOcrInputError,
     describe_ocr_unavailable,
 )
@@ -68,23 +59,23 @@ from service.pipeline_service import (
     PipelineEvents,
     PipelineReport,
     PipelineRequest,
-    PipelineService,
     StageReport,
     run_scope,
 )
 from service.prompt_set_service import (
     PromptSetConflict,
     PromptSetFile,
-    excluded_dois,
-    load_prompt_sets,
     read_prompt_set_file,
     resolve_prompts_dir,
     save_prompt_set_file,
 )
-from service.prompt_trial_service import PromptTrialRequest, PromptTrialService
-from service.property_asker import PropertyAsker
-from service.rendition_index_service import IndexOutcome, RenditionIndexService
-from service.rendition_store import RenditionStore
+from service.prompt_trial_service import PromptTrialRequest
+from service.rendition_index_service import IndexOutcome
+from service.workspace import (
+    EXTRACTION_OUTPUT_ROOT_ENV,
+    EXTRACTION_SOURCE_ROOT_ENV,
+    Workspace,
+)
 from starlette.concurrency import run_in_threadpool
 
 router = APIRouter()
@@ -114,15 +105,13 @@ def _set_upload_status(request: Request, **updates: object | None) -> None:
     request.app.state.upload_status.update(updates)
 
 
-EXTRACTION_SOURCE_ROOT_ENV = "EXTRACTION_SOURCE_ROOT"
-EXTRACTION_OUTPUT_ROOT_ENV = "EXTRACTION_OUTPUT_ROOT"
-DEFAULT_EXTRACTION_SOURCE_ROOT = "/app/data"
-DEFAULT_EXTRACTION_OUTPUT_ROOT = "/app/extracted"
+def _workspace(request: Request) -> Workspace:
+    """A fresh Workspace for this request; whoever takes it closes it."""
+    return request.app.state.workspace()
 
 
-def _resolve_under_root(root_env: str, default_root: str, relative: str, label: str) -> Path:
+def _inside(root: Path, relative: str, label: str, root_env: str) -> Path:
     """Resolve a client-supplied folder inside a server-configured root, or reject it."""
-    root = Path(os.getenv(root_env, "").strip() or default_root).resolve()
     candidate = (root / relative.strip()).resolve()
     if not candidate.is_relative_to(root):
         raise HTTPException(
@@ -296,35 +285,12 @@ def prompt_default_model(
     }
 
 
-def _server_corpus() -> CorpusService:
-    """The corpus from the server's configured folders, DOI overrides and Ground Truth."""
+def _with_chunk_store(workspace: Workspace, action):
+    """Run `action(chunk_store)`; (result, None) or (None, error message)."""
     try:
-        truth = _server_ground_truth()
-    except Exception:  # an unreadable workbook must not hide the Documents
-        truth = None
-    return CorpusService(
-        source_root=_resolve_under_root(
-            EXTRACTION_SOURCE_ROOT_ENV, DEFAULT_EXTRACTION_SOURCE_ROOT, "", "source root"
-        ),
-        extracted_root=_resolve_under_root(
-            EXTRACTION_OUTPUT_ROOT_ENV, DEFAULT_EXTRACTION_OUTPUT_ROOT, "", "output root"
-        ),
-        doi_overrides=load_doi_overrides(resolve_doi_overrides_path()),
-        ground_truth_dois=truth.dois() if truth else None,
-    )
-
-
-def _with_chunk_store(action):
-    """Run `action(chunk_store)` against Neo4j; (result, None) or (None, error message)."""
-    store = None
-    try:
-        store = Neo4jChunkStore()
-        return action(store), None
+        return action(workspace.chunk_store()), None
     except Exception as exc:
         return None, str(exc)
-    finally:
-        if store is not None:
-            store.close()
 
 
 @router.get(
@@ -337,10 +303,10 @@ def _with_chunk_store(action):
     ),
     response_description="Documents, their count, and why indexing states are unknown (if so).",
 )
-def list_documents() -> dict[str, Any]:
-    corpus = _server_corpus()
-    states, index_error = _with_chunk_store(lambda store: store.index_states())
-    documents = corpus.list_documents(states)
+def list_documents(request: Request) -> dict[str, Any]:
+    with _workspace(request) as workspace:
+        states, index_error = _with_chunk_store(workspace, lambda store: store.index_states())
+        documents = workspace.corpus().list_documents(states)
     return {
         "documents": [document.model_dump(mode="json") for document in documents],
         "count": len(documents),
@@ -355,9 +321,10 @@ def list_documents() -> dict[str, Any]:
     response_class=PlainTextResponse,
     responses={404: {"description": "No such Document or Rendition."}},
 )
-def read_rendition(doi: str, rendition: Rendition) -> PlainTextResponse:
+def read_rendition(request: Request, doi: str, rendition: Rendition) -> PlainTextResponse:
     try:
-        path = _server_corpus().rendition_path(doi, rendition)
+        with _workspace(request) as workspace:
+            path = workspace.corpus().rendition_path(doi, rendition)
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     if path is None:
@@ -382,11 +349,14 @@ def delete_document(request: Request, doi: str) -> dict[str, Any]:
     busy = _operations(request).busy()
     if busy:
         raise HTTPException(status_code=409, detail=f"{busy} is running")
-    try:
-        result = _server_corpus().delete(doi)
-    except (FileNotFoundError, ValueError) as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    removed, chunk_error = _with_chunk_store(lambda store: store.delete_document(result["doi"]))
+    with _workspace(request) as workspace:
+        try:
+            result = workspace.corpus().delete(doi)
+        except (FileNotFoundError, ValueError) as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        removed, chunk_error = _with_chunk_store(
+            workspace, lambda store: store.delete_document(result["doi"])
+        )
     result["chunks_removed"] = removed or 0
     result["chunk_error"] = chunk_error
     return result
@@ -417,7 +387,8 @@ async def upload_documents(
     if doi and doi.strip() and len(files) > 1:
         raise HTTPException(status_code=400, detail="A DOI can only be given for a single file")
 
-    corpus = _server_corpus()
+    with _workspace(request) as workspace:
+        corpus = workspace.corpus()
     _set_upload_status(
         request,
         state="running",
@@ -563,7 +534,8 @@ async def ocr_documents(
             detail="mode 'kie_schema' requires a schema_json definition",
         )
 
-    ocr_service = OcrService(llm_client_service=request.app.state.llm_client_service)
+    with _workspace(request) as workspace:
+        ocr_service = workspace.models.ocr()
 
     results: list[dict[str, Any]] = []
     completed_count = 0
@@ -645,17 +617,12 @@ async def extract_batch(request: Request, payload: BatchExtractionRequest) -> di
 def _start_extraction(request: Request, payload: BatchExtractionRequest) -> dict[str, Any]:
     """Start a Text Extraction job in the background, or raise the HTTP error that stops it."""
     with _reserve(request, "extraction") as slot:
-        source_dir = _resolve_under_root(
-            EXTRACTION_SOURCE_ROOT_ENV,
-            DEFAULT_EXTRACTION_SOURCE_ROOT,
-            payload.source_dir,
-            "source_dir",
+        workspace = _workspace(request)
+        source_dir = _inside(
+            workspace.source_root, payload.source_dir, "source_dir", EXTRACTION_SOURCE_ROOT_ENV
         )
-        output_dir = _resolve_under_root(
-            EXTRACTION_OUTPUT_ROOT_ENV,
-            DEFAULT_EXTRACTION_OUTPUT_ROOT,
-            payload.output_dir,
-            "output_dir",
+        output_dir = _inside(
+            workspace.extracted_root, payload.output_dir, "output_dir", EXTRACTION_OUTPUT_ROOT_ENV
         )
         if not source_dir.is_dir():
             raise HTTPException(status_code=400, detail=f"Source folder not found: {source_dir}")
@@ -665,7 +632,7 @@ def _start_extraction(request: Request, payload: BatchExtractionRequest) -> dict
             corpus = CorpusService(
                 source_root=source_dir,
                 extracted_root=output_dir,
-                doi_overrides=load_doi_overrides(resolve_doi_overrides_path()),
+                doi_overrides=workspace.doi_overrides,
             )
             available = corpus.pdfs()
             try:
@@ -677,10 +644,7 @@ def _start_extraction(request: Request, payload: BatchExtractionRequest) -> dict
                 raise HTTPException(status_code=400, detail=f"No PDF for: {', '.join(unknown)}")
             pdfs = [available[doi] for doi in wanted]
 
-        ocr_service = None
-        if ExtractionMethod.OCR in payload.methods:
-            ocr_service = OcrService(llm_client_service=request.app.state.llm_client_service)
-        service = MarkdownExtractionService(ocr_service=ocr_service)
+        service = workspace.text_extraction_service(payload.methods)
         methods = [method.value for method in payload.methods]
 
         def work(operation: Operation) -> dict[str, Any]:
@@ -724,6 +688,7 @@ def _start_extraction(request: Request, payload: BatchExtractionRequest) -> dict
                 "summary": None,
             },
             message="Extraction started.",
+            cleanup=[workspace.close],
         )
     return {
         "status": "started",
@@ -757,58 +722,6 @@ def _reserve(request: Request, kind: str) -> Slot:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-def _server_asker_factory(request: Request):
-    llm_client_service = request.app.state.llm_client_service
-
-    def asker_factory(model: str | None) -> PropertyAsker:
-        name = model or llm_client_service.default_model
-        return PropertyAsker(llm_client_service.get_client(model_name=name), name)
-
-    return asker_factory
-
-
-def _server_renditions() -> RenditionStore:
-    return RenditionStore(
-        root=_resolve_under_root(
-            EXTRACTION_OUTPUT_ROOT_ENV, DEFAULT_EXTRACTION_OUTPUT_ROOT, "", "output root"
-        ),
-        doi_overrides=load_doi_overrides(resolve_doi_overrides_path()),
-    )
-
-
-def _server_ground_truth():
-    path = resolve_ground_truth_path()
-    return load_ground_truth(path) if path.exists() else None
-
-
-def _server_methods(request: Request, renditions: RenditionStore) -> MethodBuilder:
-    """Both Analysis Methods; Retrieval only when the embedding model and Neo4j are configured."""
-    try:
-        embedder = EmbeddingService(llm_client_service=request.app.state.llm_client_service)
-        chunks = Neo4jChunkStore()
-    except ValueError:  # no embedding model or no Neo4j password: Prompted only
-        return MethodBuilder(renditions)
-    return MethodBuilder(renditions, embedder=embedder, chunks=chunks)
-
-
-def _close_methods(methods: MethodBuilder | None) -> None:
-    close = getattr(getattr(methods, "chunks", None), "close", None)
-    if close:
-        close()
-
-
-def build_prompt_trial_service(request: Request) -> PromptTrialService:
-    """Prompt Trial wiring from the server's configured paths and LLM registry."""
-    renditions = _server_renditions()
-    return PromptTrialService(
-        store=renditions,
-        prompts_dir=resolve_prompts_dir(),
-        asker_factory=_server_asker_factory(request),
-        ground_truth=_server_ground_truth(),
-        methods=_server_methods(request, renditions),
-    )
-
-
 @router.post(
     "/analysis/trial",
     summary="Prompt Trial",
@@ -825,9 +738,9 @@ def build_prompt_trial_service(request: Request) -> PromptTrialService:
     },
 )
 async def prompt_trial(request: Request, payload: PromptTrialRequest) -> dict[str, Any]:
-    service = None
+    workspace = _workspace(request)
     try:
-        service = build_prompt_trial_service(request)
+        service = workspace.prompt_trial_service()
         result = await run_in_threadpool(service.run, payload)
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -836,7 +749,7 @@ async def prompt_trial(request: Request, payload: PromptTrialRequest) -> dict[st
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Prompt Trial failed: {exc}") from exc
     finally:
-        _close_methods(getattr(service, "methods", None))
+        workspace.close()
     return result.model_dump(mode="json")
 
 
@@ -940,22 +853,6 @@ def save_prompt_set(prop: Property, payload: PromptSetSave) -> dict[str, Any]:
     return _prompt_set_detail(saved) | {"previous_version_tag": previous.version_tag}
 
 
-def build_analysis_store() -> AnalysisStore:
-    return Neo4jAnalysisStore()
-
-
-def build_analysis_run_service(request: Request, store: AnalysisStore) -> AnalysisRunService:
-    renditions = _server_renditions()
-    return AnalysisRunService(
-        renditions=renditions,
-        prompts_dir=resolve_prompts_dir(),
-        asker_factory=_server_asker_factory(request),
-        store=store,
-        ground_truth=_server_ground_truth(),
-        methods=_server_methods(request, renditions),
-    )
-
-
 def _run_payload(run: AnalysisRun, with_outcomes: bool = True) -> dict[str, Any]:
     payload = run.model_dump(mode="json", exclude=None if with_outcomes else {"outcomes"})
     payload["summary"] = run.summary()
@@ -980,16 +877,15 @@ def _run_payload(run: AnalysisRun, with_outcomes: bool = True) -> dict[str, Any]
 )
 async def start_analysis_run(request: Request, payload: AnalysisRunRequest) -> dict[str, Any]:
     with _reserve(request, "analysis") as slot:
-        store = None
+        workspace = _workspace(request)
         try:
-            store = build_analysis_store()
-            service = build_analysis_run_service(request, store)
+            service = workspace.analysis_run_service()
             run, prompt_sets, asker = await run_in_threadpool(service.plan, payload)
         except (ValueError, FileNotFoundError) as exc:
-            _close_store(store)
+            workspace.close()
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
-            _close_store(store)
+            workspace.close()
             raise HTTPException(
                 status_code=502, detail=f"Analysis Run setup failed: {exc}"
             ) from exc
@@ -1026,10 +922,7 @@ async def start_analysis_run(request: Request, payload: AnalysisRunRequest) -> d
                 "summary": None,
             },
             message="Analysis Run started.",
-            cleanup=[
-                lambda: _close_store(store),
-                lambda: _close_methods(getattr(service, "methods", None)),
-            ],
+            cleanup=[workspace.close],
         )
     return {"status": "started", "run": _run_payload(run)}
 
@@ -1057,19 +950,14 @@ def cancel_analysis_run(request: Request) -> dict[str, Any]:
     return {"status": "cancelling", "run_id": _operations(request).status("analysis").get("run_id")}
 
 
-def _with_store(action):
-    store = None
+def _with_store(workspace: Workspace, action):
+    """Run `action(analysis_store)`; a store failure answers 502."""
     try:
-        store = build_analysis_store()
-        return action(store)
+        return action(workspace.analysis_store())
     except HTTPException:
         raise
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Analysis store failed: {exc}") from exc
-    finally:
-        close = getattr(store, "close", None)
-        if close:
-            close()
 
 
 def _require_run(store: AnalysisStore, run_id: str) -> AnalysisRun:
@@ -1080,8 +968,9 @@ def _require_run(store: AnalysisStore, run_id: str) -> AnalysisRun:
 
 
 @router.get("/analysis/runs", summary="List Analysis Runs", description="Newest first.")
-def list_analysis_runs() -> dict[str, Any]:
-    runs = _with_store(lambda store: store.list_runs())
+def list_analysis_runs(request: Request) -> dict[str, Any]:
+    with _workspace(request) as workspace:
+        runs = _with_store(workspace, lambda store: store.list_runs())
     return {"runs": [_run_payload(run, with_outcomes=False) for run in runs], "count": len(runs)}
 
 
@@ -1091,8 +980,9 @@ def list_analysis_runs() -> dict[str, Any]:
     description="The run with the outcome of every Document x Property.",
     responses={404: {"description": "Unknown run."}},
 )
-def get_analysis_run(run_id: str) -> dict[str, Any]:
-    return _run_payload(_with_store(lambda store: _require_run(store, run_id)))
+def get_analysis_run(request: Request, run_id: str) -> dict[str, Any]:
+    with _workspace(request) as workspace:
+        return _run_payload(_with_store(workspace, lambda store: _require_run(store, run_id)))
 
 
 @router.get(
@@ -1100,12 +990,13 @@ def get_analysis_run(run_id: str) -> dict[str, Any]:
     summary="Get a run's Property Findings",
     responses={404: {"description": "Unknown run."}},
 )
-def get_analysis_run_findings(run_id: str) -> dict[str, Any]:
+def get_analysis_run_findings(request: Request, run_id: str) -> dict[str, Any]:
     def load(store: AnalysisStore):
         run = _require_run(store, run_id)
         return run, store.run_findings(run_id)
 
-    run, findings = _with_store(load)
+    with _workspace(request) as workspace:
+        run, findings = _with_store(workspace, load)
     return {
         "run": _run_payload(run, with_outcomes=False),
         "findings": [finding.model_dump(mode="json") for finding in findings],
@@ -1120,12 +1011,13 @@ def get_analysis_run_findings(run_id: str) -> dict[str, Any]:
     response_class=Response,
     responses={404: {"description": "Unknown run."}},
 )
-def get_analysis_run_findings_csv(run_id: str) -> Response:
+def get_analysis_run_findings_csv(request: Request, run_id: str) -> Response:
     def load(store: AnalysisStore):
         run = _require_run(store, run_id)
         return run, store.run_findings(run_id)
 
-    run, findings = _with_store(load)
+    with _workspace(request) as workspace:
+        run, findings = _with_store(workspace, load)
     return Response(
         content=findings_to_csv(run, findings),
         media_type="text/csv; charset=utf-8",
@@ -1139,12 +1031,6 @@ class RenditionIndexRequest(BaseModel):
         default=None, description="Documents to index; empty = every Document with this Rendition."
     )
     overwrite: bool = Field(default=False, description="Re-cut and re-embed indexed Documents.")
-
-
-def build_rendition_index_service(request: Request) -> RenditionIndexService:
-    renditions = _server_renditions()
-    methods = _server_methods(request, renditions)
-    return methods.indexer()
 
 
 @router.post(
@@ -1166,9 +1052,11 @@ def build_rendition_index_service(request: Request) -> RenditionIndexService:
 )
 async def index_renditions(request: Request, payload: RenditionIndexRequest) -> dict[str, Any]:
     with _reserve(request, "indexing") as slot:
+        workspace = _workspace(request)
         try:
-            indexer = build_rendition_index_service(request)
+            indexer = workspace.indexer()
         except ValueError as exc:
+            workspace.close()
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         def work(operation: Operation) -> dict[str, Any]:
@@ -1203,7 +1091,7 @@ async def index_renditions(request: Request, payload: RenditionIndexRequest) -> 
                 "summary": None,
             },
             message="Indexing started.",
-            cleanup=[lambda: _close_store(getattr(indexer, "chunks", None))],
+            cleanup=[workspace.close],
         )
     return {
         "status": "started",
@@ -1229,14 +1117,6 @@ class BenchmarkRequest(BaseModel):
     )
 
 
-def build_benchmark_service(store: AnalysisStore) -> BenchmarkService:
-    truth = _server_ground_truth()
-    if truth is None:
-        raise FileNotFoundError(f"no Ground Truth at {resolve_ground_truth_path()}")
-    excluded = excluded_dois(load_prompt_sets(resolve_prompts_dir()).values())
-    return BenchmarkService(store, truth, excluded)
-
-
 @router.post(
     "/benchmark",
     summary="Benchmark Analysis Runs against the Ground Truth",
@@ -1252,20 +1132,22 @@ def build_benchmark_service(store: AnalysisStore) -> BenchmarkService:
         502: {"description": "Neo4j failed."},
     },
 )
-def benchmark_runs(payload: BenchmarkRequest, format: str = "json") -> Any:
+def benchmark_runs(request: Request, payload: BenchmarkRequest, format: str = "json") -> Any:
     if format not in {"json", "csv", "documents.csv"}:
         raise HTTPException(status_code=400, detail="format must be json, csv or documents.csv")
 
-    def score(store: AnalysisStore) -> BenchmarkReport:
+    def score(workspace: Workspace) -> BenchmarkReport:
         try:
-            service = build_benchmark_service(store)
+            service = workspace.benchmark_service()
             return service.benchmark(payload.run_ids or service.latest_run_ids())
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    report = _with_store(score)
+    with _workspace(request) as workspace:
+        # The store is set up first, so a store that cannot be set up is a 502, not a 400.
+        report = _with_store(workspace, lambda _store: score(workspace))
     if format == "json":
         return report.model_dump(mode="json")
     content = rows_to_csv(report) if format == "csv" else documents_to_csv(report)
@@ -1274,30 +1156,6 @@ def benchmark_runs(payload: BenchmarkRequest, format: str = "json") -> Any:
         content=content,
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{name}"'},
-    )
-
-
-def build_pipeline_service(request: Request, store: AnalysisStore) -> PipelineService:
-    """Pipeline wiring from the server's configured folders, models and Neo4j."""
-    llm_client_service = request.app.state.llm_client_service
-
-    def extractor_factory(methods: list[ExtractionMethod]) -> MarkdownExtractionService:
-        ocr = None
-        if ExtractionMethod.OCR in methods:
-            ocr = OcrService(llm_client_service=llm_client_service)
-        return MarkdownExtractionService(ocr_service=ocr)
-
-    run_service = build_analysis_run_service(request, store)
-    return PipelineService(
-        source_dir=_resolve_under_root(
-            EXTRACTION_SOURCE_ROOT_ENV, DEFAULT_EXTRACTION_SOURCE_ROOT, "", "source root"
-        ),
-        extracted_root=run_service.renditions.root,
-        extractor_factory=extractor_factory,
-        run_service=run_service,
-        ground_truth=run_service.ground_truth,
-        prompts_dir=resolve_prompts_dir(),
-        doi_overrides=run_service.renditions.doi_overrides,
     )
 
 
@@ -1319,21 +1177,20 @@ def build_pipeline_service(request: Request, store: AnalysisStore) -> PipelineSe
 )
 async def start_pipeline(request: Request, payload: PipelineRequest) -> dict[str, Any]:
     with _reserve(request, "pipeline") as slot:
-        store = None
+        workspace = _workspace(request)
         try:
-            store = build_analysis_store()
-            service = build_pipeline_service(request, store)
+            service = workspace.pipeline_service()
             for method in payload.methods:
                 service.run_service.methods.check(method)
             dois, missing, _ = await run_in_threadpool(service.scope, payload)
         except (ValueError, FileNotFoundError) as exc:
-            _close_store(store)
+            workspace.close()
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except HTTPException:
-            _close_store(store)
+            workspace.close()
             raise
         except Exception as exc:
-            _close_store(store)
+            workspace.close()
             raise HTTPException(status_code=502, detail=f"Pipeline setup failed: {exc}") from exc
 
         report = PipelineReport(id=uuid.uuid4().hex[:12], started_at=_now_iso())
@@ -1398,10 +1255,7 @@ async def start_pipeline(request: Request, payload: PipelineRequest) -> dict[str
                 "scope": run_scope(payload, service.ground_truth),
             },
             message="Pipeline started.",
-            cleanup=[
-                lambda: _close_store(store),
-                lambda: _close_methods(service.run_service.methods),
-            ],
+            cleanup=[workspace.close],
         )
     return {"status": "started", "pipeline_id": report.id, "dois": dois, "missing_pdfs": missing}
 
@@ -1435,10 +1289,6 @@ def cancel_pipeline(request: Request) -> dict[str, Any]:
 # -- Corpus Analysis ------------------------------------------------------------
 
 
-def _few_shot_dois() -> set[str]:
-    return excluded_dois(load_prompt_sets(resolve_prompts_dir()).values())
-
-
 @router.get(
     "/corpus",
     summary="Corpus Analysis overview",
@@ -1449,13 +1299,14 @@ def _few_shot_dois() -> set[str]:
         "Analysis with POST /pipeline and scope corpus."
     ),
 )
-def corpus_overview() -> dict[str, Any]:
-    corpus = _server_corpus()
-    states, index_error = _with_chunk_store(lambda store: store.index_states())
-    documents = corpus.list_documents(states)
+def corpus_overview(request: Request) -> dict[str, Any]:
+    with _workspace(request) as workspace:
+        states, index_error = _with_chunk_store(workspace, lambda store: store.index_states())
+        documents = workspace.corpus().list_documents(states)
+        all_runs = _with_store(workspace, lambda store: store.list_runs())
     counts, problems = readiness(documents)
     corpus_dois = [document.doi for document in documents]
-    runs = [run for run in _with_store(lambda store: store.list_runs()) if run.scope == "corpus"]
+    runs = [run for run in all_runs if run.scope == "corpus"]
     payloads = []
     for run in runs:
         payload = _run_payload(run, with_outcomes=False)
@@ -1495,7 +1346,9 @@ class CorpusExportRequest(BaseModel):
         502: {"description": "Neo4j failed."},
     },
 )
-def corpus_export(payload: CorpusExportRequest, format: str = "findings.csv") -> Any:
+def corpus_export(
+    request: Request, payload: CorpusExportRequest, format: str = "findings.csv"
+) -> Any:
     if format not in {"findings.csv", "matrix.csv", "matrix"}:
         raise HTTPException(
             status_code=400, detail="format must be findings.csv, matrix.csv or matrix"
@@ -1507,17 +1360,18 @@ def corpus_export(payload: CorpusExportRequest, format: str = "findings.csv") ->
             raise HTTPException(status_code=400, detail="no completed Corpus runs to export")
         return [(_require_run(store, run_id), store.run_findings(run_id)) for run_id in run_ids]
 
-    try:
-        runs = _with_store(load)
-    except HTTPException as exc:
-        if exc.status_code == 404:
-            raise HTTPException(status_code=400, detail=exc.detail) from exc
-        raise
-    try:
-        few_shot = _few_shot_dois()
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    corpus = _server_corpus()
+    with _workspace(request) as workspace:
+        try:
+            runs = _with_store(workspace, load)
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                raise HTTPException(status_code=400, detail=exc.detail) from exc
+            raise
+        try:
+            few_shot = workspace.few_shot_dois()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        corpus = workspace.corpus()
     ground_truth = corpus.ground_truth_dois
     if format == "findings.csv":
         content, name = combined_findings_csv(runs, ground_truth, few_shot), "corpus_findings.csv"
@@ -1531,9 +1385,3 @@ def corpus_export(payload: CorpusExportRequest, format: str = "findings.csv") ->
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{name}"'},
     )
-
-
-def _close_store(store: Any) -> None:
-    close = getattr(store, "close", None)
-    if close:
-        close()

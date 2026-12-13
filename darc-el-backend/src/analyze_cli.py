@@ -215,69 +215,53 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _load_ground_truth(path: str):
-    from service.ground_truth_service import load_ground_truth
+def workspace_from_args(args: argparse.Namespace):
+    """The CLI's Workspace: folders and files from the arguments, models from the registry file
+    unless a URL is given, Findings and Chunks in Neo4j unless --no-store."""
+    from service.workspace import LlmModels, MemoryStorage, Neo4jStorage, Workspace
 
-    if not Path(path).exists():
-        print(f"(no Ground Truth at {path}: results are not compared)", file=sys.stderr)
-        return None
-    return load_ground_truth(path)
+    ground_truth = Path(args.ground_truth)
+    if args.command != "index" and not ground_truth.exists():
+        print(f"(no Ground Truth at {ground_truth}: results are not compared)", file=sys.stderr)
+    config_path = getattr(args, "llm_config_path", str(REPO_ROOT / "config" / "llm_models.yaml"))
 
+    def registry():
+        from service.llm_client_service import OpenAIClientService
 
-def _store(args: argparse.Namespace):
-    from core.doi import load_doi_overrides
-    from service.rendition_store import RenditionStore
+        from main import load_llm_registry_config
 
-    return RenditionStore(
-        root=Path(args.extracted_root), doi_overrides=load_doi_overrides(args.doi_overrides)
+        return OpenAIClientService(registry_config=load_llm_registry_config(config_path))
+
+    def neo4j():
+        from dotenv import load_dotenv
+        from service.neo4j_document_service import Neo4jDocumentService
+
+        load_dotenv(REPO_ROOT / ".env", override=False)
+        return Neo4jDocumentService(uri=args.neo4j_uri)
+
+    return Workspace(
+        source_root=Path(getattr(args, "source", REPO_ROOT / "data")),
+        extracted_root=Path(args.extracted_root),
+        prompts_dir=Path(getattr(args, "prompts_dir", REPO_ROOT / "config" / "prompts")),
+        ground_truth=ground_truth,
+        doi_overrides=Path(args.doi_overrides),
+        models=LlmModels(
+            registry,
+            chat_url=getattr(args, "llm_base_url", None),
+            embed_url=getattr(args, "embed_base_url", None),
+            ocr_url=getattr(args, "ocr_base_url", None),
+            use_json_schema=not getattr(args, "no_json_schema", False),
+        ),
+        storage=MemoryStorage() if getattr(args, "no_store", False) else Neo4jStorage(neo4j),
     )
 
 
-def _asker_factory(args: argparse.Namespace):
-    from service.property_asker import PropertyAsker
-
-    use_schema = not args.no_json_schema
-    if args.llm_base_url:
-        from openai import OpenAI
-        from service.llm_client_service import OpenAIClientService
-
-        client = OpenAI(
-            base_url=OpenAIClientService._normalize_base_url(args.llm_base_url),
-            api_key="not-needed",
-        )
-
-        def from_url(model: str | None) -> PropertyAsker:
-            # llama.cpp serves one model and ignores the name; record what was asked for.
-            name = model or _registry_default_model(args.llm_config_path)
-            return PropertyAsker(client, name, use_json_schema=use_schema)
-
-        return from_url
-
-    from service.llm_client_service import OpenAIClientService
-
-    from main import load_llm_registry_config
-
-    llm = OpenAIClientService(registry_config=load_llm_registry_config(args.llm_config_path))
-
-    def from_registry(model: str | None) -> PropertyAsker:
-        name = model or llm.default_model
-        return PropertyAsker(llm.get_client(model_name=name), name, use_json_schema=use_schema)
-
-    return from_registry
-
-
-def _registry_default_model(config_path: str) -> str:
-    from main import load_llm_registry_config
-
-    return load_llm_registry_config(config_path).default_model
-
-
-def cmd_documents(args: argparse.Namespace) -> int:
+def cmd_documents(args: argparse.Namespace, workspace) -> int:
     from core.property_analysis import Rendition
 
-    store = _store(args)
+    store = workspace.renditions()
     available = {r: store.available(r) for r in Rendition}
-    truth = _load_ground_truth(args.ground_truth)
+    truth = workspace.ground_truth
     dois = truth.dois() if truth else sorted(set().union(*available.values()))
     header = "doi".ljust(36) + "".join(r.value.ljust(7) for r in Rendition)
     print(header + ("materials" if truth else ""))
@@ -291,27 +275,15 @@ def cmd_documents(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_trial(args: argparse.Namespace) -> int:
+def cmd_trial(args: argparse.Namespace, workspace) -> int:
     from core.property_analysis import AnalysisMethod, Property, Rendition
-    from service.prompt_trial_service import (
-        PromptTrialRequest,
-        PromptTrialService,
-        format_trial,
-    )
+    from service.prompt_trial_service import PromptTrialRequest, format_trial
 
-    renditions = _store(args)
     try:
-        methods = _methods(args, renditions, args.method == "retrieval")
+        service = workspace.prompt_trial_service(retrieval=args.method == "retrieval")
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
-    service = PromptTrialService(
-        store=renditions,
-        prompts_dir=Path(args.prompts_dir),
-        asker_factory=_asker_factory(args),
-        ground_truth=_load_ground_truth(args.ground_truth),
-        methods=methods,
-    )
     request = PromptTrialRequest(
         doi=args.doi,
         property=Property(args.property),
@@ -332,81 +304,16 @@ def cmd_trial(args: argparse.Namespace) -> int:
     except Exception as exc:  # model server unreachable, no usable answer, ...
         print(f"trial failed: {exc}", file=sys.stderr)
         return 1
-    finally:
-        _close(methods.chunks)
     print(result.model_dump_json(indent=2) if args.json else format_trial(result))
     return 0
-
-
-def _connection(args: argparse.Namespace):
-    from dotenv import load_dotenv
-    from service.neo4j_document_service import Neo4jDocumentService
-
-    load_dotenv(REPO_ROOT / ".env", override=False)
-    return Neo4jDocumentService(uri=args.neo4j_uri)
-
-
-def _analysis_store(args: argparse.Namespace):
-    if args.no_store:
-        from service.analysis_store import InMemoryAnalysisStore
-
-        return InMemoryAnalysisStore()
-    from service.neo4j_analysis_store import Neo4jAnalysisStore
-
-    return Neo4jAnalysisStore(_connection(args))
-
-
-def _embedder(args: argparse.Namespace):
-    from service.embedding_service import EmbeddingService
-
-    from main import load_llm_registry_config
-
-    registry = load_llm_registry_config(args.llm_config_path)
-    if args.embed_base_url:
-        from openai import OpenAI
-        from service.llm_client_service import OpenAIClientService
-
-        client = OpenAI(
-            base_url=OpenAIClientService._normalize_base_url(args.embed_base_url),
-            api_key="not-needed",
-        )
-        return EmbeddingService(client=client, model_name=registry.default_embedding_model)
-    from service.llm_client_service import OpenAIClientService
-
-    return EmbeddingService(llm_client_service=OpenAIClientService(registry_config=registry))
-
-
-def _methods(args: argparse.Namespace, renditions, retrieval: bool):
-    """Prompted only, unless the retrieval method (or indexing) needs embeddings and Chunks."""
-    from service.analysis_methods import MethodBuilder
-
-    if not retrieval:
-        return MethodBuilder(renditions)
-    if args.no_store:
-        from service.chunk_store import InMemoryChunkStore
-
-        chunks = InMemoryChunkStore()
-    else:
-        from service.neo4j_chunk_store import Neo4jChunkStore
-
-        chunks = Neo4jChunkStore(_connection(args))
-    return MethodBuilder(renditions, embedder=_embedder(args), chunks=chunks)
-
-
-def _close(*resources) -> None:
-    for resource in resources:
-        close = getattr(resource, "close", None)
-        if close:
-            close()
 
 
 def _split(value: str) -> list[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
 
 
-def cmd_run(args: argparse.Namespace) -> int:
+def cmd_run(args: argparse.Namespace, workspace) -> int:
     from core.property_analysis import AnalysisMethod, AnalysisRunRequest, Property, Rendition
-    from service.analysis_run_service import AnalysisRunService
     from service.finding_export import findings_to_csv
 
     try:
@@ -418,20 +325,13 @@ def cmd_run(args: argparse.Namespace) -> int:
             dois=_split(args.dois) or None,
             overwrite=args.overwrite,
         )
-        store = _analysis_store(args)
-        renditions = _store(args)
-        methods = _methods(args, renditions, request.method is AnalysisMethod.RETRIEVAL)
+        service = workspace.analysis_run_service(
+            retrieval=request.method is AnalysisMethod.RETRIEVAL
+        )
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
-    service = AnalysisRunService(
-        renditions=renditions,
-        prompts_dir=Path(args.prompts_dir),
-        asker_factory=_asker_factory(args),
-        store=store,
-        ground_truth=_load_ground_truth(args.ground_truth),
-        methods=methods,
-    )
+    store = service.store
     try:
         run, prompt_sets, asker = service.plan(request)
     except (ValueError, FileNotFoundError) as exc:
@@ -465,8 +365,6 @@ def cmd_run(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         print("interrupted: stored Findings are reused by the next run", file=sys.stderr)
         return 130
-    finally:
-        _close(store, methods.chunks)
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -477,11 +375,11 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0 if run.state == "completed" and not run.summary()["failed"] else 1
 
 
-def cmd_index(args: argparse.Namespace) -> int:
+def cmd_index(args: argparse.Namespace, workspace) -> int:
     from core.property_analysis import Rendition
 
     try:
-        methods = _methods(args, _store(args), retrieval=True)
+        indexer = workspace.indexer()
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
@@ -494,46 +392,26 @@ def cmd_index(args: argparse.Namespace) -> int:
             line += f"  {outcome.error}"
         print(line, flush=True)
 
-    try:
-        outcomes = methods.indexer().index_many(
-            Rendition(args.rendition), _split(args.dois) or None, args.overwrite, on_progress
-        )
-    finally:
-        _close(methods.chunks)
+    outcomes = indexer.index_many(
+        Rendition(args.rendition), _split(args.dois) or None, args.overwrite, on_progress
+    )
     failed = sum(1 for outcome in outcomes if outcome.status == "failed")
     print(f"Done: {len(outcomes) - failed} indexed or skipped, {failed} failed.")
     return 1 if failed else 0
 
 
-def cmd_benchmark(args: argparse.Namespace) -> int:
-    from service.benchmark_service import (
-        BenchmarkService,
-        documents_to_csv,
-        format_report,
-        rows_to_csv,
-    )
-    from service.neo4j_analysis_store import Neo4jAnalysisStore
-    from service.prompt_set_service import excluded_dois, load_prompt_sets
+def cmd_benchmark(args: argparse.Namespace, workspace) -> int:
+    from service.benchmark_service import documents_to_csv, format_report, rows_to_csv
 
-    truth = _load_ground_truth(args.ground_truth)
-    if truth is None:
+    if workspace.ground_truth is None:
         return 2
     try:
-        store = Neo4jAnalysisStore(_connection(args))
-    except ValueError as exc:
-        print(exc, file=sys.stderr)
-        return 2
-    try:
-        service = BenchmarkService(
-            store, truth, excluded_dois(load_prompt_sets(args.prompts_dir).values())
-        )
+        service = workspace.benchmark_service()
         run_ids = _split(args.runs) or service.latest_run_ids()
         report = service.benchmark(run_ids)
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
-    finally:
-        _close(store)
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -548,28 +426,11 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
     return 0
 
 
-def _extractor_factory(args: argparse.Namespace):
-    from core.extraction import ExtractionMethod
-    from service.markdown_extraction_service import MarkdownExtractionService
-
-    def build(methods):
-        ocr = None
-        if ExtractionMethod.OCR in methods:
-            from extract_cli import build_ocr_service
-
-            ocr = build_ocr_service(args)
-        return MarkdownExtractionService(ocr_service=ocr)
-
-    return build
-
-
-def cmd_pipeline(args: argparse.Namespace) -> int:
-    from core.doi import load_doi_overrides
+def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
     from core.property_analysis import AnalysisMethod, Property, Rendition
-    from service.analysis_run_service import AnalysisRunService
     from service.benchmark_service import documents_to_csv, format_report, rows_to_csv
     from service.finding_export import findings_to_csv
-    from service.pipeline_service import PipelineEvents, PipelineRequest, PipelineService
+    from service.pipeline_service import PipelineEvents, PipelineRequest
 
     try:
         request = PipelineRequest(
@@ -583,29 +444,11 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
             overwrite_findings=args.overwrite_findings,
             benchmark=not args.no_benchmark,
         )
-        store = _analysis_store(args)
-        renditions = _store(args)
-        methods = _methods(args, renditions, AnalysisMethod.RETRIEVAL in request.methods)
+        service = workspace.pipeline_service(retrieval=AnalysisMethod.RETRIEVAL in request.methods)
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
-    truth = _load_ground_truth(args.ground_truth)
-    service = PipelineService(
-        source_dir=Path(args.source),
-        extracted_root=Path(args.extracted_root),
-        extractor_factory=_extractor_factory(args),
-        run_service=AnalysisRunService(
-            renditions=renditions,
-            prompts_dir=Path(args.prompts_dir),
-            asker_factory=_asker_factory(args),
-            store=store,
-            ground_truth=truth,
-            methods=methods,
-        ),
-        ground_truth=truth,
-        prompts_dir=Path(args.prompts_dir),
-        doi_overrides=load_doi_overrides(args.doi_overrides),
-    )
+    store = service.run_service.store
 
     def say(line: str) -> None:
         print(line, flush=True)
@@ -652,8 +495,6 @@ def cmd_pipeline(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         print("interrupted: the next pipeline run reuses all finished work", file=sys.stderr)
         return 130
-    finally:
-        _close(store, methods.chunks)
 
     base = out / f"pipeline_{report.id}"
     base.with_suffix(".json").write_text(report.model_dump_json(indent=2), encoding="utf-8")
@@ -683,7 +524,8 @@ def main(argv: list[str] | None = None) -> int:
         "benchmark": cmd_benchmark,
         "pipeline": cmd_pipeline,
     }
-    return commands[args.command](args)
+    with workspace_from_args(args) as workspace:
+        return commands[args.command](args, workspace)
 
 
 if __name__ == "__main__":

@@ -5,7 +5,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import api
-from api import routes
 from core.property_analysis import AnalysisMethod, AnalysisRunRequest, Property, Rendition
 from fastapi.testclient import TestClient
 from service.analysis_methods import PROMPTED_SETTINGS, MethodBuilder
@@ -19,9 +18,10 @@ from service.property_asker import PropertyAsker
 from service.rendition_index_service import RenditionIndexService, chunk_document
 from service.rendition_store import RenditionStore
 from service.retrieval_method import RetrievalMethod, passage
+from service.workspace import MemoryStorage, Workspace
 
 import main
-from tests.fakes import FakeChatClient, last_passage, markdown
+from tests.fakes import FakeChatClient, FakeModels, last_passage, markdown
 from tests.paths import REPO_ROOT
 
 PROMPT_SETS = load_prompt_sets(REPO_ROOT / "config" / "prompts")
@@ -240,14 +240,18 @@ class IndexRouteTest(RetrievalFixture):
         api.initialize_app_state(
             main.app, main.load_llm_registry_config(str(REPO_ROOT / "config" / "llm_models.yaml"))
         )
-        for target in (
-            patch("main.load_dotenv"),
-            patch.object(
-                routes, "build_rendition_index_service", lambda request: self.methods.indexer()
-            ),
-        ):
-            target.start()
-            self.addCleanup(target.stop)
+        main.app.state.workspace = lambda: Workspace(
+            source_root=self.root / "data",
+            extracted_root=self.root,
+            prompts_dir=REPO_ROOT / "config" / "prompts",
+            ground_truth=None,
+            doi_overrides={},
+            models=FakeModels(self.client, embedder=self.embedder),
+            storage=MemoryStorage(chunks=self.chunks),
+        )
+        target = patch("main.load_dotenv")
+        target.start()
+        self.addCleanup(target.stop)
         self.http = TestClient(main.app)
 
     def wait_for_index(self, client):

@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import api
-from api import routes
 from core.property_analysis import AnalysisMethod, Property
 from fastapi.testclient import TestClient
 from service.analysis_methods import MethodBuilder
@@ -19,10 +18,11 @@ from service.markdown_extraction_service import MarkdownExtractionService
 from service.pipeline_service import PipelineEvents, PipelineRequest, PipelineService
 from service.property_asker import PropertyAsker
 from service.rendition_store import RenditionStore
+from service.workspace import MemoryStorage, Workspace
 
 import analyze_cli
 import main
-from tests.fakes import FakeChatClient
+from tests.fakes import FakeChatClient, FakeModels, cli_workspace
 from tests.paths import REPO_ROOT
 from tests.test_retrieval import FakeEmbedder, answer_from_passage
 
@@ -81,6 +81,9 @@ class PipelineFixture(unittest.TestCase):
         self.chunks = InMemoryChunkStore()
         self.embedder = FakeEmbedder()
 
+    def workspace(self):
+        return workspace(self)
+
     def service(self, ground_truth=GROUND_TRUTH):
         renditions = RenditionStore(root=self.extracted)
         return PipelineService(
@@ -98,6 +101,19 @@ class PipelineFixture(unittest.TestCase):
             ground_truth=ground_truth,
             prompts_dir=self.prompts,
         )
+
+
+def workspace(fixture, ground_truth=GROUND_TRUTH):
+    """The fixture's folders, models and stores as a Workspace."""
+    return Workspace(
+        source_root=fixture.source,
+        extracted_root=fixture.extracted,
+        prompts_dir=fixture.prompts,
+        ground_truth=ground_truth,
+        doi_overrides={},
+        models=FakeModels(fixture.client, embedder=fixture.embedder, ocr=fixture.ocr),
+        storage=MemoryStorage(fixture.store, fixture.chunks),
+    )
 
 
 def stages(report):
@@ -188,13 +204,10 @@ class PipelineRouteTest(PipelineFixture):
         api.initialize_app_state(
             main.app, main.load_llm_registry_config(str(REPO_ROOT / "config" / "llm_models.yaml"))
         )
-        for target in (
-            patch("main.load_dotenv"),
-            patch.object(routes, "build_analysis_store", lambda: self.store),
-            patch.object(routes, "build_pipeline_service", lambda request, store: self.service()),
-        ):
-            target.start()
-            self.addCleanup(target.stop)
+        main.app.state.workspace = self.workspace
+        target = patch("main.load_dotenv")
+        target.start()
+        self.addCleanup(target.stop)
         self.http = TestClient(main.app)
 
     def wait_until_done(self, timeout=10.0):
@@ -238,9 +251,14 @@ class PipelineCliTest(PipelineFixture):
     def test_writes_report_and_csvs(self):
         out = self.root / "out"
         with (
-            patch("service.pipeline_service.PipelineService", lambda **kw: self.service()),
-            patch.object(analyze_cli, "_load_ground_truth", lambda path: GROUND_TRUTH),
-            patch.object(analyze_cli, "_analysis_store", lambda args: self.store),
+            cli_workspace(
+                source_root=self.source,
+                extracted_root=self.extracted,
+                prompts_dir=self.prompts,
+                ground_truth=GROUND_TRUTH,
+                models=FakeModels(self.client, embedder=self.embedder, ocr=self.ocr),
+                storage=MemoryStorage(self.store, self.chunks),
+            ),
             patch("builtins.print"),
         ):
             code = analyze_cli.main(

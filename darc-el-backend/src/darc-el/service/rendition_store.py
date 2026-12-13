@@ -3,16 +3,12 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import re
 from pathlib import Path
 
 from core.doi import doi_from_file_stem, normalize_doi
 from core.property_analysis import Rendition
 from pydantic import BaseModel, Field
-
-EXTRACTION_OUTPUT_ROOT_ENV = "EXTRACTION_OUTPUT_ROOT"
-DEFAULT_EXTRACTION_OUTPUT_ROOT = "/app/extracted"
 
 _PAGE_HEADING = re.compile(r"^## Page (\d+)\s*$", re.MULTILINE)
 # A line that is only "References", "Notes and references" or "Acknowledgements",
@@ -23,10 +19,6 @@ _BACK_MATTER_HEADING = re.compile(
     r"[ \t]*:?[ \t]*$",
     re.IGNORECASE | re.MULTILINE,
 )
-
-
-def resolve_extraction_output_root() -> Path:
-    return Path(os.getenv(EXTRACTION_OUTPUT_ROOT_ENV, "").strip() or DEFAULT_EXTRACTION_OUTPUT_ROOT)
 
 
 def fingerprint(path: Path) -> str:

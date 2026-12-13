@@ -1,10 +1,12 @@
 import csv
 import io
+import tempfile
 import unittest
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import api
-from api import routes
 from core.property_analysis import (
     AnalysisMethod,
     AnalysisRun,
@@ -19,6 +21,7 @@ from core.property_analysis import (
 )
 from fastapi.testclient import TestClient
 from service.analysis_store import InMemoryAnalysisStore
+from service.chunk_store import InMemoryChunkStore, RenditionChunk
 from service.corpus_analysis import (
     combined_findings_csv,
     latest_corpus_run_ids,
@@ -34,14 +37,17 @@ from service.corpus_service import (
     RenditionStatus,
 )
 from service.pipeline_service import PipelineRequest
+from service.rendition_store import fingerprint
+from service.workspace import MemoryStorage, Workspace
 
 import main
 from tests import test_pipeline
+from tests.fakes import FakeModels, markdown, prompts_with_few_shot
 from tests.paths import REPO_ROOT
 from tests.test_analysis_run_service import RunFixture
 from tests.test_pipeline import PROPERTIES, PipelineFixture, stages
 
-A, B, C = "10.1/a", "10.1/b", "10.1/c"
+A, B, C = "10.1000/a", "10.1000/b", "10.1000/c"
 OP, ST = Property.OVERPOTENTIAL, Property.STABILITY
 
 
@@ -275,25 +281,37 @@ class CorpusRouteTest(unittest.TestCase):
         api.initialize_app_state(
             main.app, main.load_llm_registry_config(str(REPO_ROOT / "config" / "llm_models.yaml"))
         )
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        source, ocr = root / "data", root / "extracted" / "ocr"
+        source.mkdir()
+        ocr.mkdir(parents=True)
+        chunks = InMemoryChunkStore()
+        for doi in (A, B, C):
+            stem = doi.replace("/", "_")
+            (source / f"{stem}.pdf").write_bytes(b"%PDF-1.4 fake")
+            text = ocr / f"{stem}.md"
+            text.write_text(markdown({1: "text"}, stem), encoding="utf-8")
+            chunk = RenditionChunk(
+                doi=doi, rendition=Rendition.OCR, index=0, page=1, text="text", embedding=[1.0]
+            )
+            chunks.replace(doi, text.name, Rendition.OCR, [chunk])
+            chunks.record_index(doi, text.name, Rendition.OCR, "indexed", 1, fingerprint(text))
         self.store = InMemoryAnalysisStore()
-        corpus = type(
-            "Corpus",
-            (),
-            {
-                "ground_truth_dois": {A},
-                "pdfs": lambda self: {A: None, B: None, C: None},
-                "list_documents": lambda self, states: [document(A), document(B), document(C)],
-            },
-        )()
-        for target in (
-            patch("main.load_dotenv"),
-            patch.object(routes, "build_analysis_store", lambda: self.store),
-            patch.object(routes, "_server_corpus", lambda: corpus),
-            patch.object(routes, "_with_chunk_store", lambda action: ({}, None)),
-            patch.object(routes, "_few_shot_dois", lambda: {B}),
-        ):
-            target.start()
-            self.addCleanup(target.stop)
+        prompts = prompts_with_few_shot(root / "prompts", B)
+        main.app.state.workspace = lambda: Workspace(
+            source_root=source,
+            extracted_root=root / "extracted",
+            prompts_dir=prompts,
+            ground_truth=SimpleNamespace(dois=lambda: {A}),
+            doi_overrides={},
+            models=FakeModels(client=None),
+            storage=MemoryStorage(self.store, chunks),
+        )
+        target = patch("main.load_dotenv")
+        target.start()
+        self.addCleanup(target.stop)
         self.http = TestClient(main.app)
 
     def add_run(self, run, findings):

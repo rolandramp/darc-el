@@ -4,7 +4,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import api
-from api import routes
 from core.property_analysis import (
     AnalysisMethod,
     AnalysisRun,
@@ -26,9 +25,11 @@ from service.benchmark_service import (
     value_matches,
 )
 from service.ground_truth_service import parse_ground_truth_rows
+from service.workspace import MemoryStorage, Workspace
 
 import analyze_cli
 import main
+from tests.fakes import FakeModels, cli_workspace, prompts_with_few_shot
 from tests.paths import REPO_ROOT
 
 A, B, C, X = "10.1000/a", "10.1000/b", "10.1000/c", "10.1000/example"
@@ -215,17 +216,22 @@ class BenchmarkRouteTest(unittest.TestCase):
             main.app, main.load_llm_registry_config(str(REPO_ROOT / "config" / "llm_models.yaml"))
         )
         store = populated_store()
-        for target in (
-            patch("main.load_dotenv"),
-            patch.object(routes, "build_analysis_store", lambda: store),
-            patch.object(
-                routes,
-                "build_benchmark_service",
-                lambda store: BenchmarkService(store, GROUND_TRUTH, {X}),
-            ),
-        ):
-            target.start()
-            self.addCleanup(target.stop)
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        prompts = prompts_with_few_shot(root / "prompts", X)
+        main.app.state.workspace = lambda: Workspace(
+            source_root=root / "data",
+            extracted_root=root / "extracted",
+            prompts_dir=prompts,
+            ground_truth=GROUND_TRUTH,
+            doi_overrides={},
+            models=FakeModels(client=None),
+            storage=MemoryStorage(store),
+        )
+        target = patch("main.load_dotenv")
+        target.start()
+        self.addCleanup(target.stop)
         self.http = TestClient(main.app)
 
     def test_json_latest(self):
@@ -250,9 +256,7 @@ class BenchmarkCliTest(unittest.TestCase):
         store = populated_store()
         with (
             tempfile.TemporaryDirectory() as tmp,
-            patch.object(analyze_cli, "_load_ground_truth", lambda path: GROUND_TRUTH),
-            patch.object(analyze_cli, "_connection", lambda args: None),
-            patch("service.neo4j_analysis_store.Neo4jAnalysisStore", lambda connection: store),
+            cli_workspace(ground_truth=GROUND_TRUTH, storage=MemoryStorage(store)),
             patch("builtins.print"),
         ):
             code = analyze_cli.main(["benchmark", "--runs", "r1", "--out", tmp])

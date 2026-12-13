@@ -4,7 +4,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import api
-from api import routes
 from core.property_analysis import AnalysisMethod, Property, Rendition
 from fastapi.testclient import TestClient
 from service.ground_truth_service import parse_ground_truth_rows
@@ -15,10 +14,11 @@ from service.prompt_trial_service import (
 )
 from service.property_asker import PropertyAsker
 from service.rendition_store import RenditionStore
+from service.workspace import MemoryStorage, Workspace
 
 import analyze_cli
 import main
-from tests.fakes import FakeChatClient, last_passage, markdown
+from tests.fakes import FakeChatClient, FakeModels, cli_workspace, last_passage, markdown
 from tests.paths import REPO_ROOT
 
 PROMPTS_DIR = REPO_ROOT / "config" / "prompts"
@@ -130,12 +130,18 @@ class PromptTrialRouteTest(TrialFixture):
     def setUp(self):
         super().setUp()
         api.initialize_app_state(main.app, main.load_llm_registry_config(str(LLM_CONFIG_PATH)))
-        for target in (
-            patch("main.load_dotenv"),
-            patch.object(routes, "build_prompt_trial_service", lambda request: self.service()),
-        ):
-            target.start()
-            self.addCleanup(target.stop)
+        main.app.state.workspace = lambda: Workspace(
+            source_root=self.root / "data",
+            extracted_root=self.root,
+            prompts_dir=PROMPTS_DIR,
+            ground_truth=GROUND_TRUTH,
+            doi_overrides={},
+            models=FakeModels(self.client, default_model="default-model"),
+            storage=MemoryStorage(),
+        )
+        target = patch("main.load_dotenv")
+        target.start()
+        self.addCleanup(target.stop)
         self.http = TestClient(main.app)
 
     def test_trial_endpoint(self):
@@ -172,12 +178,9 @@ class PromptTrialRouteTest(TrialFixture):
 class AnalyzeCliTest(TrialFixture):
     def test_trial_command(self):
         with (
-            patch.object(
-                analyze_cli,
-                "_asker_factory",
-                lambda args: lambda model: PropertyAsker(self.client, "cli-model"),
+            cli_workspace(
+                models=FakeModels(self.client, default_model="cli-model"), ground_truth=GROUND_TRUTH
             ),
-            patch.object(analyze_cli, "_load_ground_truth", lambda path: GROUND_TRUTH),
             patch("builtins.print") as printed,
         ):
             code = analyze_cli.main(
@@ -200,7 +203,7 @@ class AnalyzeCliTest(TrialFixture):
 
     def test_documents_command(self):
         with (
-            patch.object(analyze_cli, "_load_ground_truth", lambda path: GROUND_TRUTH),
+            cli_workspace(ground_truth=GROUND_TRUTH),
             patch("builtins.print") as printed,
         ):
             code = analyze_cli.main(["documents", "--extracted-root", str(self.root)])

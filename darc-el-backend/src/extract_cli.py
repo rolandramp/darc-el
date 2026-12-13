@@ -50,19 +50,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def build_ocr_service(args: argparse.Namespace):
-    from service.llm_client_service import OpenAIClientService
-    from service.ocr_service import OcrService
+    from service.workspace import LlmModels
 
-    if args.ocr_base_url:
-        from openai import OpenAI
+    def registry():
+        from service.llm_client_service import OpenAIClientService
 
-        base_url = OpenAIClientService._normalize_base_url(args.ocr_base_url)
-        return OcrService(client=OpenAI(base_url=base_url, api_key="not-needed"))
+        from main import load_llm_registry_config
 
-    from main import load_llm_registry_config
+        return OpenAIClientService(registry_config=load_llm_registry_config(args.llm_config_path))
 
-    registry_config = load_llm_registry_config(args.llm_config_path)
-    return OcrService(llm_client_service=OpenAIClientService(registry_config=registry_config))
+    return LlmModels(registry, ocr_url=args.ocr_base_url).ocr()
 
 
 def main(argv: list[str] | None = None) -> int:

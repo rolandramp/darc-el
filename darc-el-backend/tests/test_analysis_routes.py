@@ -3,12 +3,12 @@ import unittest
 from unittest.mock import patch
 
 import api
-from api import routes
 from fastapi.testclient import TestClient
-from service.property_asker import PropertyAsker
+from service.workspace import MemoryStorage, Workspace
 
 import analyze_cli
 import main
+from tests.fakes import BrokenStorage, FakeModels, cli_workspace
 from tests.paths import REPO_ROOT
 from tests.test_analysis_run_service import GROUND_TRUTH, RunFixture
 
@@ -19,16 +19,22 @@ class AnalysisRouteTest(RunFixture):
     def setUp(self):
         super().setUp()
         api.initialize_app_state(main.app, main.load_llm_registry_config(str(LLM_CONFIG_PATH)))
-        for target in (
-            patch("main.load_dotenv"),
-            patch.object(routes, "build_analysis_store", lambda: self.store),
-            patch.object(
-                routes, "build_analysis_run_service", lambda request, store: self.service()
-            ),
-        ):
-            target.start()
-            self.addCleanup(target.stop)
+        main.app.state.workspace = self.workspace
+        target = patch("main.load_dotenv")
+        target.start()
+        self.addCleanup(target.stop)
         self.http = TestClient(main.app)
+
+    def workspace(self, storage=None):
+        return Workspace(
+            source_root=self.root / "data",
+            extracted_root=self.root / "extracted",
+            prompts_dir=self.prompts,
+            ground_truth=GROUND_TRUTH,
+            doi_overrides={},
+            models=FakeModels(self.client),
+            storage=storage or MemoryStorage(self.store),
+        )
 
     def wait_until_done(self, timeout=5.0):
         deadline = time.monotonic() + timeout
@@ -81,23 +87,17 @@ class AnalysisRouteTest(RunFixture):
         self.assertEqual(self.http.post("/analysis/runs", json={}).status_code, 409)
 
     def test_store_failure_is_502(self):
-        def broken():
-            raise RuntimeError("neo4j down")
-
-        with patch.object(routes, "build_analysis_store", broken):
-            self.assertEqual(self.http.get("/analysis/runs").status_code, 502)
+        main.app.state.workspace = lambda: self.workspace(BrokenStorage())
+        self.assertEqual(self.http.get("/analysis/runs").status_code, 502)
 
 
 class AnalyzeCliRunTest(RunFixture):
     def test_run_without_store_writes_csv_and_report(self):
         out = self.root / "runs"
         with (
-            patch.object(
-                analyze_cli,
-                "_asker_factory",
-                lambda args: lambda model: PropertyAsker(self.client, "cli-model"),
+            cli_workspace(
+                models=FakeModels(self.client, default_model="cli-model"), ground_truth=GROUND_TRUTH
             ),
-            patch.object(analyze_cli, "_load_ground_truth", lambda path: GROUND_TRUTH),
             patch("builtins.print"),
         ):
             code = analyze_cli.main(

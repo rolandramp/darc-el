@@ -4,6 +4,7 @@ from api.background_operations import BackgroundOperations
 from api.routes import router as router
 from fastapi import FastAPI
 from service.llm_client_service import LLMRegistryFileConfig, OpenAIClientService
+from service.workspace import Workspace
 
 __all__ = [
     "create_default_download_status",
@@ -39,3 +40,5 @@ def initialize_app_state(app: FastAPI, registry_config: LLMRegistryFileConfig) -
     app.state.upload_status = create_default_upload_status()
     app.state.operations = BackgroundOperations()
     app.state.llm_client_service = OpenAIClientService(registry_config=registry_config)
+    # Each request builds its own Workspace from the environment; tests replace this factory.
+    app.state.workspace = lambda: Workspace.from_env(app.state.llm_client_service)

@@ -13,7 +13,7 @@ SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-api_routes = importlib.import_module("api.routes")
+workspace = importlib.import_module("service.workspace")
 api_module = importlib.import_module("api")
 extraction = importlib.import_module("core.extraction")
 main = importlib.import_module("main")
@@ -57,7 +57,7 @@ class ExtractRouteTests(unittest.TestCase):
         self.service = MagicMock()
         self.service.extract_directory.side_effect = self._fake_extract
         service_patcher = patch.object(
-            api_routes, "MarkdownExtractionService", return_value=self.service
+            workspace, "MarkdownExtractionService", return_value=self.service
         )
         self.service_class = service_patcher.start()
         self.addCleanup(service_patcher.stop)

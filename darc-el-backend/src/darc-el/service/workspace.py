@@ -1,0 +1,367 @@
+"""The Workspace: what one entry point (the server or the CLI) works with.
+
+It holds the folders, the Ground Truth, the DOI overrides, the models and the stores, and builds
+every service from them. The server builds it from environment variables (`Workspace.from_env`),
+the CLI from its arguments; tests build it with in-memory stores and fake models. Whatever the
+Workspace opens it also closes: use it as a context manager, or call `close`.
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any, Protocol
+
+from core.doi import load_doi_overrides, resolve_doi_overrides_path
+from core.extraction import ExtractionMethod
+from service.analysis_methods import MethodBuilder
+from service.analysis_run_service import AnalysisRunService
+from service.analysis_store import AnalysisStore, InMemoryAnalysisStore
+from service.benchmark_service import BenchmarkService
+from service.chunk_store import ChunkStore, InMemoryChunkStore
+from service.corpus_service import CorpusService
+from service.ground_truth_service import GroundTruth, load_ground_truth, resolve_ground_truth_path
+from service.markdown_extraction_service import MarkdownExtractionService
+from service.pipeline_service import PipelineService
+from service.prompt_set_service import excluded_dois, load_prompt_sets, resolve_prompts_dir
+from service.prompt_trial_service import PromptTrialService
+from service.property_asker import PropertyAsker
+from service.rendition_index_service import RenditionIndexService
+from service.rendition_store import RenditionStore
+
+EXTRACTION_SOURCE_ROOT_ENV = "EXTRACTION_SOURCE_ROOT"
+EXTRACTION_OUTPUT_ROOT_ENV = "EXTRACTION_OUTPUT_ROOT"
+DEFAULT_EXTRACTION_SOURCE_ROOT = "/app/data"
+DEFAULT_EXTRACTION_OUTPUT_ROOT = "/app/extracted"
+
+
+def root_from_env(env: str, default: str) -> Path:
+    return Path(os.getenv(env, "").strip() or default).resolve()
+
+
+# -- Models ---------------------------------------------------------------------------------------
+
+
+class Models(Protocol):
+    """The chat, embedding and OCR models. `embedder` and `ocr` raise ValueError when unconfigured."""
+
+    def asker(self, model: str | None) -> PropertyAsker: ...
+
+    def embedder(self) -> Any: ...
+
+    def ocr(self) -> Any: ...
+
+
+class LlmModels:
+    """Models from the LLM registry, each optionally served from a URL given directly instead.
+
+    `registry` is only called when a model is needed from it; the CLI's registry file is then
+    read once, and a URL-only setup never reads it at all.
+    """
+
+    def __init__(
+        self,
+        registry: Callable[[], Any],
+        *,
+        chat_url: str | None = None,
+        embed_url: str | None = None,
+        ocr_url: str | None = None,
+        use_json_schema: bool = True,
+    ) -> None:
+        self._registry_factory = registry
+        self._registry: Any | None = None
+        self.chat_url = chat_url
+        self.embed_url = embed_url
+        self.ocr_url = ocr_url
+        self.use_json_schema = use_json_schema
+        self._chat_client: Any | None = None
+
+    def registry(self) -> Any:
+        if self._registry is None:
+            self._registry = self._registry_factory()
+        return self._registry
+
+    def asker(self, model: str | None) -> PropertyAsker:
+        if self.chat_url:
+            if self._chat_client is None:
+                self._chat_client = _url_client(self.chat_url)
+            # llama.cpp serves one model and ignores the name; record what was asked for.
+            name = model or self.registry().default_model
+            return PropertyAsker(self._chat_client, name, use_json_schema=self.use_json_schema)
+        llm = self.registry()
+        name = model or llm.default_model
+        return PropertyAsker(
+            llm.get_client(model_name=name), name, use_json_schema=self.use_json_schema
+        )
+
+    def embedder(self) -> Any:
+        from service.embedding_service import EmbeddingService
+
+        if self.embed_url:
+            return EmbeddingService(
+                client=_url_client(self.embed_url), model_name=self.registry().embedding_model
+            )
+        return EmbeddingService(llm_client_service=self.registry())
+
+    def ocr(self) -> Any:
+        from service.ocr_service import OcrService
+
+        if self.ocr_url:
+            return OcrService(client=_url_client(self.ocr_url))
+        return OcrService(llm_client_service=self.registry())
+
+
+def _url_client(url: str) -> Any:
+    from openai import OpenAI  # type: ignore[import-not-found]
+    from service.llm_client_service import normalize_base_url
+
+    return OpenAI(base_url=normalize_base_url(url), api_key="not-needed")
+
+
+# -- Storage --------------------------------------------------------------------------------------
+
+
+class Storage(Protocol):
+    """Where Analysis Runs, Property Findings and Chunks are kept."""
+
+    def analysis_store(self) -> AnalysisStore: ...
+
+    def chunk_store(self) -> ChunkStore: ...
+
+
+class Neo4jStorage:
+    """Neo4j; `connection` gives the connection settings (it raises ValueError without a password)."""
+
+    def __init__(self, connection: Callable[[], Any] | None = None) -> None:
+        self._connection = connection
+
+    def _settings(self) -> Any:
+        if self._connection is not None:
+            return self._connection()
+        from service.neo4j_document_service import Neo4jDocumentService
+
+        return Neo4jDocumentService()
+
+    def analysis_store(self) -> AnalysisStore:
+        from service.neo4j_analysis_store import Neo4jAnalysisStore
+
+        return Neo4jAnalysisStore(self._settings())
+
+    def chunk_store(self) -> ChunkStore:
+        from service.neo4j_chunk_store import Neo4jChunkStore
+
+        return Neo4jChunkStore(self._settings())
+
+
+class MemoryStorage:
+    """In memory: nothing outlives the process. Pass stores to share them between Workspaces."""
+
+    def __init__(
+        self,
+        analysis: AnalysisStore | None = None,
+        chunks: ChunkStore | None = None,
+    ) -> None:
+        self._analysis = analysis if analysis is not None else InMemoryAnalysisStore()
+        self._chunks = chunks if chunks is not None else InMemoryChunkStore()
+
+    def analysis_store(self) -> AnalysisStore:
+        return self._analysis
+
+    def chunk_store(self) -> ChunkStore:
+        return self._chunks
+
+
+# -- Workspace ------------------------------------------------------------------------------------
+
+_UNSET: Any = object()
+
+
+class Workspace:
+    def __init__(
+        self,
+        *,
+        source_root: Path,
+        extracted_root: Path,
+        prompts_dir: Path,
+        ground_truth: GroundTruth | Path | None,
+        doi_overrides: dict[str, str] | Path,
+        models: Models,
+        storage: Storage,
+    ) -> None:
+        self.source_root = Path(source_root)
+        self.extracted_root = Path(extracted_root)
+        self.prompts_dir = Path(prompts_dir)
+        self.ground_truth_source = ground_truth
+        self.doi_overrides_source = doi_overrides
+        self.models = models
+        self.storage = storage
+        self._ground_truth = _UNSET
+        self._doi_overrides = None
+        self._renditions = None
+        self._analysis_store = None
+        self._chunk_store = None
+
+    @classmethod
+    def from_env(cls, llm_client_service: Any) -> Workspace:
+        """The server's Workspace: folders and files from environment variables, models from the
+        shared LLM registry, Findings and Chunks in Neo4j."""
+        return cls(
+            source_root=root_from_env(EXTRACTION_SOURCE_ROOT_ENV, DEFAULT_EXTRACTION_SOURCE_ROOT),
+            extracted_root=root_from_env(
+                EXTRACTION_OUTPUT_ROOT_ENV, DEFAULT_EXTRACTION_OUTPUT_ROOT
+            ),
+            prompts_dir=resolve_prompts_dir(),
+            ground_truth=resolve_ground_truth_path(),
+            doi_overrides=resolve_doi_overrides_path(),
+            models=LlmModels(lambda: llm_client_service),
+            storage=Neo4jStorage(),
+        )
+
+    def replace(self, **changes: Any) -> Workspace:
+        """A fresh Workspace with some inputs changed; it shares nothing that this one opened."""
+        inputs = {
+            "source_root": self.source_root,
+            "extracted_root": self.extracted_root,
+            "prompts_dir": self.prompts_dir,
+            "ground_truth": self.ground_truth_source,
+            "doi_overrides": self.doi_overrides_source,
+            "models": self.models,
+            "storage": self.storage,
+        }
+        return Workspace(**(inputs | changes))
+
+    # -- inputs
+
+    @property
+    def ground_truth(self) -> GroundTruth | None:
+        """Read on first use; an unreadable workbook raises here every time."""
+        if self._ground_truth is _UNSET:
+            source = self.ground_truth_source
+            if isinstance(source, Path):
+                source = load_ground_truth(source) if source.exists() else None
+            self._ground_truth = source
+        return self._ground_truth
+
+    @property
+    def doi_overrides(self) -> dict[str, str]:
+        if self._doi_overrides is None:
+            source = self.doi_overrides_source
+            self._doi_overrides = (
+                load_doi_overrides(source) if isinstance(source, Path) else dict(source)
+            )
+        return self._doi_overrides
+
+    def few_shot_dois(self) -> set[str]:
+        """Documents used as few-shot examples, left out of Benchmarks. ValueError: bad Prompt Set."""
+        return excluded_dois(load_prompt_sets(self.prompts_dir).values())
+
+    # -- Documents and text
+
+    def corpus(self) -> CorpusService:
+        try:
+            truth = self.ground_truth
+        except Exception:  # an unreadable workbook must not hide the Documents
+            truth = None
+        return CorpusService(
+            source_root=self.source_root,
+            extracted_root=self.extracted_root,
+            doi_overrides=self.doi_overrides,
+            ground_truth_dois=truth.dois() if truth else None,
+        )
+
+    def renditions(self) -> RenditionStore:
+        if self._renditions is None:
+            self._renditions = RenditionStore(
+                root=self.extracted_root, doi_overrides=self.doi_overrides
+            )
+        return self._renditions
+
+    def text_extraction_service(self, methods: list[ExtractionMethod]) -> MarkdownExtractionService:
+        ocr = self.models.ocr() if ExtractionMethod.OCR in methods else None
+        return MarkdownExtractionService(ocr_service=ocr)
+
+    # -- stores
+
+    def analysis_store(self) -> AnalysisStore:
+        if self._analysis_store is None:
+            self._analysis_store = self.storage.analysis_store()
+        return self._analysis_store
+
+    def chunk_store(self) -> ChunkStore:
+        if self._chunk_store is None:
+            self._chunk_store = self.storage.chunk_store()
+        return self._chunk_store
+
+    # -- Analysis
+
+    def methods(self, retrieval: bool | None = None) -> MethodBuilder:
+        """The Analysis Methods. Retrieval needs the embedding model and the chunk store:
+        with `retrieval=None` it is left out when they are not configured, with True their
+        error is raised, with False they are not set up at all."""
+        if retrieval is False:
+            return MethodBuilder(self.renditions())
+        try:
+            embedder = self.models.embedder()
+            chunks = self.chunk_store()
+        except ValueError:
+            if retrieval:
+                raise
+            return MethodBuilder(self.renditions())
+        return MethodBuilder(self.renditions(), embedder=embedder, chunks=chunks)
+
+    def indexer(self) -> RenditionIndexService:
+        return self.methods(retrieval=True).indexer()
+
+    def prompt_trial_service(self, retrieval: bool | None = None) -> PromptTrialService:
+        return PromptTrialService(
+            store=self.renditions(),
+            prompts_dir=self.prompts_dir,
+            asker_factory=self.models.asker,
+            ground_truth=self.ground_truth,
+            methods=self.methods(retrieval),
+        )
+
+    def analysis_run_service(self, retrieval: bool | None = None) -> AnalysisRunService:
+        return AnalysisRunService(
+            renditions=self.renditions(),
+            prompts_dir=self.prompts_dir,
+            asker_factory=self.models.asker,
+            store=self.analysis_store(),
+            ground_truth=self.ground_truth,
+            methods=self.methods(retrieval),
+        )
+
+    def benchmark_service(self) -> BenchmarkService:
+        truth = self.ground_truth
+        if truth is None:
+            raise FileNotFoundError(f"no Ground Truth at {self.ground_truth_source}")
+        return BenchmarkService(self.analysis_store(), truth, self.few_shot_dois())
+
+    def pipeline_service(self, retrieval: bool | None = None) -> PipelineService:
+        return PipelineService(
+            source_dir=self.source_root,
+            extracted_root=self.extracted_root,
+            extractor_factory=self.text_extraction_service,
+            run_service=self.analysis_run_service(retrieval),
+            ground_truth=self.ground_truth,
+            prompts_dir=self.prompts_dir,
+            doi_overrides=self.doi_overrides,
+        )
+
+    # -- lifetime
+
+    def close(self) -> None:
+        """Close the stores this Workspace opened. Safe to call more than once."""
+        for name in ("_analysis_store", "_chunk_store"):
+            store = getattr(self, name)
+            setattr(self, name, None)
+            close = getattr(store, "close", None)
+            if close:
+                close()
+
+    def __enter__(self) -> Workspace:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
