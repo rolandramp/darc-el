@@ -3,8 +3,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
-embedding_module = importlib.import_module("service.embedding_service")
-chunk_store_module = importlib.import_module("service.neo4j_chunk_store")
+embedding_module = importlib.import_module("indexing.embedding")
+chunk_store_module = importlib.import_module("indexing.neo4j_store")
 EmbeddingService = embedding_module.EmbeddingService
 vector_index_statement = chunk_store_module.vector_index_statement
 

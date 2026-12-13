@@ -13,8 +13,8 @@ from core.property_analysis import (
     Statement,
 )
 from corpus import Page, RenditionDocument, RenditionStore
+from indexing import RetrievedChunk
 from pydantic import BaseModel, Field
-from service.chunk_store import RetrievedChunk
 from service.evidence import EvidenceChecker
 from service.prompt_set_service import PromptSet
 from service.property_asker import AskError, PropertyAsker

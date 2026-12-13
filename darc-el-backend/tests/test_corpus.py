@@ -8,8 +8,7 @@ import api
 import workspace
 from corpus import CorpusService, DuplicateDocument, RenditionStore, UploadRejected, fingerprint
 from fastapi.testclient import TestClient
-from service.chunk_store import IndexRecord, InMemoryChunkStore, RenditionChunk
-from service.rendition_index_service import RenditionIndexService
+from indexing import IndexRecord, InMemoryChunkStore, RenditionChunk, RenditionIndexService
 from text_extraction import (
     BatchExtractionReport,
     ExtractionMethod,

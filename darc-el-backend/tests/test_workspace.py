@@ -3,8 +3,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from indexing import InMemoryChunkStore, RenditionChunk
 from service.analysis_store import InMemoryAnalysisStore
-from service.chunk_store import InMemoryChunkStore, RenditionChunk
 from text_extraction import BatchExtractionReport, ExtractionMethod, FileOutcome
 from vocabulary import AnalysisMethod, Property, Rendition
 from workspace import LlmModels, MemoryStorage, Neo4jStorage, Workspace

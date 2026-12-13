@@ -19,13 +19,13 @@ from corpus import (
     CorpusService,
     RenditionStore,
 )
+from indexing import ChunkStore, InMemoryChunkStore, RenditionIndexService
 from infra.doi import load_doi_overrides, resolve_doi_overrides_path
 from infra.errors import NotConfigured
 from service.analysis_methods import MethodBuilder
 from service.analysis_run_service import AnalysisRunService
 from service.analysis_store import AnalysisStore, InMemoryAnalysisStore
 from service.benchmark_service import BenchmarkService
-from service.chunk_store import ChunkStore, InMemoryChunkStore
 from service.ground_truth_service import (
     GroundTruth,
     GroundTruthFile,
@@ -36,7 +36,6 @@ from service.pipeline_service import PipelineService
 from service.prompt_set_service import excluded_dois, load_prompt_sets, resolve_prompts_dir
 from service.prompt_trial_service import PromptTrialService
 from service.property_asker import PropertyAsker
-from service.rendition_index_service import RenditionIndexService
 from text_extraction import ExtractionMethod, MarkdownExtractionService, TextExtractionOutcomes
 
 if TYPE_CHECKING:
@@ -106,7 +105,7 @@ class LlmModels:
         )
 
     def embedder(self) -> Any:
-        from service.embedding_service import EmbeddingService
+        from indexing import EmbeddingService
 
         if self.embed_url:
             return EmbeddingService(
@@ -167,7 +166,7 @@ class Neo4jStorage:
         return Neo4jAnalysisStore(self._connect(doi_overrides))
 
     def chunk_store(self, doi_overrides: Mapping[str, str]) -> ChunkStore:
-        from service.neo4j_chunk_store import Neo4jChunkStore
+        from indexing import Neo4jChunkStore
 
         return Neo4jChunkStore(self._connect(doi_overrides))
 
@@ -341,6 +340,7 @@ class Workspace:
         return MethodBuilder(self.renditions(), embedder=embedder, chunks=chunks)
 
     def indexer(self) -> RenditionIndexService:
+        """Indexing's indexer. NotConfigured without an embedding model or a chunk store."""
         return self.methods(retrieval=True).indexer()
 
     def prompt_trial_service(self, retrieval: bool | None = None) -> PromptTrialService:

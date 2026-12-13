@@ -11,11 +11,10 @@ from pathlib import Path
 from typing import Any
 
 from corpus import RenditionStore
-from service.chunk_store import ChunkStore, RetrievedChunk
+from indexing import ChunkStore, RenditionIndexService, RetrievedChunk
 from service.prompt_set_service import PromptSet
 from service.prompted_method import MethodResult, answer_to_finding
 from service.property_asker import PropertyAsker
-from service.rendition_index_service import RenditionIndexService
 from vocabulary import Rendition
 
 DEFAULT_TOP_K = 8
@@ -23,7 +22,7 @@ DEFAULT_TOP_K = 8
 
 def retrieval_settings(embedding_model: str, top_k: int = DEFAULT_TOP_K) -> str:
     """Everything besides model and Prompt Set that changes what Retrieval finds."""
-    from service.chunking import CHUNK_OVERLAP, CHUNK_SIZE
+    from indexing import CHUNK_OVERLAP, CHUNK_SIZE
 
     return f"top_k={top_k};chunks={CHUNK_SIZE}/{CHUNK_OVERLAP};embedding={embedding_model}"
 

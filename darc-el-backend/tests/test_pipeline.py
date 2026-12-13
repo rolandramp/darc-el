@@ -9,10 +9,10 @@ from unittest.mock import patch
 import api
 from corpus import RenditionStore
 from fastapi.testclient import TestClient
+from indexing import InMemoryChunkStore
 from service.analysis_methods import MethodBuilder
 from service.analysis_run_service import AnalysisRunService
 from service.analysis_store import InMemoryAnalysisStore
-from service.chunk_store import InMemoryChunkStore
 from service.ground_truth_service import parse_ground_truth_rows
 from service.pipeline_service import PipelineEvents, PipelineRequest, PipelineService
 from service.property_asker import PropertyAsker

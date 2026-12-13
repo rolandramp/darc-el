@@ -14,9 +14,10 @@ from typing import Any, Literal
 from corpus import RenditionDocument, RenditionStore, fingerprint
 from infra.doi import normalize_doi
 from pydantic import BaseModel
-from service.chunk_store import ChunkStore, RenditionChunk
-from service.chunking import chunk_text
 from vocabulary import Rendition
+
+from .chunks import chunk_text
+from .store import ChunkStore, RenditionChunk
 
 
 class IndexOutcome(BaseModel):

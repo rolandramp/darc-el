@@ -6,8 +6,9 @@ from __future__ import annotations
 from typing import Literal
 
 from infra.neo4j import Neo4jConnection
-from service.chunk_store import IndexRecord, RenditionChunk, RetrievedChunk
 from vocabulary import Rendition
+
+from .store import IndexRecord, RenditionChunk, RetrievedChunk
 
 CHUNK_VECTOR_INDEX = "document_chunk_embedding"
 

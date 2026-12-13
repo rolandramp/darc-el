@@ -1,4 +1,4 @@
-"""Chunk cutting for the indexer: overlapping character windows over one Rendition page."""
+"""Chunk cutting: overlapping character windows over one Rendition page."""
 
 from __future__ import annotations
 

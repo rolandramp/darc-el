@@ -376,28 +376,34 @@ def cmd_run(args: argparse.Namespace, workspace) -> int:
     return 0 if run.state == "completed" and not run.summary()["failed"] else 1
 
 
+def describe_index_outcome(outcome: dict) -> str:
+    """One progress line after `[done/total]`, from an Indexing outcome."""
+    line = f"{outcome['status']:7} {outcome['doi']} {outcome['chunk_count']} chunks"
+    if outcome["duration_s"]:
+        line += f" ({outcome['duration_s']:.1f}s)"
+    if outcome.get("error"):
+        line += f"  {outcome['error']}"
+    return line
+
+
 def cmd_index(args: argparse.Namespace, workspace) -> int:
+    import indexing
+    from infra.background_operations import PrintingOperation
     from vocabulary import Rendition
 
+    request = indexing.RenditionIndexRequest(
+        rendition=Rendition(args.rendition),
+        dois=_split(args.dois) or None,
+        overwrite=args.overwrite,
+    )
     try:
-        indexer = workspace.indexer()
+        launch = indexing.start(request)(workspace)
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
-
-    def on_progress(outcome, done: int, total: int) -> None:
-        line = f"[{done}/{total}] {outcome.status:7} {outcome.doi} {outcome.chunk_count} chunks"
-        if outcome.duration_s:
-            line += f" ({outcome.duration_s:.1f}s)"
-        if outcome.error:
-            line += f"  {outcome.error}"
-        print(line, flush=True)
-
-    outcomes = indexer.index_many(
-        Rendition(args.rendition), _split(args.dois) or None, args.overwrite, on_progress
-    )
-    failed = sum(1 for outcome in outcomes if outcome.status == "failed")
-    print(f"Done: {len(outcomes) - failed} indexed or skipped, {failed} failed.")
+    summary = launch.work(PrintingOperation(describe_index_outcome))["summary"]
+    failed = summary["failed"]
+    print(f"Done: {summary['indexed'] + summary['skipped']} indexed or skipped, {failed} failed.")
     return 1 if failed else 0
 
 

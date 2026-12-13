@@ -44,14 +44,13 @@ from service.prompt_set_service import (
     save_prompt_set_file,
 )
 from service.prompt_trial_service import PromptTrialRequest
-from service.rendition_index_service import IndexOutcome
 from starlette.concurrency import run_in_threadpool
 from text_extraction import (
     OcrMode,
     UnsupportedOcrInputError,
     describe_ocr_unavailable,
 )
-from vocabulary import Property, Rendition
+from vocabulary import Property
 from workspace import Workspace
 
 router = APIRouter()
@@ -535,90 +534,6 @@ def get_analysis_run_findings_csv(request: Request, run_id: str) -> Response:
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="findings_{run_id}.csv"'},
     )
-
-
-class RenditionIndexRequest(BaseModel):
-    rendition: Rendition = Rendition.OCR
-    dois: list[str] | None = Field(
-        default=None, description="Documents to index; empty = every Document with this Rendition."
-    )
-    overwrite: bool = Field(default=False, description="Re-cut and re-embed indexed Documents.")
-
-
-@router.post(
-    "/renditions/index",
-    status_code=202,
-    summary="Index Markdown Renditions for the Retrieval Method",
-    description=(
-        "Starts a background job that cuts each Document's Markdown Rendition into page-bound "
-        "Chunks (back matter removed), embeds them and stores them in Neo4j, replacing that "
-        "Rendition's earlier Chunks. Already indexed Documents are skipped unless `overwrite` is "
-        "true. Analysis Runs with the retrieval method also index missing Documents on their "
-        "own. Poll GET /renditions/index/status."
-    ),
-    response_description="The started job.",
-    responses={
-        409: {
-            "description": "Text Extraction, Indexing, a pipeline or an Analysis Run is running."
-        },
-        502: {"description": "The embedding model or Neo4j is not configured."},
-    },
-)
-async def index_renditions(request: Request, payload: RenditionIndexRequest) -> dict[str, Any]:
-    def setup(workspace: Workspace) -> Launch:
-        with upstream("Indexing setup"):
-            indexer = workspace.indexer()
-
-        def work(operation: Operation) -> dict[str, Any]:
-            def on_progress(outcome: IndexOutcome, done: int, total: int) -> None:
-                operation.progress(
-                    outcome.model_dump(mode="json"), done=done, total=total, current=outcome.doi
-                )
-
-            outcomes = indexer.index_many(
-                payload.rendition, payload.dois, payload.overwrite, on_progress
-            )
-            counts = {status: 0 for status in ("indexed", "skipped", "failed")}
-            for outcome in outcomes:
-                counts[outcome.status] += 1
-            return {
-                "summary": counts,
-                "message": (
-                    f"{payload.rendition.value}: {counts['indexed']} indexed, "
-                    f"{counts['skipped']} skipped, {counts['failed']} failed."
-                ),
-            }
-
-        return Launch(
-            work,
-            fields={
-                "rendition": payload.rendition.value,
-                "dois": list(payload.dois or []),
-                "overwrite": payload.overwrite,
-                "done": 0,
-                "total": None,
-                "recent": [],
-                "summary": None,
-            },
-            message="Indexing started.",
-            reply={
-                "status": "started",
-                "rendition": payload.rendition.value,
-                "dois": payload.dois,
-                "overwrite": payload.overwrite,
-            },
-        )
-
-    return await _launch(request, "indexing", setup)
-
-
-@router.get(
-    "/renditions/index/status",
-    summary="Get Indexing status",
-    description="Progress of the current or last Indexing job.",
-)
-def index_status(request: Request) -> dict[str, Any]:
-    return dict(_operations(request).status("indexing"))
 
 
 class BenchmarkRequest(BaseModel):

@@ -23,8 +23,8 @@ from corpus import (
     fingerprint,
 )
 from fastapi.testclient import TestClient
+from indexing import InMemoryChunkStore, RenditionChunk
 from service.analysis_store import InMemoryAnalysisStore
-from service.chunk_store import InMemoryChunkStore, RenditionChunk
 from service.corpus_analysis import (
     combined_findings_csv,
     latest_corpus_run_ids,

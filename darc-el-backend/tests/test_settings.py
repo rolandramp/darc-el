@@ -4,10 +4,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 import yaml
+from indexing import chunk_text
 from infra.llm import LLMRegistryFileConfig, OpenAIClientService
 from infra.neo4j import Neo4jConnection
 from pydantic import ValidationError
-from service.chunking import chunk_text
 from text_extraction import DEFAULT_PDF_ZLIB_MAX_OUTPUT_LENGTH, pdf_zlib_max_output_length
 
 import main
