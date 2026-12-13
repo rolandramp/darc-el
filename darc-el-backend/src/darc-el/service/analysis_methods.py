@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
+from corpus import RenditionStore
 from infra.errors import NotConfigured
 from service.chunk_store import ChunkStore
 from service.prompted_method import PromptedMethod
 from service.property_asker import PropertyAsker
 from service.rendition_index_service import RenditionIndexService
-from service.rendition_store import RenditionStore
 from service.retrieval_method import DEFAULT_TOP_K, RetrievalMethod, retrieval_settings
 from vocabulary import AnalysisMethod
 

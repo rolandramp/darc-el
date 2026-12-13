@@ -1,4 +1,4 @@
-"""Read Markdown Renditions written by Text Extraction: <root>/<rendition>/<file stem>.md."""
+"""Reading Markdown Renditions, and where each one lives: <root>/<rendition>/<file stem>.md."""
 
 from __future__ import annotations
 

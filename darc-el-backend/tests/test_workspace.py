@@ -4,13 +4,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 from service.analysis_store import InMemoryAnalysisStore
-from service.chunk_store import InMemoryChunkStore
-from text_extraction import ExtractionMethod
-from vocabulary import AnalysisMethod
+from service.chunk_store import InMemoryChunkStore, RenditionChunk
+from text_extraction import BatchExtractionReport, ExtractionMethod, FileOutcome
+from vocabulary import AnalysisMethod, Property, Rendition
 from workspace import LlmModels, MemoryStorage, Neo4jStorage, Workspace
 
-from tests.fakes import FakeChatClient, FakeModels, markdown
+from tests.fakes import BrokenStorage, FakeChatClient, FakeModels, markdown
 from tests.test_analysis_run_service import GROUND_TRUTH, reply
+from tests.test_corpus_analysis import make_finding, make_run
 from tests.test_retrieval import FakeEmbedder
 
 
@@ -61,6 +62,34 @@ class WorkspaceFixture(unittest.TestCase):
 
 
 class WorkspaceTest(WorkspaceFixture):
+    def test_deleting_a_document_removes_its_chunks_and_outcomes_and_keeps_its_findings(self):
+        doi = "10.1039/d3mh02090h"
+        chunk = RenditionChunk(doi=doi, rendition=Rendition.OCR, index=0, page=1, text="t",
+                               embedding=[1.0])
+        self.chunks.replace(doi, "10.1039_D3MH02090H.pdf", Rendition.OCR, [chunk])
+        self.store.save_run(make_run("r1", dois=[doi]))
+        self.store.save_finding("r1", make_finding(doi, Property.OVERPOTENTIAL, reported=True))
+        with self.workspace() as workspace:
+            workspace.text_extraction_outcomes().merge(
+                BatchExtractionReport(
+                    source_dir="s", output_dir="o", started_at="t",
+                    outcomes=[FileOutcome(source="10.1039_D3MH02090H.pdf",
+                                          method=ExtractionMethod.OCR, status="written")],
+                )
+            )
+            result = workspace.corpus().delete(doi)
+            self.assertEqual(workspace.corpus().list_documents().documents, [])
+            self.assertEqual(workspace.text_extraction_outcomes().last(), {})
+        self.assertEqual((result["chunks_removed"], result["chunk_error"]), (1, None))
+        self.assertEqual(self.chunks.index_states(), {})
+        self.assertEqual([f.doi for f in self.store.run_findings("r1")], [doi])
+
+    def test_the_document_list_reports_a_chunk_store_that_cannot_be_reached(self):
+        listing = self.workspace(storage=BrokenStorage()).corpus().list_documents()
+        self.assertEqual(listing.index_error, "neo4j down")
+        self.assertEqual(listing.documents[0].renditions["ocr"].indexing.state, "unknown")
+        self.assertEqual(listing.documents[0].renditions["ocr"].extraction.state, "exists")
+
     def test_from_env_reads_folders_overrides_and_ground_truth(self):
         overrides = self.root / "doi_overrides.yaml"
         overrides.write_text("overrides:\n  odd_name: 10.1000/odd\n", encoding="utf-8")

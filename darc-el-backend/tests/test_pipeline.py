@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import api
+from corpus import RenditionStore
 from fastapi.testclient import TestClient
 from service.analysis_methods import MethodBuilder
 from service.analysis_run_service import AnalysisRunService
@@ -15,7 +16,6 @@ from service.chunk_store import InMemoryChunkStore
 from service.ground_truth_service import parse_ground_truth_rows
 from service.pipeline_service import PipelineEvents, PipelineRequest, PipelineService
 from service.property_asker import PropertyAsker
-from service.rendition_store import RenditionStore
 from text_extraction import MarkdownExtractionService
 from vocabulary import AnalysisMethod, Property
 from workspace import MemoryStorage, Workspace

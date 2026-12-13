@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Request
 
-from .models import BatchExtractionRequest
+from .models import BatchExtractionRequest, ExtractionMethod
 from .operation import KIND, start
 
 router = APIRouter()
@@ -44,6 +44,18 @@ async def extract_batch(request: Request, payload: BatchExtractionRequest) -> di
 )
 def extract_status(request: Request) -> dict[str, Any]:
     return dict(request.app.state.operations.status(KIND))
+
+
+async def start_text_extraction(
+    request: Request, methods: list[str], dois: list[str]
+) -> dict[str, Any]:
+    """Start Text Extraction of these Documents, e.g. right after they were uploaded.
+
+    The app's setup hands this to the Corpus routes as `app.state.start_text_extraction`."""
+    payload = BatchExtractionRequest(
+        methods=[ExtractionMethod(method) for method in methods], dois=dois
+    )
+    return await _launch(request, payload)
 
 
 async def _launch(request: Request, payload: BatchExtractionRequest) -> dict[str, Any]:

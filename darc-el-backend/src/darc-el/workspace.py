@@ -13,6 +13,12 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
+from corpus import (
+    EXTRACTION_OUTPUT_ROOT_ENV,
+    EXTRACTION_SOURCE_ROOT_ENV,
+    CorpusService,
+    RenditionStore,
+)
 from infra.doi import load_doi_overrides, resolve_doi_overrides_path
 from infra.errors import NotConfigured
 from service.analysis_methods import MethodBuilder
@@ -20,11 +26,6 @@ from service.analysis_run_service import AnalysisRunService
 from service.analysis_store import AnalysisStore, InMemoryAnalysisStore
 from service.benchmark_service import BenchmarkService
 from service.chunk_store import ChunkStore, InMemoryChunkStore
-from service.corpus_service import (
-    EXTRACTION_OUTPUT_ROOT_ENV,
-    EXTRACTION_SOURCE_ROOT_ENV,
-    CorpusService,
-)
 from service.ground_truth_service import (
     GroundTruth,
     GroundTruthFile,
@@ -36,7 +37,6 @@ from service.prompt_set_service import excluded_dois, load_prompt_sets, resolve_
 from service.prompt_trial_service import PromptTrialService
 from service.property_asker import PropertyAsker
 from service.rendition_index_service import RenditionIndexService
-from service.rendition_store import RenditionStore
 from text_extraction import ExtractionMethod, MarkdownExtractionService, TextExtractionOutcomes
 
 if TYPE_CHECKING:
@@ -294,6 +294,7 @@ class Workspace:
             doi_overrides=self.doi_overrides,
             ground_truth_dois=truth.dois() if truth else None,
             outcomes=self.text_extraction_outcomes(),
+            chunk_records=self.chunk_store,
         )
 
     def renditions(self) -> RenditionStore:

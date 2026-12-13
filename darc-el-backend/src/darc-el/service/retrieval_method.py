@@ -10,12 +10,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
+from corpus import RenditionStore
 from service.chunk_store import ChunkStore, RetrievedChunk
 from service.prompt_set_service import PromptSet
 from service.prompted_method import MethodResult, answer_to_finding
 from service.property_asker import PropertyAsker
 from service.rendition_index_service import RenditionIndexService
-from service.rendition_store import RenditionStore
 from vocabulary import Rendition
 
 DEFAULT_TOP_K = 8

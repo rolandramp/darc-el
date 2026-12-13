@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import api
 from core.property_analysis import AnalysisRunRequest
+from corpus import RenditionStore
 from fastapi.testclient import TestClient
 from infra.neo4j import Neo4jConnection, doi_for_file_name, ensure_schema, reset_applied
 from service.analysis_methods import PROMPTED_SETTINGS, MethodBuilder
@@ -16,7 +17,6 @@ from service.prompt_set_service import load_prompt_sets
 from service.prompt_trial_service import PromptTrialRequest, PromptTrialService, format_trial
 from service.property_asker import PropertyAsker
 from service.rendition_index_service import RenditionIndexService, chunk_document
-from service.rendition_store import RenditionStore
 from service.retrieval_method import RetrievalMethod, passage
 from vocabulary import AnalysisMethod, Property, Rendition
 from workspace import MemoryStorage, Workspace

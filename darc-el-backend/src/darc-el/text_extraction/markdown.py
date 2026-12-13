@@ -9,8 +9,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from corpus import rendition_file
 from pydantic import BaseModel, ConfigDict, Field
-from service.rendition_store import rendition_file
 from vocabulary import Rendition
 
 from .models import (

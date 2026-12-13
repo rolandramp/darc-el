@@ -5,17 +5,15 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
-import text_extraction
 from core.property_analysis import AnalysisRun, AnalysisRunRequest, FindingOutcome
 from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse, PlainTextResponse
+from fastapi.responses import FileResponse
 from infra.background_operations import (
     BackgroundOperations,
     Launch,
     Operation,
-    OperationBusy,
 )
-from infra.errors import DOMAIN_ERRORS, NotFound, upstream
+from infra.errors import NotFound, upstream
 from pydantic import BaseModel, Field
 from service.analysis_store import AnalysisStore
 from service.benchmark_service import (
@@ -30,7 +28,6 @@ from service.corpus_analysis import (
     readiness,
     reporting_matrix,
 )
-from service.corpus_service import DuplicateDocument, UploadRejected
 from service.finding_export import findings_to_csv
 from service.ground_truth_service import MAX_UPLOAD_BYTES, XLSX_MEDIA_TYPE
 from service.pipeline_service import (
@@ -50,8 +47,6 @@ from service.prompt_trial_service import PromptTrialRequest
 from service.rendition_index_service import IndexOutcome
 from starlette.concurrency import run_in_threadpool
 from text_extraction import (
-    BatchExtractionRequest,
-    ExtractionMethod,
     OcrMode,
     UnsupportedOcrInputError,
     describe_ocr_unavailable,
@@ -66,185 +61,9 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _set_upload_status(request: Request, **updates: object | None) -> None:
-    request.app.state.upload_status.update(updates)
-
-
 def _workspace(request: Request) -> Workspace:
     """A fresh Workspace for this request; whoever takes it closes it."""
     return request.app.state.workspace()
-
-
-@router.get(
-    "/upload/status",
-    summary="Get upload status",
-    description="Returns the latest state for document upload and ingestion.",
-    response_description="Current upload status payload.",
-)
-def upload_status(request: Request) -> dict[str, object | None]:
-    return dict(request.app.state.upload_status)
-
-
-def _with_chunk_store(workspace: Workspace, action):
-    """Run `action(chunk_store)`; (result, None) or (None, error message)."""
-    try:
-        return action(workspace.chunk_store()), None
-    except Exception as exc:
-        return None, str(exc)
-
-
-@router.get(
-    "/documents",
-    summary="List Documents",
-    description=(
-        "Every Document: a PDF in EXTRACTION_SOURCE_ROOT named after its DOI. Per Rendition "
-        "(pypdf, ocr) it gives the Text Extraction state (exists, missing, failed) and the "
-        "Indexing state (indexed, not_indexed, failed, stale; unknown when Neo4j is unavailable)."
-    ),
-    response_description="Documents, their count, and why indexing states are unknown (if so).",
-)
-def list_documents(request: Request) -> dict[str, Any]:
-    with _workspace(request) as workspace:
-        states, index_error = _with_chunk_store(workspace, lambda store: store.index_states())
-        documents = workspace.corpus().list_documents(states)
-    return {
-        "documents": [document.model_dump(mode="json") for document in documents],
-        "count": len(documents),
-        "index_error": index_error,
-    }
-
-
-@router.get(
-    "/documents/{doi:path}/renditions/{rendition}",
-    summary="Read a Markdown Rendition",
-    description="The Markdown file Text Extraction wrote for this Document and Rendition.",
-    response_class=PlainTextResponse,
-    responses={
-        400: {"description": "Not a DOI."},
-        404: {"description": "No such Document or Rendition."},
-    },
-)
-def read_rendition(request: Request, doi: str, rendition: Rendition) -> PlainTextResponse:
-    with _workspace(request) as workspace:
-        path = workspace.corpus().rendition_path(doi, rendition)
-    if path is None:
-        raise NotFound(f"No {rendition.value} Rendition for {doi}")
-    return PlainTextResponse(path.read_text(encoding="utf-8"), media_type="text/markdown")
-
-
-@router.delete(
-    "/documents/{doi:path}",
-    summary="Delete a Document",
-    description=(
-        "Removes the Document's PDF, its Markdown Renditions and its Chunks. Property "
-        "Findings of past Analysis Runs are kept."
-    ),
-    response_description="What was removed.",
-    responses={
-        400: {"description": "Not a DOI."},
-        404: {"description": "No such Document."},
-        409: {"description": "A Background Operation is running."},
-    },
-)
-def delete_document(request: Request, doi: str) -> dict[str, Any]:
-    busy = _operations(request).busy()
-    if busy:
-        raise OperationBusy(f"{busy} is running")
-    with _workspace(request) as workspace:
-        result = workspace.corpus().delete(doi)
-        removed, chunk_error = _with_chunk_store(
-            workspace, lambda store: store.delete_document(result["doi"])
-        )
-    result["chunks_removed"] = removed or 0
-    result["chunk_error"] = chunk_error
-    return result
-
-
-@router.post(
-    "/upload",
-    summary="Upload PDFs as Documents",
-    description=(
-        "Stores each PDF in EXTRACTION_SOURCE_ROOT as `<DOI with / as _>.pdf`. The DOI comes "
-        "from the `doi` field (one file only) or from the file name. Files that are not PDFs, "
-        "have no DOI, or whose Document already exists are rejected. With `extract`, Text "
-        "Extraction of the stored Documents starts in the background (GET /extract/status)."
-    ),
-    response_description="Outcome per file and whether extraction was started.",
-    responses={400: {"description": "No files, or a DOI field with several files."}},
-)
-async def upload_documents(
-    request: Request,
-    files: list[UploadFile] = File(..., description="PDF files named after their DOI."),
-    doi: str | None = Form(None, description="DOI of the file, when its name is not one."),
-    extract: list[ExtractionMethod] | None = Form(
-        None, description="Text Extraction Methods to run after storing."
-    ),
-) -> dict[str, Any]:
-    if not files:
-        raise ValueError("At least one file is required")
-    if doi and doi.strip() and len(files) > 1:
-        raise ValueError("A DOI can only be given for a single file")
-
-    with _workspace(request) as workspace:
-        corpus = workspace.corpus()
-    _set_upload_status(
-        request,
-        state="running",
-        updated_at=_now_iso(),
-        item_count=len(files),
-        message="Upload in progress.",
-    )
-    results: list[dict[str, Any]] = []
-    stored: list[str] = []
-    for upload_file in files:
-        file_name = upload_file.filename or "uploaded-file"
-        try:
-            data = await upload_file.read()
-            stored_doi, path = corpus.store_upload(file_name, data, doi)
-        except UploadRejected as exc:
-            results.append(
-                {
-                    "file_name": file_name,
-                    "status": "duplicate" if isinstance(exc, DuplicateDocument) else "rejected",
-                    "error": str(exc),
-                }
-            )
-            continue
-        stored.append(stored_doi)
-        results.append(
-            {"file_name": file_name, "status": "stored", "doi": stored_doi, "stored_as": path.name}
-        )
-
-    extraction: dict[str, Any] = {"status": "not_requested"}
-    if extract and stored:
-        try:
-            extraction = await _launch(
-                request,
-                text_extraction.KIND,
-                text_extraction.start(BatchExtractionRequest(methods=extract, dois=stored)),
-            )
-        except DOMAIN_ERRORS as exc:
-            extraction = {"status": "not_started", "reason": getattr(exc, "detail", str(exc))}
-
-    failed = len(files) - len(stored)
-    if not stored:
-        state, message = "failed", "No file was stored."
-    elif failed:
-        state, message = "partial", f"Stored {len(stored)} of {len(files)} file(s)."
-    else:
-        state, message = "completed", f"Stored {len(stored)} file(s)."
-    _set_upload_status(
-        request, state=state, updated_at=_now_iso(), item_count=len(stored), message=message
-    )
-    return {
-        "status": state,
-        "message": message,
-        "file_count": len(files),
-        "stored_count": len(stored),
-        "failed_count": failed,
-        "files": results,
-        "extraction": extraction,
-    }
 
 
 @router.get(
@@ -984,10 +803,10 @@ def cancel_pipeline(request: Request) -> dict[str, Any]:
 )
 def corpus_overview(request: Request) -> dict[str, Any]:
     with _workspace(request) as workspace:
-        states, index_error = _with_chunk_store(workspace, lambda store: store.index_states())
-        documents = workspace.corpus().list_documents(states)
+        listing = workspace.corpus().list_documents()
         with upstream("Analysis store"):
             all_runs = workspace.analysis_store().list_runs()
+    documents, index_error = listing.documents, listing.index_error
     counts, problems = readiness(documents)
     corpus_dois = [document.doi for document in documents]
     runs = [run for run in all_runs if run.scope == "corpus"]

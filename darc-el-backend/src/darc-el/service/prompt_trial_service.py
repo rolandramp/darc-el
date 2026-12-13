@@ -10,6 +10,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from core.property_analysis import PropertyFinding
+from corpus import RenditionStore
 from infra.doi import normalize_doi
 from pydantic import BaseModel, Field
 from service.analysis_methods import MethodBuilder
@@ -18,7 +19,6 @@ from service.ground_truth_service import ExpectedFinding, GroundTruth
 from service.prompt_set_service import load_prompt_sets
 from service.prompted_method import PageOutcome
 from service.property_asker import PropertyAsker
-from service.rendition_store import RenditionStore
 from vocabulary import AnalysisMethod, Property, Rendition
 
 

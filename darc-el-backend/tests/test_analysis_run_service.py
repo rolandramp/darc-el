@@ -5,6 +5,7 @@ from pathlib import Path
 
 import yaml
 from core.property_analysis import AnalysisRunRequest
+from corpus import RenditionStore
 from service.analysis_run_service import AnalysisRunService
 from service.analysis_store import InMemoryAnalysisStore
 from service.finding_export import CSV_COLUMNS, findings_to_csv
@@ -16,7 +17,6 @@ from service.neo4j_analysis_store import (
     run_to_node,
 )
 from service.property_asker import PropertyAsker
-from service.rendition_store import RenditionStore
 from vocabulary import AnalysisMethod, Property, Rendition
 
 from tests.fakes import FakeChatClient, last_passage, markdown

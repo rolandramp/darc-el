@@ -38,6 +38,21 @@ SLICES = frozenset(
     }
 )
 
+# Which slices each slice may import (docs/adr/0003): one direction only, Corpus at the bottom.
+BELOW: dict[str, frozenset[str]] = {
+    "corpus": frozenset(),
+    "text_extraction": frozenset({"corpus"}),
+    "indexing": frozenset({"corpus"}),
+    "ground_truth": frozenset(),
+    "analysis": frozenset({"corpus", "indexing", "ground_truth"}),
+    "benchmark": frozenset({"analysis", "ground_truth"}),
+    "corpus_analysis": frozenset({"analysis", "corpus"}),
+    "pipeline": frozenset(
+        {"corpus", "ground_truth", "text_extraction", "indexing", "analysis", "benchmark"}
+    ),
+}
+assert set(BELOW) == SLICES
+
 
 # The packages from before the slices. Each ticket empties one more; ticket 12 deletes them
 # and this list with them.
@@ -108,6 +123,10 @@ def violations(modules: dict[str, set[str]]) -> list[str]:
                 found.append(f"{module}: infra imports {name}; it may import no slice")
             if own in SLICES and other in SLICES and other != own and name != other:
                 found.append(f"{module} imports {name}; import slice {other} through its __init__")
+            if own in SLICES and other in SLICES and other != own and other not in BELOW[own]:
+                allowed = " and ".join(sorted(BELOW[own]))
+                rule = f"may import only {allowed}" if allowed else "may import no slice"
+                found.append(f"{module} imports {name}; {own} {rule}")
             if own in SLICES and other == "workspace":
                 found.append(f"{module} imports workspace; no slice may import the Workspace")
     return found
@@ -133,6 +152,18 @@ class ImportRuleTests(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertIn("indexing.store imports corpus.renditions", found[0])
 
+    def test_a_slice_imports_only_the_slices_below_it(self) -> None:
+        found = violations(
+            {
+                "corpus.documents": {"text_extraction", "infra.doi"},
+                "text_extraction.operation": {"corpus"},
+                "indexing.store": {"analysis"},
+            }
+        )
+        self.assertEqual(len(found), 2)
+        self.assertIn("corpus.documents imports text_extraction; corpus may import no slice", found[0])
+        self.assertIn("indexing.store imports analysis; indexing may import only corpus", found[1])
+
     def test_no_slice_imports_the_workspace(self) -> None:
         found = violations({"pipeline.operation": {"workspace"}, "api.routes": {"workspace"}})
         self.assertEqual(len(found), 1)
@@ -157,7 +188,7 @@ class ImportRuleTests(unittest.TestCase):
 
     def test_the_slices_that_exist_are_walked(self) -> None:
         walked = {_top(module) for module in project_imports()} & SLICES
-        self.assertLessEqual({"text_extraction"}, walked)
+        self.assertLessEqual({"corpus", "text_extraction"}, walked)
 
     def test_every_top_level_package_is_a_slice_or_known(self) -> None:
         unknown = {_top(module) for module in project_imports()} - KNOWN

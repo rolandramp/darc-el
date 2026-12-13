@@ -15,6 +15,13 @@ from core.property_analysis import (
     PropertyValue,
     StoredFinding,
 )
+from corpus import (
+    CorpusDocument,
+    ExtractionStatus,
+    IndexingStatus,
+    RenditionStatus,
+    fingerprint,
+)
 from fastapi.testclient import TestClient
 from service.analysis_store import InMemoryAnalysisStore
 from service.chunk_store import InMemoryChunkStore, RenditionChunk
@@ -26,14 +33,7 @@ from service.corpus_analysis import (
     readiness,
     reporting_matrix,
 )
-from service.corpus_service import (
-    CorpusDocument,
-    ExtractionStatus,
-    IndexingStatus,
-    RenditionStatus,
-)
 from service.pipeline_service import PipelineRequest
-from service.rendition_store import fingerprint
 from vocabulary import AnalysisMethod, Property, Quantity, Rendition
 from workspace import MemoryStorage, Workspace
 

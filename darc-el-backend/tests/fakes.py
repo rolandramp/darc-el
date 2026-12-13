@@ -66,6 +66,36 @@ class FakeModels:
         return self._ocr
 
 
+class InMemoryTextExtractionOutcomes:
+    """Text Extraction Outcomes kept in a dict: (PDF file name, method value) -> outcome."""
+
+    def __init__(self, *outcomes: Any) -> None:
+        self.outcomes = {(o.source, o.method.value): o for o in outcomes}
+
+    def last(self) -> dict[tuple[str, str], Any]:
+        return dict(self.outcomes)
+
+    def forget(self, source: str) -> None:
+        self.outcomes = {key: o for key, o in self.outcomes.items() if key[0] != source}
+
+
+class FixedChunkRecords:
+    """Chunk records with fixed Indexing states, or an error when `states` is an exception."""
+
+    def __init__(self, states: Any) -> None:
+        self.states = states
+
+    def index_states(self) -> Any:
+        if isinstance(self.states, Exception):
+            raise self.states
+        return self.states
+
+    def delete_document(self, doi: str) -> int:
+        if isinstance(self.states, Exception):
+            raise self.states
+        return 0
+
+
 class BrokenStorage:
     """Storage whose stores cannot be set up, like Neo4j being down."""
 

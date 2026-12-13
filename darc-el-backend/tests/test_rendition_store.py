@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from service.rendition_store import Page, RenditionStore, cut_back_matter, split_pages
+from corpus import Page, RenditionStore, cut_back_matter, split_pages
 from vocabulary import Rendition
 
 from tests.fakes import markdown

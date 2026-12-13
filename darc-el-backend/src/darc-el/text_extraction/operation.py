@@ -12,14 +12,14 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Protocol
 
-from infra.background_operations import Launch, OperationInterface
-from infra.doi import normalize_doi
-from service.corpus_service import (
+from corpus import (
     EXTRACTION_OUTPUT_ROOT_ENV,
     EXTRACTION_SOURCE_ROOT_ENV,
-    CorpusService,
+    document_pdfs,
     folder_inside,
 )
+from infra.background_operations import Launch, OperationInterface
+from infra.doi import normalize_doi
 
 from .markdown import MarkdownExtractionService, StopExtraction
 from .models import BatchExtractionReport, BatchExtractionRequest, ExtractionMethod, FileOutcome
@@ -130,12 +130,7 @@ def _requested_pdfs(
     """
     if not request.dois:
         return None
-    corpus = CorpusService(
-        source_root=source_dir,
-        extracted_root=output_dir,
-        doi_overrides=dict(workspace.doi_overrides),
-    )
-    available = corpus.pdfs()
+    available = document_pdfs(source_dir, workspace.doi_overrides)
     wanted = list(dict.fromkeys(normalize_doi(doi) for doi in request.dois))
     unknown = [doi for doi in wanted if doi not in available]
     if unknown:

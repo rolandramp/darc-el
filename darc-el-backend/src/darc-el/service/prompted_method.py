@@ -12,12 +12,12 @@ from core.property_analysis import (
     PropertyValue,
     Statement,
 )
+from corpus import Page, RenditionDocument, RenditionStore
 from pydantic import BaseModel, Field
 from service.chunk_store import RetrievedChunk
 from service.evidence import EvidenceChecker
 from service.prompt_set_service import PromptSet
 from service.property_asker import AskError, PropertyAsker
-from service.rendition_store import Page, RenditionDocument, RenditionStore
 from service.units import normalize_value
 from vocabulary import Property, Rendition
 

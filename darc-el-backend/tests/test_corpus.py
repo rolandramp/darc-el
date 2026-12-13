@@ -6,16 +6,16 @@ from unittest.mock import MagicMock, patch
 
 import api
 import workspace
+from corpus import CorpusService, DuplicateDocument, RenditionStore, UploadRejected, fingerprint
 from fastapi.testclient import TestClient
-from service.chunk_store import IndexRecord, InMemoryChunkStore
-from service.corpus_service import CorpusService, DuplicateDocument, UploadRejected
+from service.chunk_store import IndexRecord, InMemoryChunkStore, RenditionChunk
 from service.rendition_index_service import RenditionIndexService
-from service.rendition_store import RenditionStore, fingerprint
 from text_extraction import (
     BatchExtractionReport,
     ExtractionMethod,
     FileOutcome,
     MarkdownExtractionService,
+    TextExtractionOutcomes,
     load_report,
     merge_reports,
 )
@@ -23,7 +23,7 @@ from vocabulary import Rendition
 from workspace import Neo4jStorage
 
 import main
-from tests.fakes import markdown
+from tests.fakes import FixedChunkRecords, InMemoryTextExtractionOutcomes, markdown
 from tests.paths import REPO_ROOT
 
 PDF = b"%PDF-1.7\n%fake\n"
@@ -63,7 +63,16 @@ class CorpusFixture(unittest.TestCase):
         (self.source / "ground_truth").mkdir()  # the Ground Truth folder is no Document
         (self.source / "notes.xlsx").write_bytes(b"not a Document")
         (self.source / "notes.pdf").write_bytes(PDF)  # not named after a DOI
-        self.corpus = CorpusService(self.source, self.extracted, ground_truth_dois=[DOI_B])
+        self.corpus = self.corpus_with(FixedChunkRecords({}))
+
+    def corpus_with(self, chunks, outcomes=None):
+        return CorpusService(
+            self.source,
+            self.extracted,
+            ground_truth_dois=[DOI_B],
+            outcomes=outcomes if outcomes is not None else TextExtractionOutcomes(self.extracted),
+            chunk_records=lambda: chunks,
+        )
 
     def write_rendition(self, stem, rendition, pages=None):
         path = self.extracted / rendition / f"{stem}.md"
@@ -72,7 +81,8 @@ class CorpusFixture(unittest.TestCase):
         return path
 
     def documents(self, states=None):
-        return {d.doi: d for d in self.corpus.list_documents(states if states is not None else {})}
+        listing = self.corpus_with(FixedChunkRecords(states or {})).list_documents()
+        return {d.doi: d for d in listing.documents}
 
 
 class MergeReportTest(unittest.TestCase):
@@ -155,9 +165,27 @@ class ListDocumentsTest(CorpusFixture):
         states = {(DOI_A, Rendition.OCR): IndexRecord(status="indexed", chunk_count=2)}
         self.assertEqual(self.documents(states)[DOI_A].renditions["ocr"].indexing.state, "stale")
 
-    def test_indexing_is_unknown_without_the_chunk_store(self):
-        documents = {d.doi: d for d in self.corpus.list_documents(None)}
-        self.assertEqual(documents[DOI_A].renditions["ocr"].indexing.state, "unknown")
+    def test_indexing_is_unknown_when_the_chunk_store_cannot_be_reached(self):
+        listing = self.corpus_with(FixedChunkRecords(RuntimeError("no Neo4j"))).list_documents()
+        self.assertEqual(listing.index_error, "no Neo4j")
+        self.assertEqual(len(listing.documents), 2)
+        for document in listing.documents:
+            for status in document.renditions.values():
+                self.assertEqual(status.indexing.state, "unknown")
+
+    def test_indexing_is_unknown_when_the_chunk_store_cannot_be_set_up(self):
+        def unreachable():
+            raise RuntimeError("Neo4j password missing")
+
+        corpus = CorpusService(
+            self.source,
+            self.extracted,
+            outcomes=InMemoryTextExtractionOutcomes(),
+            chunk_records=unreachable,
+        )
+        listing = corpus.list_documents()
+        self.assertEqual(listing.index_error, "Neo4j password missing")
+        self.assertEqual(listing.documents[0].renditions["pypdf"].indexing.state, "unknown")
 
 
 class IndexOutcomeTest(CorpusFixture):
@@ -231,9 +259,47 @@ class UploadTest(CorpusFixture):
 
 
 class DeleteTest(CorpusFixture):
-    def test_removes_pdf_renditions_and_report_entries(self):
+    def setUp(self):
+        super().setUp()
+        self.chunks = InMemoryChunkStore()
+        for doi, rendition, count in ((DOI_A, Rendition.OCR, 2), (DOI_A, Rendition.PYPDF, 1),
+                                      (DOI_B, Rendition.OCR, 3)):
+            chunks = [
+                RenditionChunk(doi=doi, rendition=rendition, index=i, page=1, text="t",
+                               embedding=[1.0])
+                for i in range(count)
+            ]
+            self.chunks.replace(doi, "f.pdf", rendition, chunks)
+            self.chunks.record_index(doi, "f.pdf", rendition, "indexed", chunk_count=count)
+        self.outcomes = InMemoryTextExtractionOutcomes(
+            outcome("10.1002_adfm.202107862.pdf", ExtractionMethod.OCR, "failed", "x"),
+            outcome("10.1002_adfm.202107862.pdf", ExtractionMethod.PYPDF, "written"),
+            outcome("10.1039_D3MH02090H.pdf", ExtractionMethod.OCR, "written"),
+        )
+        self.corpus = self.corpus_with(self.chunks, self.outcomes)
+
+    def test_removes_pdf_renditions_outcomes_and_chunks(self):
         self.write_rendition("10.1002_adfm.202107862", "ocr")
         self.write_rendition("10.1002_adfm.202107862", "pypdf")
+        result = self.corpus.delete(DOI_A)
+        self.assertEqual(
+            result,
+            {
+                "doi": DOI_A,
+                "file_name": "10.1002_adfm.202107862.pdf",
+                "renditions_removed": ["pypdf", "ocr"],
+                "chunks_removed": 3,
+                "chunk_error": None,
+            },
+        )
+        self.assertNotIn(DOI_A, self.corpus.pdfs())
+        self.assertEqual(list(self.extracted.glob("*/10.1002_adfm.202107862.md")), [])
+        self.assertEqual(
+            list(self.outcomes.last()), [("10.1039_D3MH02090H.pdf", "ocr")]
+        )
+        self.assertEqual(set(self.chunks.index_states()), {(DOI_B, Rendition.OCR)})
+
+    def test_forgets_outcomes_in_the_text_extraction_outcomes_file(self):
         MarkdownExtractionService.write_report(
             self.extracted,
             report(
@@ -241,17 +307,23 @@ class DeleteTest(CorpusFixture):
                 outcome("10.1039_D3MH02090H.pdf", ExtractionMethod.OCR, "written"),
             ),
         )
-        result = self.corpus.delete(DOI_A)
-        self.assertEqual(sorted(result["renditions_removed"]), ["ocr", "pypdf"])
-        self.assertNotIn(DOI_A, self.corpus.pdfs())
-        self.assertEqual(list(self.extracted.glob("*/10.1002_adfm.202107862.md")), [])
+        self.corpus_with(self.chunks).delete(DOI_A)
         self.assertEqual(
             [o.source for o in load_report(self.extracted).outcomes], ["10.1039_D3MH02090H.pdf"]
         )
 
+    def test_a_chunk_store_error_is_reported_and_the_files_still_go(self):
+        result = self.corpus_with(FixedChunkRecords(RuntimeError("no Neo4j")), self.outcomes).delete(
+            DOI_A
+        )
+        self.assertEqual((result["chunks_removed"], result["chunk_error"]), (0, "no Neo4j"))
+        self.assertNotIn(DOI_A, self.corpus.pdfs())
+        self.assertNotIn(("10.1002_adfm.202107862.pdf", "ocr"), self.outcomes.last())
+
     def test_unknown_document(self):
         with self.assertRaises(FileNotFoundError):
             self.corpus.delete("10.9999/none")
+        self.assertEqual(len(self.chunks.index_states()), 3)
 
 
 class DocumentRoutesTest(CorpusFixture):

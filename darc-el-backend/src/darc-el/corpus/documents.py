@@ -1,28 +1,26 @@
-"""The corpus: which Documents exist, and how far each one has got.
+"""The Documents: which exist, how far each one has got, adding and deleting them.
 
 A Document exists when its PDF is in the source folder, named after its DOI
 (docs/adr/0002). Its Markdown Renditions are the files Text Extraction wrote under
-the extracted folder; the last Text Extraction Outcomes come from Text Extraction.
-Indexing outcomes come from the chunk store.
+the extracted folder. Its Text Extraction Outcomes and its Chunks are reached through the
+`TextExtractionOutcomes` and `ChunkRecords` the Workspace passes in.
 """
 
 from __future__ import annotations
 
 import os
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import Any, Literal
 
 from infra.doi import doi_from_file_stem, normalize_doi
 from pydantic import BaseModel, Field
-from service.chunk_store import IndexRecord
-from service.rendition_store import RenditionStore, fingerprint
 from vocabulary import Rendition
 
-if TYPE_CHECKING:
-    from text_extraction import FileOutcome
+from .records import ChunkRecords, IndexingRecord, TextExtractionOutcome, TextExtractionOutcomes
+from .renditions import RenditionStore, fingerprint
 
 EXTRACTION_SOURCE_ROOT_ENV = "EXTRACTION_SOURCE_ROOT"
 EXTRACTION_OUTPUT_ROOT_ENV = "EXTRACTION_OUTPUT_ROOT"
@@ -40,18 +38,6 @@ def folder_inside(root: Path, relative: str, label: str, root_env: str) -> Path:
     if not candidate.is_relative_to(root):
         raise ValueError(f"{label} must stay inside the configured root ({root_env})")
     return candidate
-
-
-class ExtractionOutcomes(Protocol):
-    """The Text Extraction Outcomes the Corpus reads and forgets; Text Extraction keeps them."""
-
-    def last(self) -> Mapping[tuple[str, str], FileOutcome]:
-        """(PDF file name, Rendition value) -> the last outcome."""
-        ...
-
-    def forget(self, source: str) -> None:
-        """Forget every outcome for the PDF named `source`."""
-        ...
 
 
 class UploadRejected(ValueError):
@@ -92,6 +78,14 @@ class CorpusDocument(BaseModel):
     renditions: dict[str, RenditionStatus]
 
 
+class DocumentList(BaseModel):
+    documents: list[CorpusDocument]
+    index_error: str | None = Field(
+        default=None,
+        description="Why the chunk store could not be reached; Indexing states are then unknown.",
+    )
+
+
 def _iso(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp, tz=timezone.utc).isoformat()
 
@@ -101,7 +95,24 @@ def file_stem_for_doi(doi: str) -> str:
     return doi.replace("/", "_")
 
 
-def extraction_status(markdown: Path | None, last_outcome: FileOutcome | None) -> ExtractionStatus:
+def document_pdfs(source_root: Path, doi_overrides: Mapping[str, str]) -> dict[str, Path]:
+    """DOI -> PDF for every Document whose PDF is in `source_root`."""
+    if not source_root.is_dir():
+        return {}
+    found: dict[str, Path] = {}
+    for path in sorted(source_root.iterdir(), key=lambda p: p.name.lower()):
+        if not path.is_file() or path.suffix.lower() != ".pdf":
+            continue
+        try:
+            found[doi_from_file_stem(path.stem, doi_overrides)] = path
+        except ValueError:
+            continue  # not named after a DOI: not a Document
+    return found
+
+
+def extraction_status(
+    markdown: Path | None, last_outcome: TextExtractionOutcome | None
+) -> ExtractionStatus:
     failed = last_outcome is not None and last_outcome.status == "failed"
     if markdown is not None and markdown.is_file():
         return ExtractionStatus(
@@ -114,7 +125,7 @@ def extraction_status(markdown: Path | None, last_outcome: FileOutcome | None) -
     return ExtractionStatus(state="missing")
 
 
-def indexing_status(markdown: Path | None, record: IndexRecord | None) -> IndexingStatus:
+def indexing_status(markdown: Path | None, record: IndexingRecord | None) -> IndexingStatus:
     if record is None:
         return IndexingStatus(state="not_indexed")
     base = {
@@ -140,50 +151,43 @@ class CorpusService:
         extracted_root: Path,
         doi_overrides: Mapping[str, str] | None = None,
         ground_truth_dois: Iterable[str] | None = None,
-        outcomes: ExtractionOutcomes | None = None,
+        *,
+        outcomes: TextExtractionOutcomes,
+        chunk_records: Callable[[], ChunkRecords],
     ) -> None:
+        """`chunk_records` gives the chunk store when it is first needed; it may raise when the
+        store can't be reached, and the Corpus then reports why instead of failing."""
         self.source_root = source_root
         self.extracted_root = extracted_root
         self.doi_overrides = dict(doi_overrides or {})
         self.ground_truth_dois = set(ground_truth_dois or [])
         self.renditions = RenditionStore(root=extracted_root, doi_overrides=self.doi_overrides)
-        self._outcomes = outcomes
+        self.outcomes = outcomes
+        self._chunk_records = chunk_records
 
-    @property
-    def outcomes(self) -> ExtractionOutcomes:
-        if self._outcomes is None:
-            # Until the Corpus slice (ticket 05) always gets them from the Workspace.
-            from text_extraction import TextExtractionOutcomes
-
-            self._outcomes = TextExtractionOutcomes(self.extracted_root)
-        return self._outcomes
+    def _with_chunks(self, action: Callable[[ChunkRecords], Any]) -> tuple[Any, str | None]:
+        """(result, None), or (None, why) when the chunk store can't be reached or fails."""
+        try:
+            return action(self._chunk_records()), None
+        except Exception as exc:
+            return None, str(exc)
 
     # -- reading --------------------------------------------------------
 
     def pdfs(self) -> dict[str, Path]:
         """DOI -> PDF for every Document in the source folder."""
-        if not self.source_root.is_dir():
-            return {}
-        found: dict[str, Path] = {}
-        for path in sorted(self.source_root.iterdir(), key=lambda p: p.name.lower()):
-            if not path.is_file() or path.suffix.lower() != ".pdf":
-                continue
-            try:
-                found[doi_from_file_stem(path.stem, self.doi_overrides)] = path
-            except ValueError:
-                continue  # not named after a DOI: not a Document
-        return found
+        return document_pdfs(self.source_root, self.doi_overrides)
 
     def rendition_path(self, doi: str, rendition: Rendition) -> Path | None:
         return self.renditions.available(rendition).get(normalize_doi(doi))
 
-    def list_documents(
-        self, index_states: Mapping[tuple[str, Rendition], IndexRecord] | None
-    ) -> list[CorpusDocument]:
-        """Every Document with its extraction and indexing state per Rendition.
+    def list_documents(self) -> DocumentList:
+        """Every Document with its Text Extraction and Indexing state per Rendition.
 
-        `index_states` None means the chunk store could not be asked: indexing is `unknown`.
+        When the chunk store can't be reached, every Indexing state is `unknown` and
+        `index_error` says why.
         """
+        index_states, index_error = self._with_chunks(lambda chunks: chunks.index_states())
         last_outcomes = self.outcomes.last()
         available = {rendition: self.renditions.available(rendition) for rendition in Rendition}
 
@@ -213,7 +217,7 @@ class CorpusService:
                     renditions=renditions,
                 )
             )
-        return documents
+        return DocumentList(documents=documents, index_error=index_error)
 
     # -- changing -------------------------------------------------------
 
@@ -265,7 +269,11 @@ class CorpusService:
         return normalized, target
 
     def delete(self, doi: str) -> dict[str, Any]:
-        """Remove the Document's PDF and its Markdown Renditions. Chunks are the caller's."""
+        """Remove the Document's PDF, Markdown Renditions, Text Extraction Outcomes and Chunks.
+
+        Property Findings are kept (docs/adr/0002). A chunk store that can't be reached does
+        not stop the rest: `chunks_removed` is then 0 and `chunk_error` says why.
+        """
         normalized = normalize_doi(doi)
         pdf = self.pdfs().get(normalized)
         if pdf is None:
@@ -278,17 +286,30 @@ class CorpusService:
                 removed.append(rendition.value)
         pdf.unlink()
         self.outcomes.forget(pdf.name)
-        return {"doi": normalized, "file_name": pdf.name, "renditions_removed": removed}
+        chunks_removed, chunk_error = self._with_chunks(
+            lambda chunks: chunks.delete_document(normalized)
+        )
+        return {
+            "doi": normalized,
+            "file_name": pdf.name,
+            "renditions_removed": removed,
+            "chunks_removed": chunks_removed or 0,
+            "chunk_error": chunk_error,
+        }
 
 
 __all__ = [
     "CorpusDocument",
     "CorpusService",
+    "DocumentList",
     "DuplicateDocument",
     "EXTRACTION_OUTPUT_ROOT_ENV",
     "EXTRACTION_SOURCE_ROOT_ENV",
-    "ExtractionOutcomes",
+    "ExtractionStatus",
+    "IndexingStatus",
+    "RenditionStatus",
     "UploadRejected",
+    "document_pdfs",
     "extraction_status",
     "file_stem_for_doi",
     "folder_inside",
