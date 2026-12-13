@@ -50,10 +50,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def build_ocr_service(args: argparse.Namespace):
-    from service.workspace import LlmModels
+    from workspace import LlmModels
 
     def registry():
-        from service.llm_client_service import OpenAIClientService
+        from infra.llm import OpenAIClientService
 
         from main import load_llm_registry_config
 

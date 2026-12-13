@@ -6,16 +6,16 @@ import json
 import re
 from typing import Any
 
-from core.completion_text import extract_completion_text
 from core.property_analysis import (
     ECONOMIC_ASSESSMENTS,
     NO_ASSESSMENT,
     PROPERTY_QUANTITIES,
-    Property,
     PropertyAnswer,
 )
+from infra.completion_text import extract_completion_text
 from pydantic import ValidationError
 from service.prompt_set_service import PromptSet
+from vocabulary import Property
 
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
 _NULLABLE_STRING = {"type": ["string", "null"]}

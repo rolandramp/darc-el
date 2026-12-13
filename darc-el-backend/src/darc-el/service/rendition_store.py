@@ -6,9 +6,9 @@ import hashlib
 import re
 from pathlib import Path
 
-from core.doi import doi_from_file_stem, normalize_doi
-from core.property_analysis import Rendition
+from infra.doi import doi_from_file_stem, normalize_doi
 from pydantic import BaseModel, Field
+from vocabulary import Rendition
 
 _PAGE_HEADING = re.compile(r"^## Page (\d+)\s*$", re.MULTILINE)
 # A line that is only "References", "Notes and references" or "Acknowledgements",

@@ -18,16 +18,11 @@ import csv
 import io
 from datetime import datetime, timezone
 
-from core.property_analysis import (
-    VALUE_SCORED_PROPERTIES,
-    AnalysisRun,
-    Property,
-    Quantity,
-    StoredFinding,
-)
+from core.property_analysis import VALUE_SCORED_PROPERTIES, AnalysisRun, StoredFinding
 from pydantic import BaseModel, Field
 from service.analysis_store import AnalysisStore
 from service.ground_truth_service import ExpectedFinding, GroundTruth
+from vocabulary import Property, Quantity
 
 VALUE_TOLERANCE = 0.05
 

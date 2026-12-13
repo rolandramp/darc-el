@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import api
-from core.property_analysis import AnalysisMethod, AnalysisRunRequest, Property, Rendition
+from core.property_analysis import AnalysisRunRequest
 from fastapi.testclient import TestClient
 from service.analysis_methods import PROMPTED_SETTINGS, MethodBuilder
 from service.analysis_run_service import AnalysisRunService
@@ -18,7 +18,8 @@ from service.property_asker import PropertyAsker
 from service.rendition_index_service import RenditionIndexService, chunk_document
 from service.rendition_store import RenditionStore
 from service.retrieval_method import RetrievalMethod, passage
-from service.workspace import MemoryStorage, Workspace
+from vocabulary import AnalysisMethod, Property, Rendition
+from workspace import MemoryStorage, Workspace
 
 import main
 from tests.fakes import FakeChatClient, FakeModels, last_passage, markdown

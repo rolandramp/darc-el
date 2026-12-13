@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import unicodedata
 
-from core.property_analysis import Quantity
+from vocabulary import Quantity
 
 _EV_TO_KJ_MOL = 96.485
 

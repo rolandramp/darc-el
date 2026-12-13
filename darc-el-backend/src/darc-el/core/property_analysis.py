@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import hashlib
-from enum import Enum
 from typing import Literal
 
 from pydantic import BaseModel, Field, computed_field, model_validator
+from vocabulary import AnalysisMethod, Property, Quantity, Rendition
 
 # Version of how a Prompt Set is put to the model (message layout, JSON schema, field
 # order). It is part of every Prompt Set's fingerprint, so changing the format gives
@@ -24,38 +24,6 @@ ECONOMIC_ASSESSMENTS = (
     "precious-metal saving",
     NO_ASSESSMENT,
 )
-
-
-class Property(str, Enum):
-    """A catalyst characteristic whose reporting the project assesses."""
-
-    OVERPOTENTIAL = "overpotential"
-    ACTIVATION_ENERGY = "activation_energy"
-    STABILITY = "stability"
-    ECONOMIC_VIABILITY = "economic_viability"
-
-
-class AnalysisMethod(str, Enum):
-    PROMPTED = "prompted"
-    RETRIEVAL = "retrieval"
-
-
-class Rendition(str, Enum):
-    """Which Markdown Rendition of a Document is read (matches ExtractionMethod values)."""
-
-    PYPDF = "pypdf"
-    OCR = "ocr"
-
-
-class Quantity(str, Enum):
-    """A measurable value that is reported for a Property, in its normalized unit."""
-
-    OVERPOTENTIAL_MV = "overpotential_mV"
-    ACTIVATION_ENERGY_KJ_MOL = "activation_energy_kJ_mol"
-    DURATION_H = "duration_h"
-    CYCLES = "cycles"
-    PERFORMANCE_LOSS_PCT = "performance_loss_pct"
-    CATALYST_LOSS_PCT = "catalyst_loss_pct"
 
 
 PROPERTY_QUANTITIES: dict[Property, tuple[Quantity, ...]] = {

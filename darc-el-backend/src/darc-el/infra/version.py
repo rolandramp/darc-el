@@ -8,7 +8,7 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 PACKAGE_NAME = "darc-el-backend"
-# src/darc-el/core/version.py -> project root (darc-el-backend/ locally, /app in Docker)
+# src/darc-el/infra/version.py -> project root (darc-el-backend/ locally, /app in Docker)
 PYPROJECT_PATH = Path(__file__).resolve().parents[3] / "pyproject.toml"
 
 

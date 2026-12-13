@@ -8,15 +8,11 @@ from unittest.mock import patch
 
 import api
 from core.property_analysis import (
-    AnalysisMethod,
     AnalysisRun,
     AnalysisRunRequest,
     Evidence,
     FindingOutcome,
-    Property,
     PropertyValue,
-    Quantity,
-    Rendition,
     StoredFinding,
 )
 from fastapi.testclient import TestClient
@@ -38,7 +34,8 @@ from service.corpus_service import (
 )
 from service.pipeline_service import PipelineRequest
 from service.rendition_store import fingerprint
-from service.workspace import MemoryStorage, Workspace
+from vocabulary import AnalysisMethod, Property, Quantity, Rendition
+from workspace import MemoryStorage, Workspace
 
 import main
 from tests import test_pipeline

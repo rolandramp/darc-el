@@ -6,31 +6,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from api.background_operations import (
-    BackgroundOperations,
-    Launch,
-    Operation,
-    OperationBusy,
-)
-from api.errors import DOMAIN_ERRORS, upstream
-from core.doi import normalize_doi
-from core.errors import NotFound
 from core.extraction import (
     BatchExtractionRequest,
     ExtractionMethod,
     FileOutcome,
 )
 from core.ocr_request import OcrMode
-from core.property_analysis import (
-    AnalysisRun,
-    AnalysisRunRequest,
-    FindingOutcome,
-    Property,
-    Rendition,
-)
-from core.version import backend_version
+from core.property_analysis import AnalysisRun, AnalysisRunRequest, FindingOutcome
 from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse
+from infra.background_operations import (
+    BackgroundOperations,
+    Launch,
+    Operation,
+    OperationBusy,
+)
+from infra.doi import normalize_doi
+from infra.errors import DOMAIN_ERRORS, NotFound, upstream
 from pydantic import BaseModel, Field
 from service.analysis_store import AnalysisStore
 from service.benchmark_service import (
@@ -67,12 +59,13 @@ from service.prompt_set_service import (
 )
 from service.prompt_trial_service import PromptTrialRequest
 from service.rendition_index_service import IndexOutcome
-from service.workspace import (
+from starlette.concurrency import run_in_threadpool
+from vocabulary import Property, Rendition
+from workspace import (
     EXTRACTION_OUTPUT_ROOT_ENV,
     EXTRACTION_SOURCE_ROOT_ENV,
     Workspace,
 )
-from starlette.concurrency import run_in_threadpool
 
 router = APIRouter()
 
@@ -99,16 +92,6 @@ def _inside(root: Path, relative: str, label: str, root_env: str) -> Path:
 
 
 @router.get(
-    "/health",
-    summary="Health check",
-    description="Returns a lightweight service health indicator and the backend version.",
-    response_description="Service health status and version.",
-)
-def health() -> dict[str, str]:
-    return {"status": "ok", "version": backend_version()}
-
-
-@router.get(
     "/upload/status",
     summary="Get upload status",
     description="Returns the latest state for document upload and ingestion.",
@@ -116,17 +99,6 @@ def health() -> dict[str, str]:
 )
 def upload_status(request: Request) -> dict[str, object | None]:
     return dict(request.app.state.upload_status)
-
-
-@router.get(
-    "/llm/status",
-    summary="Get LLM provider status",
-    description="Returns runtime status and configuration visibility for enabled LLM providers.",
-    response_description="LLM client status payload.",
-)
-def llm_status(request: Request) -> dict[str, Any]:
-    llm_client_service = request.app.state.llm_client_service
-    return llm_client_service.status_payload()
 
 
 def _with_chunk_store(workspace: Workspace, action):

@@ -13,16 +13,15 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
-from core.doi import normalize_doi
 from core.property_analysis import (
     AnalysisRun,
     AnalysisRunRequest,
     FindingOutcome,
-    Property,
     RunScope,
     StoredFinding,
     finding_key,
 )
+from infra.doi import normalize_doi
 from service.analysis_methods import MethodBuilder
 from service.analysis_store import AnalysisStore
 from service.ground_truth_service import GroundTruth
@@ -31,6 +30,7 @@ from service.prompted_method import PromptedMethod
 from service.property_asker import AskError, PropertyAsker
 from service.rendition_store import RenditionStore
 from service.retrieval_method import RetrievalMethod
+from vocabulary import Property
 
 # Problems with one Document x Property; the run goes on. Anything else (model or
 # database unreachable) fails the run.

@@ -1,8 +1,10 @@
-"""How the HTTP interface answers errors: one table from exception type to status code.
+"""Base errors and how the HTTP interface answers them: one table from error type to status code.
 
-Routes raise domain errors and let them through; nothing else decides a status code. A
-failure of something outside the backend (Neo4j, a model server) that is none of these is
-wrapped by `upstream` and answers 502.
+Modules raise these base errors, or their own subclasses of them, and let them through;
+nothing else decides a status code. Besides these, modules raise `ValueError` for a request
+that cannot be met as given and `FileNotFoundError` for a file that should be there and is
+not. A failure of something outside the backend (Neo4j, a model server) that is none of these
+is wrapped by `upstream` and answers 502.
 """
 
 from __future__ import annotations
@@ -10,26 +12,34 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 
-from api.background_operations import NotRunning, OperationBusy
-from core.errors import NotConfigured, NotFound
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
-from service.prompt_set_service import PromptSetConflict
+
+
+class NotFound(LookupError):
+    """The thing the request names (an Analysis Run, a Rendition, a Prompt Set) does not exist."""
+
+
+class NotConfigured(ValueError):
+    """A model or store the request needs is not set up on this server."""
+
+
+class Conflict(Exception):
+    """The request clashes with the current state (a running operation, a changed file)."""
 
 
 class Unavailable(Exception):
     """Something the backend depends on failed while answering the request."""
 
 
-# Starlette picks the handler of the closest class in the exception's MRO, so
-# NotConfigured (a ValueError) gets its own answer.
+# Only base errors belong here; a module's own errors subclass one of them. Starlette picks
+# the handler of the closest class in the exception's MRO, so NotConfigured (a ValueError)
+# gets its own answer.
 STATUS_BY_ERROR: dict[type[Exception], int] = {
     ValueError: 400,
     FileNotFoundError: 404,
     NotFound: 404,
-    OperationBusy: 409,
-    NotRunning: 409,
-    PromptSetConflict: 409,
+    Conflict: 409,
     NotConfigured: 502,
     Unavailable: 502,
 }

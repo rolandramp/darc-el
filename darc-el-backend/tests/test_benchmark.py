@@ -4,17 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import api
-from core.property_analysis import (
-    AnalysisMethod,
-    AnalysisRun,
-    Evidence,
-    Property,
-    PropertyValue,
-    Quantity,
-    Rendition,
-    Statement,
-    StoredFinding,
-)
+from core.property_analysis import AnalysisRun, Evidence, PropertyValue, Statement, StoredFinding
 from fastapi.testclient import TestClient
 from service.analysis_store import InMemoryAnalysisStore
 from service.benchmark_service import (
@@ -25,7 +15,8 @@ from service.benchmark_service import (
     value_matches,
 )
 from service.ground_truth_service import parse_ground_truth_rows
-from service.workspace import MemoryStorage, Workspace
+from vocabulary import AnalysisMethod, Property, Quantity, Rendition
+from workspace import MemoryStorage, Workspace
 
 import analyze_cli
 import main

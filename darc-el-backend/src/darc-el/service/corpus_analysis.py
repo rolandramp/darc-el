@@ -12,10 +12,11 @@ import io
 from collections.abc import Iterable
 from typing import Literal
 
-from core.property_analysis import AnalysisRun, Property, StoredFinding
+from core.property_analysis import AnalysisRun, StoredFinding
 from pydantic import BaseModel, Field
 from service.corpus_service import CorpusDocument
 from service.finding_export import CSV_COLUMNS, finding_rows
+from vocabulary import Property
 
 # A Reporting Matrix cell. Empty: the Document x Property was not analysed in that run.
 MatrixCell = Literal["yes", "unverified", "no", "failed", ""]

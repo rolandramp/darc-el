@@ -1,17 +1,11 @@
 import unittest
 
-from core.property_analysis import (
-    Evidence,
-    Property,
-    PropertyFinding,
-    PropertyValue,
-    Quantity,
-    Rendition,
-)
+from core.property_analysis import Evidence, PropertyFinding, PropertyValue
 from service.prompt_set_service import load_prompt_sets
 from service.prompted_method import PromptedMethod, merge_findings
 from service.property_asker import AskError, PropertyAsker
 from service.rendition_store import Page, RenditionDocument
+from vocabulary import Property, Quantity, Rendition
 
 from tests.fakes import FakeChatClient, last_passage
 from tests.paths import REPO_ROOT

@@ -1,8 +1,8 @@
 import unittest
 
-from core.property_analysis import Quantity
 from service.evidence import EvidenceChecker, quote_in_text
 from service.units import normalize_value
+from vocabulary import Quantity
 
 
 class EvidenceTest(unittest.TestCase):

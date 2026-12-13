@@ -13,9 +13,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
-from core.doi import load_doi_overrides, resolve_doi_overrides_path
-from core.errors import NotConfigured
 from core.extraction import ExtractionMethod
+from infra.doi import load_doi_overrides, resolve_doi_overrides_path
+from infra.errors import NotConfigured
 from service.analysis_methods import MethodBuilder
 from service.analysis_run_service import AnalysisRunService
 from service.analysis_store import AnalysisStore, InMemoryAnalysisStore
@@ -119,8 +119,8 @@ class LlmModels:
 
 
 def _url_client(url: str) -> Any:
+    from infra.llm import normalize_base_url
     from openai import OpenAI  # type: ignore[import-not-found]
-    from service.llm_client_service import normalize_base_url
 
     return OpenAI(base_url=normalize_base_url(url), api_key="not-needed")
 

@@ -15,13 +15,13 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from core.doi import doi_from_file_stem, normalize_doi
 from core.extraction import FileOutcome
-from core.property_analysis import Rendition
+from infra.doi import doi_from_file_stem, normalize_doi
 from pydantic import BaseModel, Field
 from service.chunk_store import IndexRecord
 from service.markdown_extraction_service import drop_report_entries, load_report
 from service.rendition_store import RenditionStore, fingerprint
+from vocabulary import Rendition
 
 ExtractionState = Literal["exists", "missing", "failed"]
 IndexingState = Literal["indexed", "not_indexed", "failed", "stale", "unknown"]

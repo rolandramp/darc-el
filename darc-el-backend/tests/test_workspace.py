@@ -4,10 +4,10 @@ from pathlib import Path
 from unittest.mock import patch
 
 from core.extraction import ExtractionMethod
-from core.property_analysis import AnalysisMethod
 from service.analysis_store import InMemoryAnalysisStore
 from service.chunk_store import InMemoryChunkStore
-from service.workspace import LlmModels, MemoryStorage, Workspace
+from vocabulary import AnalysisMethod
+from workspace import LlmModels, MemoryStorage, Workspace
 
 from tests.fakes import FakeChatClient, FakeModels, markdown
 from tests.test_analysis_run_service import GROUND_TRUTH, reply

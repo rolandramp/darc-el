@@ -11,12 +11,12 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal
 
-from core.doi import normalize_doi
-from core.property_analysis import Rendition
+from infra.doi import normalize_doi
 from pydantic import BaseModel
 from service.chunk_store import ChunkStore, RenditionChunk
 from service.document_service import chunk_text
 from service.rendition_store import RenditionDocument, RenditionStore, fingerprint
+from vocabulary import Rendition
 
 
 class IndexOutcome(BaseModel):

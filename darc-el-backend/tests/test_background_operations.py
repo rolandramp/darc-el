@@ -2,7 +2,7 @@ import asyncio
 import threading
 import unittest
 
-from api.background_operations import BackgroundOperations, Launch, NotRunning, OperationBusy
+from infra.background_operations import BackgroundOperations, Launch, NotRunning, OperationBusy
 
 
 class BackgroundOperationsTest(unittest.IsolatedAsyncioTestCase):

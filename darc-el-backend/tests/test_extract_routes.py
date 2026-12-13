@@ -13,7 +13,7 @@ SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-workspace = importlib.import_module("service.workspace")
+workspace = importlib.import_module("workspace")
 api_module = importlib.import_module("api")
 extraction = importlib.import_module("core.extraction")
 main = importlib.import_module("main")

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
-from core.errors import NotConfigured
+from infra.errors import NotConfigured
 from pydantic import BaseModel, ConfigDict, Field
 
 DOCUMENT_PREFIX = "search_document: "

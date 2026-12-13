@@ -9,8 +9,8 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from core.doi import normalize_doi
-from core.property_analysis import AnalysisMethod, Property, PropertyFinding, Rendition
+from core.property_analysis import PropertyFinding
+from infra.doi import normalize_doi
 from pydantic import BaseModel, Field
 from service.analysis_methods import MethodBuilder
 from service.chunk_store import RetrievedChunk
@@ -19,6 +19,7 @@ from service.prompt_set_service import load_prompt_sets
 from service.prompted_method import PageOutcome
 from service.property_asker import PropertyAsker
 from service.rendition_store import RenditionStore
+from vocabulary import AnalysisMethod, Property, Rendition
 
 
 class PromptTrialRequest(BaseModel):

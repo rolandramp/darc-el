@@ -9,9 +9,11 @@ from collections.abc import Iterable
 from pathlib import Path
 
 import yaml
-from core.doi import normalize_doi
-from core.property_analysis import ANSWER_FORMAT, Property, PropertyAnswer
+from core.property_analysis import ANSWER_FORMAT, PropertyAnswer
+from infra.doi import normalize_doi
+from infra.errors import Conflict
 from pydantic import BaseModel, Field, field_validator, model_validator
+from vocabulary import Property
 
 PROMPTS_DIR_ENV = "PROMPTS_DIR"
 DEFAULT_PROMPTS_DIR = "/app/config/prompts"
@@ -128,7 +130,7 @@ def excluded_dois(prompt_sets: Iterable[PromptSet]) -> set[str]:
     return {doi for prompt_set in prompt_sets for doi in prompt_set.excluded_dois()}
 
 
-class PromptSetConflict(Exception):
+class PromptSetConflict(Conflict):
     """The Prompt Set file changed on disk since the editor loaded it."""
 
 

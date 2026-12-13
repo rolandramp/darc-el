@@ -5,9 +5,9 @@ from __future__ import annotations
 
 from typing import Literal
 
-from core.property_analysis import Rendition
 from service.chunk_store import IndexRecord, RenditionChunk, RetrievedChunk
 from service.neo4j_document_service import Neo4jDocumentService
+from vocabulary import Rendition
 
 
 class Neo4jChunkStore:

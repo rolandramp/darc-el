@@ -4,7 +4,6 @@ from pathlib import Path
 from unittest.mock import patch
 
 import api
-from core.property_analysis import AnalysisMethod, Property, Rendition
 from fastapi.testclient import TestClient
 from service.ground_truth_service import parse_ground_truth_rows
 from service.prompt_trial_service import (
@@ -14,7 +13,8 @@ from service.prompt_trial_service import (
 )
 from service.property_asker import PropertyAsker
 from service.rendition_store import RenditionStore
-from service.workspace import MemoryStorage, Workspace
+from vocabulary import AnalysisMethod, Property, Rendition
+from workspace import MemoryStorage, Workspace
 
 import analyze_cli
 import main

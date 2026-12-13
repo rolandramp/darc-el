@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 import api
 from fastapi.testclient import TestClient
-from service.workspace import MemoryStorage, Workspace
+from workspace import MemoryStorage, Workspace
 
 import analyze_cli
 import main

@@ -15,6 +15,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Protocol, TypeVar
 
+from infra.errors import Conflict
+
 RECENT_OUTCOME_LIMIT = 20
 
 logger = logging.getLogger(__name__)
@@ -44,11 +46,11 @@ KINDS: dict[str, OperationKind] = {
 }
 
 
-class OperationBusy(Exception):
+class OperationBusy(Conflict):
     """Another operation is running or being set up."""
 
 
-class NotRunning(Exception):
+class NotRunning(Conflict):
     """There is no running operation of this kind to cancel."""
 
 

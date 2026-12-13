@@ -5,9 +5,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import api
-from core.errors import NotFound
-from core.property_analysis import Property, Quantity
 from fastapi.testclient import TestClient
+from infra.errors import NotFound
 from openpyxl import Workbook
 from service.ground_truth_service import (
     MAX_UPLOAD_BYTES,
@@ -15,6 +14,7 @@ from service.ground_truth_service import (
     load_ground_truth,
     parse_ground_truth_rows,
 )
+from vocabulary import Property, Quantity
 
 import main
 from tests.paths import REPO_ROOT
@@ -290,9 +290,7 @@ class GroundTruthRoutesTest(GroundTruthFileFixture):
         (self.path.parents[1] / "10.1000_one.pdf").write_bytes(b"%PDF-1.7\n")
         with (
             TestClient(main.app) as client,
-            patch(
-                "service.workspace.Neo4jStorage.chunk_store", side_effect=RuntimeError("no Neo4j")
-            ),
+            patch("workspace.Neo4jStorage.chunk_store", side_effect=RuntimeError("no Neo4j")),
         ):
             documents = client.get("/documents").json()["documents"]
             self.assertFalse(documents[0]["in_ground_truth"])

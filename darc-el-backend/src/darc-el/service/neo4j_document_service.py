@@ -42,7 +42,7 @@ class Neo4jDocumentService(BaseModel):
 
     def doi_overrides(self) -> dict[str, str]:
         if self._doi_overrides is None:
-            from core.doi import load_doi_overrides, resolve_doi_overrides_path
+            from infra.doi import load_doi_overrides, resolve_doi_overrides_path
 
             self._doi_overrides = load_doi_overrides(resolve_doi_overrides_path())
         return self._doi_overrides

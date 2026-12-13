@@ -411,8 +411,10 @@ older Documents their DOI. Deleting a Document also deletes its Findings.
 
 | Module (`src/darc-el/`) | Role |
 | --- | --- |
-| `core/property_analysis.py` | Properties, methods, Renditions, Findings, runs, Finding keys |
-| `core/doi.py` | DOI from file stems, overrides |
+| `vocabulary/` | The shared enums: Property, Analysis Method, Rendition, Quantity |
+| `infra/` | Technical modules: LLM registry, Background Operation runner, base errors, DOI, version, `/health` and `/llm/status` |
+| `workspace.py` | Builds and wires everything for the server and both CLIs |
+| `core/property_analysis.py` | Findings, runs, Finding keys |
 | `service/ground_truth_service.py` | Reads the Ground Truth sheet |
 | `service/prompt_set_service.py` | Loads and checks Prompt Sets |
 | `service/rendition_store.py` | Reads Markdown Renditions, splits pages, cuts back matter |

@@ -14,7 +14,7 @@ api_routes = importlib.import_module("api.routes")
 api_module = importlib.import_module("api")
 ocr_request = importlib.import_module("core.ocr_request")
 main = importlib.import_module("main")
-backend_version = importlib.import_module("core.version").backend_version
+backend_version = importlib.import_module("infra.version").backend_version
 
 LLM_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "llm_models.yaml"
 

@@ -3,7 +3,6 @@ import unittest
 from pathlib import Path
 
 import yaml
-from core.property_analysis import Property
 from pydantic import ValidationError
 from service.prompt_set_service import (
     PromptSet,
@@ -14,6 +13,7 @@ from service.prompt_set_service import (
     read_prompt_set_file,
     save_prompt_set_file,
 )
+from vocabulary import Property
 
 from tests.paths import REPO_ROOT
 

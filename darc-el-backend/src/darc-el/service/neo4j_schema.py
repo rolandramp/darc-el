@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from pathlib import PurePath
 from typing import Any
 
-from core.doi import doi_from_file_stem
+from infra.doi import doi_from_file_stem
 
 UPLOAD_RENDITION = "upload"
 

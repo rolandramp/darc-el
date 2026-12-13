@@ -7,11 +7,9 @@ from pathlib import Path
 
 from core.property_analysis import (
     Evidence,
-    Property,
     PropertyAnswer,
     PropertyFinding,
     PropertyValue,
-    Rendition,
     Statement,
 )
 from pydantic import BaseModel, Field
@@ -21,6 +19,7 @@ from service.prompt_set_service import PromptSet
 from service.property_asker import AskError, PropertyAsker
 from service.rendition_store import Page, RenditionDocument, RenditionStore
 from service.units import normalize_value
+from vocabulary import Property, Rendition
 
 
 class PageOutcome(BaseModel):

@@ -5,10 +5,9 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import api
+import workspace
 from core.extraction import BatchExtractionReport, ExtractionMethod, FileOutcome
-from core.property_analysis import Rendition
 from fastapi.testclient import TestClient
-from service import workspace
 from service.chunk_store import IndexRecord, InMemoryChunkStore
 from service.corpus_service import CorpusService, DuplicateDocument, UploadRejected
 from service.markdown_extraction_service import (
@@ -18,7 +17,8 @@ from service.markdown_extraction_service import (
 )
 from service.rendition_index_service import RenditionIndexService
 from service.rendition_store import RenditionStore, fingerprint
-from service.workspace import Neo4jStorage
+from vocabulary import Rendition
+from workspace import Neo4jStorage
 
 import main
 from tests.fakes import markdown

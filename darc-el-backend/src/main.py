@@ -9,11 +9,11 @@ from typing import TYPE_CHECKING
 
 import yaml
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import APIRouter, FastAPI
 from pydantic import ValidationError
 
 if TYPE_CHECKING:
-    from service.llm_client_service import LLMRegistryFileConfig
+    from infra.llm import LLMRegistryFileConfig
 
 PACKAGE_ROOT = Path(__file__).resolve().parent / "darc-el"
 if str(PACKAGE_ROOT) not in sys.path:
@@ -27,18 +27,24 @@ async def lifespan(app: FastAPI):
     yield
 
 
-from core.version import backend_version  # noqa: E402  (needs PACKAGE_ROOT on sys.path)
+from infra.version import backend_version  # noqa: E402  (needs PACKAGE_ROOT on sys.path)
 
 app = FastAPI(title="DARC-EL Service API", version=backend_version(), lifespan=lifespan)
 
 
-def configure_app(app: FastAPI) -> None:
-    from api import (  # type: ignore[import-not-found]
-        install_error_handlers,
-        router,
-    )
+def routers() -> list[APIRouter]:
+    """Every router the server offers; each slice adds its own here."""
+    from api.routes import router as old_routes  # type: ignore[import-not-found]
+    from infra.routes import router as infra_routes  # type: ignore[import-not-found]
 
-    app.include_router(router)
+    return [infra_routes, old_routes]
+
+
+def configure_app(app: FastAPI) -> None:
+    from infra.errors import install_error_handlers  # type: ignore[import-not-found]
+
+    for router in routers():
+        app.include_router(router)
     install_error_handlers(app)
 
 
@@ -57,7 +63,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def load_llm_registry_config(config_path: str) -> LLMRegistryFileConfig:
-    from service.llm_client_service import LLMRegistryFileConfig
+    from infra.llm import LLMRegistryFileConfig
 
     path = Path(config_path)
     if not path.exists():

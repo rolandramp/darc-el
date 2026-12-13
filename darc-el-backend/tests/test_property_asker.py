@@ -1,7 +1,6 @@
 import json
 import unittest
 
-from core.property_analysis import Property, Quantity
 from service.prompt_set_service import load_prompt_sets
 from service.property_asker import (
     AskError,
@@ -10,6 +9,7 @@ from service.property_asker import (
     build_messages,
     parse_answer,
 )
+from vocabulary import Property, Quantity
 
 from tests.fakes import FakeChatClient
 from tests.paths import REPO_ROOT

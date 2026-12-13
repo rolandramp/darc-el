@@ -1,17 +1,16 @@
 import unittest
 
-from core.doi import doi_from_file_stem, load_doi_overrides, normalize_doi
 from core.property_analysis import (
     AnswerValue,
     Evidence,
-    Property,
     PropertyAnswer,
     PropertyFinding,
     PropertyValue,
-    Quantity,
     Statement,
 )
+from infra.doi import doi_from_file_stem, load_doi_overrides, normalize_doi
 from pydantic import ValidationError
+from vocabulary import Property, Quantity
 
 from tests.paths import REPO_ROOT
 

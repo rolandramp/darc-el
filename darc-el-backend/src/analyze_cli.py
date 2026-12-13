@@ -47,7 +47,7 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_model_options(parser: argparse.ArgumentParser, one_method: bool = True) -> None:
-    from core.property_analysis import AnalysisMethod, Rendition
+    from vocabulary import AnalysisMethod, Rendition
 
     if one_method:
         parser.add_argument("--rendition", default="ocr", choices=[r.value for r in Rendition])
@@ -94,7 +94,7 @@ def _add_storage_options(parser: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    from core.property_analysis import Property, Rendition
+    from vocabulary import Property, Rendition
 
     parser = argparse.ArgumentParser(description="Property Analysis (DARC-EL)")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -218,7 +218,7 @@ def build_parser() -> argparse.ArgumentParser:
 def workspace_from_args(args: argparse.Namespace):
     """The CLI's Workspace: folders and files from the arguments, models from the registry file
     unless a URL is given, Findings and Chunks in Neo4j unless --no-store."""
-    from service.workspace import LlmModels, MemoryStorage, Neo4jStorage, Workspace
+    from workspace import LlmModels, MemoryStorage, Neo4jStorage, Workspace
 
     ground_truth = Path(args.ground_truth)
     if args.command != "index" and not ground_truth.exists():
@@ -226,7 +226,7 @@ def workspace_from_args(args: argparse.Namespace):
     config_path = getattr(args, "llm_config_path", str(REPO_ROOT / "config" / "llm_models.yaml"))
 
     def registry():
-        from service.llm_client_service import OpenAIClientService
+        from infra.llm import OpenAIClientService
 
         from main import load_llm_registry_config
 
@@ -257,7 +257,7 @@ def workspace_from_args(args: argparse.Namespace):
 
 
 def cmd_documents(args: argparse.Namespace, workspace) -> int:
-    from core.property_analysis import Rendition
+    from vocabulary import Rendition
 
     store = workspace.renditions()
     available = {r: store.available(r) for r in Rendition}
@@ -276,8 +276,8 @@ def cmd_documents(args: argparse.Namespace, workspace) -> int:
 
 
 def cmd_trial(args: argparse.Namespace, workspace) -> int:
-    from core.property_analysis import AnalysisMethod, Property, Rendition
     from service.prompt_trial_service import PromptTrialRequest, format_trial
+    from vocabulary import AnalysisMethod, Property, Rendition
 
     try:
         service = workspace.prompt_trial_service(retrieval=args.method == "retrieval")
@@ -313,8 +313,9 @@ def _split(value: str) -> list[str]:
 
 
 def cmd_run(args: argparse.Namespace, workspace) -> int:
-    from core.property_analysis import AnalysisMethod, AnalysisRunRequest, Property, Rendition
+    from core.property_analysis import AnalysisRunRequest
     from service.finding_export import findings_to_csv
+    from vocabulary import AnalysisMethod, Property, Rendition
 
     try:
         request = AnalysisRunRequest(
@@ -376,7 +377,7 @@ def cmd_run(args: argparse.Namespace, workspace) -> int:
 
 
 def cmd_index(args: argparse.Namespace, workspace) -> int:
-    from core.property_analysis import Rendition
+    from vocabulary import Rendition
 
     try:
         indexer = workspace.indexer()
@@ -427,10 +428,10 @@ def cmd_benchmark(args: argparse.Namespace, workspace) -> int:
 
 
 def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
-    from core.property_analysis import AnalysisMethod, Property, Rendition
     from service.benchmark_service import documents_to_csv, format_report, rows_to_csv
     from service.finding_export import findings_to_csv
     from service.pipeline_service import PipelineEvents, PipelineRequest
+    from vocabulary import AnalysisMethod, Property, Rendition
 
     try:
         request = PipelineRequest(

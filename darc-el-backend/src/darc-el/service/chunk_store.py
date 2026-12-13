@@ -6,8 +6,8 @@ import math
 from datetime import datetime, timezone
 from typing import Literal, Protocol
 
-from core.property_analysis import Rendition
 from pydantic import BaseModel, Field
+from vocabulary import Rendition
 
 
 class RenditionChunk(BaseModel):

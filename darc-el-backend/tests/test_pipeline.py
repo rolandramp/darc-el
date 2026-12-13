@@ -7,7 +7,6 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import api
-from core.property_analysis import AnalysisMethod, Property
 from fastapi.testclient import TestClient
 from service.analysis_methods import MethodBuilder
 from service.analysis_run_service import AnalysisRunService
@@ -18,7 +17,8 @@ from service.markdown_extraction_service import MarkdownExtractionService
 from service.pipeline_service import PipelineEvents, PipelineRequest, PipelineService
 from service.property_asker import PropertyAsker
 from service.rendition_store import RenditionStore
-from service.workspace import MemoryStorage, Workspace
+from vocabulary import AnalysisMethod, Property
+from workspace import MemoryStorage, Workspace
 
 import analyze_cli
 import main

@@ -4,9 +4,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import yaml
+from infra.llm import LLMRegistryFileConfig, OpenAIClientService
 from pydantic import ValidationError
 from service.document_service import DocumentService, chunk_text
-from service.llm_client_service import LLMRegistryFileConfig, OpenAIClientService
 from service.neo4j_document_service import Neo4jDocumentService
 
 import main
