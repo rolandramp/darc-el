@@ -1,0 +1,175 @@
+{% extends "webapp/base.html" %}
+
+{% block title %}DARC-EL UI Corpus{% endblock %}
+
+{% block head %}{% if refresh_seconds %}<meta http-equiv="refresh" content="{{ refresh_seconds }}">{% endif %}{% endblock %}
+
+{% block content %}
+<h1>Corpus Analysis</h1>
+<p>
+    Find the Properties in every Document of the Corpus, not only the Ground Truth ones, with both
+    Analysis Methods, and download what was found. Nothing here is scored against the Ground Truth.
+    {% if refresh_seconds %}This page reloads every {{ refresh_seconds }} s while work is running.{% endif %}
+</p>
+
+{% for message in messages %}
+<section class="card notice">
+    <p class="{% if message.tags == 'error' %}error{% else %}success{% endif %}">{{ message }}</p>
+</section>
+{% endfor %}
+
+{% include "webapp/_pipeline_status.html" %}
+
+<section class="card spaced">
+    <div class="title-row">
+        <span>Corpus</span>
+        <span class="pill">GET /corpus</span>
+    </div>
+    {% if overview_error %}
+    <p class="error">{{ overview_error }}</p>
+    {% elif overview %}
+    <div class="kv-list">
+        <div class="kv-item"><span class="kv-key">Documents</span><span class="kv-value">{{ overview.documents }}</span></div>
+        {% for name, ready in readiness %}
+        <div class="kv-item">
+            <span class="kv-key">{{ name }}</span>
+            <span class="kv-value">{{ ready.extracted }} extracted · {{ ready.indexed }} indexed</span>
+        </div>
+        {% endfor %}
+    </div>
+    {% if overview.index_error %}
+    <p class="note">Indexing states unknown: {{ overview.index_error }}</p>
+    {% endif %}
+    {% endif %}
+</section>
+
+<section class="card spaced">
+    <div class="title-row">
+        <span>Start a Corpus Analysis</span>
+        <span class="pill">POST /pipeline · scope corpus</span>
+    </div>
+    <p class="note">
+        Text Extraction → indexing → one Analysis Run per method × Rendition, over every Document in the
+        Corpus. Existing Markdown, Chunks and Findings are reused, so the Ground Truth Documents already
+        analysed cost nothing and a rerun only does the missing work.
+    </p>
+    <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="start_pipeline">
+        <div class="form-grid">
+            <fieldset class="check-group">
+                <legend>Methods</legend>
+                {% for key, label in methods %}
+                <label><input type="checkbox" name="methods" value="{{ key }}" checked> {{ label }}</label>
+                {% endfor %}
+            </fieldset>
+            <fieldset class="check-group">
+                <legend>Renditions</legend>
+                {% for key, label in renditions %}
+                <label><input type="checkbox" name="renditions" value="{{ key }}" {% if key == 'ocr' %}checked{% endif %}> {{ label }}</label>
+                {% endfor %}
+            </fieldset>
+            <fieldset class="check-group">
+                <legend>Properties</legend>
+                {% for key, label in properties %}
+                <label><input type="checkbox" name="properties" value="{{ key }}" checked> {{ label }}</label>
+                {% endfor %}
+            </fieldset>
+            <fieldset class="check-group">
+                <legend>Options</legend>
+                <label><input type="checkbox" name="overwrite_extraction"> Re-extract Markdown</label>
+                <label><input type="checkbox" name="overwrite_index"> Re-index Chunks</label>
+                <label><input type="checkbox" name="overwrite_findings"> Ask again (ignore stored Findings)</label>
+            </fieldset>
+        </div>
+        <p>
+            <label for="model">Chat model (optional; empty = the default model)</label>
+            <input id="model" class="input" type="text" name="model">
+        </p>
+        <button class="btn" type="submit" {% if running %}disabled title="Something is already running"{% endif %}>Start Corpus Analysis</button>
+    </form>
+</section>
+
+<section class="card spaced">
+    <div class="title-row">
+        <span>Corpus runs</span>
+        <span class="pill">POST /corpus/export</span>
+    </div>
+    {% if runs %}
+    <form method="get" action="{% url 'corpus_export' %}">
+        <div class="table-wrap">
+            <table class="data-table">
+                <thead>
+                    <tr>
+                        <th><span class="sr-only">Select</span></th>
+                        <th>Run</th>
+                        <th>Method / Rendition</th>
+                        <th>Model</th>
+                        <th>State</th>
+                        <th>Started</th>
+                        <th>Documents</th>
+                        <th>Not covered</th>
+                        <th>Analysed / reused / failed</th>
+                        <th>Findings</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for run in runs %}
+                    <tr>
+                        <td><input type="checkbox" name="run_ids" value="{{ run.id }}" aria-label="Select run {{ run.id }}"></td>
+                        <td><a href="{% url 'analysis_run' run.id %}">{{ run.id }}</a>{% if run.id in latest_run_ids %} <span class="pill">latest</span>{% endif %}</td>
+                        <td>{{ run.method }}/{{ run.rendition }}</td>
+                        <td class="wrap">{{ run.model }}</td>
+                        <td><span class="status-badge {% if run.state == 'completed' %}status-ok{% elif run.state == 'failed' %}status-fail{% else %}status-warn{% endif %}">{{ run.state }}</span></td>
+                        <td>{{ run.started_at|slice:":16" }}</td>
+                        <td>{{ run.dois|length }}</td>
+                        <td>{% if run.not_covered %}<span class="status-badge status-warn" title="{{ run.not_covered|join:', ' }}">{{ run.not_covered|length }}</span>{% else %}0{% endif %}</td>
+                        <td>{{ run.summary.analysed }} / {{ run.summary.reused }} / {{ run.summary.failed }}</td>
+                        <td><a href="{% url 'analysis_run_csv' run.id %}">CSV</a></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        <p class="form-actions">
+            <button class="btn" type="submit" name="format" value="findings">Findings CSV</button>
+            <button class="btn" type="submit" name="format" value="matrix">Reporting Matrix CSV</button>
+            <span class="note">None selected: the runs marked latest (newest completed per method × Rendition × model).</span>
+        </p>
+        <p class="note">
+            Reporting Matrix cells: <strong>yes</strong> Reported, <strong>unverified</strong> Reported but the
+            evidence was not found in the Rendition, <strong>no</strong> not Reported, <strong>failed</strong> the
+            Finding errored, empty not analysed. Both CSVs flag Ground Truth and few-shot example Documents.
+        </p>
+    </form>
+    {% elif not overview_error %}
+    <p>No Corpus runs yet.</p>
+    {% endif %}
+</section>
+
+{% if overview.problems %}
+<section class="card spaced">
+    <div class="title-row">
+        <span>Documents not ready</span>
+        <span class="pill">{{ overview.problems|length }}</span>
+    </div>
+    <p class="note">These Documents get no Findings for that Rendition until the problem is fixed on the Document page.</p>
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead><tr><th>DOI</th><th>Rendition</th><th>Stage</th><th>State</th><th>Reason</th></tr></thead>
+            <tbody>
+                {% for problem in overview.problems %}
+                <tr>
+                    <td>{{ problem.doi }}</td>
+                    <td>{{ problem.rendition }}</td>
+                    <td>{{ problem.stage }}</td>
+                    <td><span class="status-badge {% if problem.state == 'failed' %}status-fail{% else %}status-warn{% endif %}">{{ problem.state }}</span></td>
+                    <td class="wrap">{{ problem.error|default:"-" }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endif %}
+{% endblock %}

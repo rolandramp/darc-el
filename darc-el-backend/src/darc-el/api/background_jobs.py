@@ -1,0 +1,195 @@
+"""Background Jobs: the long-running work the server does one at a time.
+
+Text Extraction, Indexing, Analysis Runs and the pipeline share models, files and Chunks, so
+only one of them may run at once. This module owns that rule, the status each job reports while
+it runs, its cancel flag and the cleanup after it ends. Routes only say what work to do.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import threading
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any
+
+RECENT_OUTCOME_LIMIT = 20
+
+logger = logging.getLogger(__name__)
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+@dataclass(frozen=True)
+class JobKind:
+    label: str  # "<label> failed: ..."
+    running_name: str  # "<running_name> is running"
+    idle_message: str
+
+
+# Order matters: when several look busy, the first one is named.
+KINDS: dict[str, JobKind] = {
+    "extraction": JobKind("Extraction", "Text Extraction", "No extraction has been requested yet."),
+    "indexing": JobKind("Indexing", "Indexing", "No Indexing has been requested yet."),
+    "pipeline": JobKind("Pipeline", "A pipeline", "No pipeline has been started yet."),
+    "analysis": JobKind("Analysis Run", "An Analysis Run", "No Analysis Run has been started yet."),
+}
+
+
+class JobBusy(Exception):
+    """Another job is running or being set up."""
+
+
+class NotRunning(Exception):
+    """There is no running job of this kind to cancel."""
+
+
+class Job:
+    """What the work of a running job sees: its status and its cancel flag.
+
+    The work runs in a worker thread; every method here is safe to call from it.
+    """
+
+    def __init__(self, status: dict[str, Any], cancel: threading.Event) -> None:
+        self._status = status
+        self._cancel = cancel
+
+    def update(self, **fields: Any) -> None:
+        self._status.update(fields, updated_at=_now_iso())
+
+    def progress(
+        self, outcome: dict[str, Any], *, done: int, total: int | None, current: str
+    ) -> None:
+        """Record one finished item; `recent` keeps the newest outcomes first."""
+        recent = [outcome, *self._status.get("recent", [])][:RECENT_OUTCOME_LIMIT]
+        self.update(done=done, total=total, current=current, recent=recent)
+
+    def cancelled(self) -> bool:
+        return self._cancel.is_set()
+
+
+Work = Callable[[Job], dict[str, Any]]
+
+
+class Slot:
+    """The right to start one job, held while the job is set up. Use it as a context manager:
+    leaving the block without calling `start` frees the slot again."""
+
+    def __init__(self, jobs: BackgroundJobs, kind: str) -> None:
+        self._jobs = jobs
+        self._kind = kind
+
+    def __enter__(self) -> Slot:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self._jobs._release(self._kind)
+
+    def start(
+        self,
+        work: Work,
+        *,
+        fields: dict[str, Any],
+        message: str,
+        cleanup: Iterable[Callable[[], object]] = (),
+    ) -> asyncio.Task[None]:
+        """Run `work` in a worker thread and return its task. Must be called on the event loop.
+
+        The status starts as `running` with `fields`. When `work` returns, its result is merged
+        into the status with `state="completed"` unless it gives its own `state`. When it raises,
+        the job is `failed`. Either way `finished_at` is set, then every `cleanup` runs; one that
+        raises is logged and does not stop the others.
+        """
+        kind = KINDS[self._kind]
+        status = self._jobs.status(self._kind)
+        cancel = self._jobs._cancel_flag(self._kind)
+        cancel.clear()
+        status.clear()
+        status.update(
+            state="running",
+            started_at=_now_iso(),
+            updated_at=_now_iso(),
+            finished_at=None,
+            current=None,
+        )
+        status.update(fields, message=message)
+        self._jobs._release(self._kind)  # the running state holds the policy from here on
+        job = Job(status, cancel)
+        closers = list(cleanup)
+
+        async def run() -> None:
+            try:
+                result = await asyncio.to_thread(work, job)
+                final = {"state": "completed", **result}
+            except Exception as exc:
+                final = {"state": "failed", "message": f"{kind.label} failed: {exc}"}
+            # One update, so a poll never sees a finished state without finished_at.
+            status.update(final, finished_at=_now_iso(), updated_at=_now_iso(), current=None)
+            for close in closers:
+                try:
+                    close()
+                except Exception:
+                    logger.exception("Cleanup after %s failed", kind.label)
+
+        task = asyncio.create_task(run())
+        self._jobs._tasks[self._kind] = task  # keep a reference so it is not garbage-collected
+        return task
+
+
+class BackgroundJobs:
+    def __init__(self) -> None:
+        self._statuses: dict[str, dict[str, Any]] = {}
+        self._cancels: dict[str, threading.Event] = {}
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._reserved: str | None = None
+
+    def status(self, kind: str) -> dict[str, Any]:
+        """The live status of the current or last job of this kind."""
+        if kind not in self._statuses:
+            self._statuses[kind] = {
+                "state": "idle",
+                "updated_at": None,
+                "message": KINDS[kind].idle_message,
+            }
+        return self._statuses[kind]
+
+    def running(self, kind: str) -> bool:
+        return self.status(kind).get("state") == "running"
+
+    def busy(self) -> str | None:
+        """Name of the job that is running or being set up, if any."""
+        if self._reserved is not None:
+            return KINDS[self._reserved].running_name
+        for kind, spec in KINDS.items():
+            if self.running(kind):
+                return spec.running_name
+        return None
+
+    def reserve(self, kind: str) -> Slot:
+        """Hold the single job slot while a job is set up; raise JobBusy if it is taken.
+
+        Checking and taking happen in one step on the event loop, so two requests cannot both
+        get past it while one of them is still awaiting its setup.
+        """
+        busy = self.busy()
+        if busy:
+            raise JobBusy(f"{busy} is running")
+        self._reserved = kind
+        return Slot(self, kind)
+
+    def cancel(self, kind: str) -> None:
+        """Ask the running job to stop; its work decides when it has."""
+        if not self.running(kind):
+            raise NotRunning(f"No {KINDS[kind].label} is running")
+        self._cancel_flag(kind).set()
+
+    def _cancel_flag(self, kind: str) -> threading.Event:
+        return self._cancels.setdefault(kind, threading.Event())
+
+    def _release(self, kind: str) -> None:
+        if self._reserved == kind:
+            self._reserved = None

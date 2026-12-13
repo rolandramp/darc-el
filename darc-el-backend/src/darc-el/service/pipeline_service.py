@@ -21,6 +21,7 @@ from core.property_analysis import (
     FindingOutcome,
     Property,
     Rendition,
+    RunScope,
 )
 from pydantic import BaseModel, Field
 from service.analysis_run_service import AnalysisRunService
@@ -45,7 +46,14 @@ class PipelineRequest(BaseModel):
     properties: list[Property] = Field(default_factory=lambda: list(Property), min_length=1)
     dois: list[str] | None = Field(
         default=None,
-        description="Documents; empty = every Ground Truth Document that has a PDF.",
+        description="Documents; empty = every Document of the scope that has a PDF.",
+    )
+    scope: Literal["ground_truth", "corpus"] = Field(
+        default="ground_truth",
+        description=(
+            "Without DOIs: ground_truth = the Ground Truth Documents, corpus = every Document "
+            "(a Corpus Analysis). Ignored when DOIs are given."
+        ),
     )
     model: str | None = Field(default=None, description="Chat model; empty = the default model.")
     overwrite_extraction: bool = False
@@ -67,8 +75,9 @@ class PipelineReport(BaseModel):
     finished_at: str | None = None
     state: Literal["running", "completed", "partial", "failed", "cancelled"] = "running"
     dois: list[str] = Field(default_factory=list)
+    scope: RunScope = "ground_truth"
     missing_pdfs: list[str] = Field(
-        default_factory=list, description="Ground Truth Documents without a PDF in the source."
+        default_factory=list, description="Requested Documents without a PDF in the source."
     )
     stages: list[StageReport] = Field(default_factory=list)
     run_ids: list[str] = Field(default_factory=list)
@@ -95,6 +104,15 @@ class PipelineEvents:
         self.on_index = on_index
         self.on_run_start = on_run_start or (lambda run: None)
         self.on_finding = on_finding
+
+
+def run_scope(request: PipelineRequest, ground_truth: GroundTruth | None) -> RunScope:
+    """The scope the pipeline's Analysis Runs record."""
+    if request.dois:
+        return "custom"
+    if request.scope == "ground_truth" and ground_truth is None:
+        return "corpus"  # without a Ground Truth, every Document is analysed
+    return request.scope
 
 
 class PipelineService:
@@ -135,7 +153,7 @@ class PipelineService:
         pdfs = self.source_pdfs()
         if request.dois:
             wanted = list(dict.fromkeys(normalize_doi(d) for d in request.dois))
-        elif self.ground_truth is not None:
+        elif self.ground_truth is not None and request.scope == "ground_truth":
             wanted = self.ground_truth.dois()
         else:
             wanted = sorted(pdfs)
@@ -166,6 +184,7 @@ class PipelineService:
         try:
             dois, missing, pdfs = self.scope(request)
             report.dois, report.missing_pdfs = dois, missing
+            report.scope = run_scope(request, self.ground_truth)
             for current, stage in stages:
                 if should_stop():
                     raise PipelineCancelled
@@ -276,6 +295,7 @@ class PipelineService:
                     model=request.model,
                     properties=request.properties,
                     dois=dois,
+                    scope=report.scope,
                     overwrite=request.overwrite_findings,
                 )
                 run, prompt_sets, asker = self.run_service.plan(run_request)

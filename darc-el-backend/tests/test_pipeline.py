@@ -223,13 +223,13 @@ class PipelineRouteTest(PipelineFixture):
         self.assertEqual(len(status["benchmark"]["rows"]), 1)
 
     def test_conflicts_and_bad_scope(self):
-        main.app.state.analysis_status["state"] = "running"
+        main.app.state.jobs.status("analysis")["state"] = "running"
         self.assertEqual(self.http.post("/pipeline", json={}).status_code, 409)
-        main.app.state.analysis_status["state"] = "idle"
-        main.app.state.pipeline_status["state"] = "running"
+        main.app.state.jobs.status("analysis")["state"] = "idle"
+        main.app.state.jobs.status("pipeline")["state"] = "running"
         self.assertEqual(self.http.post("/analysis/runs", json={}).status_code, 409)
         self.assertEqual(self.http.post("/pipeline/cancel").status_code, 200)
-        main.app.state.pipeline_status["state"] = "idle"
+        main.app.state.jobs.status("pipeline")["state"] = "idle"
         self.assertEqual(self.http.post("/pipeline/cancel").status_code, 409)
         self.assertEqual(self.http.post("/pipeline", json={"dois": [NO_PDF]}).status_code, 400)
 

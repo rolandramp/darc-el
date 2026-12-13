@@ -1,17 +1,16 @@
 from __future__ import annotations
 
-import asyncio
 import os
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from api.background_jobs import BackgroundJobs, Job, JobBusy, NotRunning, Slot
 from core.completion_text import extract_completion_text
 from core.doi import load_doi_overrides, normalize_doi, resolve_doi_overrides_path
 from core.download_request import DownloadRequest
 from core.extraction import (
-    BatchExtractionReport,
     BatchExtractionRequest,
     ExtractionMethod,
     FileOutcome,
@@ -37,6 +36,14 @@ from service.benchmark_service import (
     documents_to_csv,
     rows_to_csv,
 )
+from service.corpus_analysis import (
+    combined_findings_csv,
+    latest_corpus_run_ids,
+    matrix_to_csv,
+    not_covered,
+    readiness,
+    reporting_matrix,
+)
 from service.corpus_service import CorpusService, DuplicateDocument, UploadRejected
 from service.document_service import DocumentService  # type: ignore[import-not-found]
 from service.download_service import ZoteroDownloadService
@@ -57,6 +64,7 @@ from service.pipeline_service import (
     PipelineRequest,
     PipelineService,
     StageReport,
+    run_scope,
 )
 from service.prompt_set_service import (
     PromptSetConflict,
@@ -104,7 +112,6 @@ EXTRACTION_SOURCE_ROOT_ENV = "EXTRACTION_SOURCE_ROOT"
 EXTRACTION_OUTPUT_ROOT_ENV = "EXTRACTION_OUTPUT_ROOT"
 DEFAULT_EXTRACTION_SOURCE_ROOT = "/app/data"
 DEFAULT_EXTRACTION_OUTPUT_ROOT = "/app/extracted"
-RECENT_OUTCOME_LIMIT = 20
 
 
 def _resolve_under_root(root_env: str, default_root: str, relative: str, label: str) -> Path:
@@ -366,7 +373,7 @@ def read_rendition(doi: str, rendition: Rendition) -> PlainTextResponse:
     },
 )
 def delete_document(request: Request, doi: str) -> dict[str, Any]:
-    busy = _busy_job(request)
+    busy = _jobs(request).busy()
     if busy:
         raise HTTPException(status_code=409, detail=f"{busy} is running")
     try:
@@ -631,109 +638,87 @@ async def extract_batch(request: Request, payload: BatchExtractionRequest) -> di
 
 def _start_extraction(request: Request, payload: BatchExtractionRequest) -> dict[str, Any]:
     """Start a Text Extraction job in the background, or raise the HTTP error that stops it."""
-    status_state = request.app.state.extraction_status
-    busy = _busy_job(request)
-    if busy:
-        raise HTTPException(status_code=409, detail=f"{busy} is running")
-
-    source_dir = _resolve_under_root(
-        EXTRACTION_SOURCE_ROOT_ENV, DEFAULT_EXTRACTION_SOURCE_ROOT, payload.source_dir, "source_dir"
-    )
-    output_dir = _resolve_under_root(
-        EXTRACTION_OUTPUT_ROOT_ENV, DEFAULT_EXTRACTION_OUTPUT_ROOT, payload.output_dir, "output_dir"
-    )
-    if not source_dir.is_dir():
-        raise HTTPException(status_code=400, detail=f"Source folder not found: {source_dir}")
-
-    pdfs: list[Path] | None = None
-    if payload.dois:
-        corpus = CorpusService(
-            source_root=source_dir,
-            extracted_root=output_dir,
-            doi_overrides=load_doi_overrides(resolve_doi_overrides_path()),
+    with _reserve(request, "extraction") as slot:
+        source_dir = _resolve_under_root(
+            EXTRACTION_SOURCE_ROOT_ENV,
+            DEFAULT_EXTRACTION_SOURCE_ROOT,
+            payload.source_dir,
+            "source_dir",
         )
-        available = corpus.pdfs()
-        try:
-            wanted = list(dict.fromkeys(normalize_doi(d) for d in payload.dois))
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        unknown = [doi for doi in wanted if doi not in available]
-        if unknown:
-            raise HTTPException(status_code=400, detail=f"No PDF for: {', '.join(unknown)}")
-        pdfs = [available[doi] for doi in wanted]
-
-    ocr_service = None
-    if ExtractionMethod.OCR in payload.methods:
-        ocr_service = OcrService(llm_client_service=request.app.state.llm_client_service)
-    service = MarkdownExtractionService(ocr_service=ocr_service)
-
-    methods = [method.value for method in payload.methods]
-    status_state.clear()
-    status_state.update(
-        state="running",
-        started_at=_now_iso(),
-        updated_at=_now_iso(),
-        finished_at=None,
-        source_dir=str(source_dir),
-        output_dir=str(output_dir),
-        methods=methods,
-        dois=list(payload.dois or []),
-        overwrite=payload.overwrite,
-        done=0,
-        total=None,
-        current=None,
-        recent=[],
-        summary=None,
-        message="Extraction started.",
-    )
-
-    def on_progress(outcome: FileOutcome, done: int, total: int) -> None:
-        recent = [outcome.model_dump(mode="json"), *status_state.get("recent", [])]
-        status_state.update(
-            done=done,
-            total=total,
-            current=f"{outcome.method.value}:{outcome.source}",
-            recent=recent[:RECENT_OUTCOME_LIMIT],
-            updated_at=_now_iso(),
+        output_dir = _resolve_under_root(
+            EXTRACTION_OUTPUT_ROOT_ENV,
+            DEFAULT_EXTRACTION_OUTPUT_ROOT,
+            payload.output_dir,
+            "output_dir",
         )
+        if not source_dir.is_dir():
+            raise HTTPException(status_code=400, detail=f"Source folder not found: {source_dir}")
 
-    def extract() -> BatchExtractionReport:
-        if pdfs is None:
-            return service.extract_directory(
-                source_dir, output_dir, payload.methods, payload.overwrite, on_progress
+        pdfs: list[Path] | None = None
+        if payload.dois:
+            corpus = CorpusService(
+                source_root=source_dir,
+                extracted_root=output_dir,
+                doi_overrides=load_doi_overrides(resolve_doi_overrides_path()),
             )
-        report = service.extract_files(
-            pdfs, output_dir, payload.methods, payload.overwrite, on_progress
-        )
-        service.write_report(output_dir, report)
-        return report
+            available = corpus.pdfs()
+            try:
+                wanted = list(dict.fromkeys(normalize_doi(d) for d in payload.dois))
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            unknown = [doi for doi in wanted if doi not in available]
+            if unknown:
+                raise HTTPException(status_code=400, detail=f"No PDF for: {', '.join(unknown)}")
+            pdfs = [available[doi] for doi in wanted]
 
-    async def run_job() -> None:
-        try:
-            report = await run_in_threadpool(extract)
-        except Exception as exc:
-            status_state.update(
-                state="failed",
-                finished_at=_now_iso(),
-                updated_at=_now_iso(),
-                message=f"Extraction failed: {exc}",
-            )
-            return
-        summary = report.summary()
-        status_state.update(
-            state="completed",
-            finished_at=_now_iso(),
-            updated_at=_now_iso(),
-            current=None,
-            summary=summary,
-            message=(
-                f"{summary['written']} written, {summary['skipped']} skipped, "
-                f"{summary['failed']} failed. Full report: {output_dir / '_report.json'}"
-            ),
-        )
+        ocr_service = None
+        if ExtractionMethod.OCR in payload.methods:
+            ocr_service = OcrService(llm_client_service=request.app.state.llm_client_service)
+        service = MarkdownExtractionService(ocr_service=ocr_service)
+        methods = [method.value for method in payload.methods]
 
-    # Keep a reference so the task is not garbage-collected mid-run.
-    request.app.state.extraction_task = asyncio.create_task(run_job())
+        def work(job: Job) -> dict[str, Any]:
+            def on_progress(outcome: FileOutcome, done: int, total: int) -> None:
+                job.progress(
+                    outcome.model_dump(mode="json"),
+                    done=done,
+                    total=total,
+                    current=f"{outcome.method.value}:{outcome.source}",
+                )
+
+            if pdfs is None:
+                report = service.extract_directory(
+                    source_dir, output_dir, payload.methods, payload.overwrite, on_progress
+                )
+            else:
+                report = service.extract_files(
+                    pdfs, output_dir, payload.methods, payload.overwrite, on_progress
+                )
+                service.write_report(output_dir, report)
+            summary = report.summary()
+            return {
+                "summary": summary,
+                "message": (
+                    f"{summary['written']} written, {summary['skipped']} skipped, "
+                    f"{summary['failed']} failed. Full report: {output_dir / '_report.json'}"
+                ),
+            }
+
+        slot.start(
+            work,
+            fields={
+                "source_dir": str(source_dir),
+                "output_dir": str(output_dir),
+                "methods": methods,
+                "dois": list(payload.dois or []),
+                "overwrite": payload.overwrite,
+                "done": 0,
+                "total": None,
+                "recent": [],
+                "summary": None,
+            },
+            message="Extraction started.",
+        )
     return {
         "status": "started",
         "source_dir": str(source_dir),
@@ -751,29 +736,19 @@ def _start_extraction(request: Request, payload: BatchExtractionRequest) -> dict
     response_description="Extraction job status.",
 )
 def extract_status(request: Request) -> dict[str, Any]:
-    return dict(request.app.state.extraction_status)
+    return dict(_jobs(request).status("extraction"))
 
 
-_JOBS = (
-    ("extraction_status", "Text Extraction"),
-    ("index_status", "Indexing"),
-    ("pipeline_status", "A pipeline"),
-    ("analysis_status", "An Analysis Run"),
-)
+def _jobs(request: Request) -> BackgroundJobs:
+    return request.app.state.jobs
 
 
-def _busy_job(request: Request) -> str | None:
-    """Name of the running job, if any. Only one may run: they share models, files and Chunks."""
-    for attribute, name in _JOBS:
-        status = getattr(request.app.state, attribute, None) or {}
-        if status.get("state") == "running":
-            return name
-    return None
-
-
-def _pipeline_running(request: Request) -> bool:
-    status = getattr(request.app.state, "pipeline_status", None) or {}
-    return status.get("state") == "running"
+def _reserve(request: Request, kind: str) -> Slot:
+    """Hold the single job slot for `kind`, or answer 409 when another job has it."""
+    try:
+        return _jobs(request).reserve(kind)
+    except JobBusy as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _server_asker_factory(request: Request):
@@ -998,76 +973,58 @@ def _run_payload(run: AnalysisRun, with_outcomes: bool = True) -> dict[str, Any]
     },
 )
 async def start_analysis_run(request: Request, payload: AnalysisRunRequest) -> dict[str, Any]:
-    status_state = request.app.state.analysis_status
-    if status_state.get("state") == "running":
-        raise HTTPException(status_code=409, detail="An Analysis Run is already running")
-    busy = _busy_job(request)
-    if busy:
-        raise HTTPException(status_code=409, detail=f"{busy} is running")
-    try:
-        store = build_analysis_store()
-        service = build_analysis_run_service(request, store)
-        run, prompt_sets, asker = await run_in_threadpool(service.plan, payload)
-    except (ValueError, FileNotFoundError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Analysis Run setup failed: {exc}") from exc
-
-    cancel = request.app.state.analysis_cancel
-    cancel.clear()
-    status_state.clear()
-    status_state.update(
-        state="running",
-        run_id=run.id,
-        started_at=run.started_at,
-        updated_at=_now_iso(),
-        finished_at=None,
-        method=run.method.value,
-        rendition=run.rendition.value,
-        model=run.model,
-        done=0,
-        total=run.total,
-        current=None,
-        recent=[],
-        summary=None,
-        message="Analysis Run started.",
-    )
-
-    def on_progress(current: AnalysisRun, outcome: FindingOutcome) -> None:
-        recent = [outcome.model_dump(mode="json"), *status_state.get("recent", [])]
-        status_state.update(
-            done=len(current.outcomes),
-            current=f"{outcome.doi}:{outcome.property.value}",
-            recent=recent[:RECENT_OUTCOME_LIMIT],
-            updated_at=_now_iso(),
-        )
-
-    async def run_job() -> None:
+    with _reserve(request, "analysis") as slot:
+        store = None
         try:
-            finished = await run_in_threadpool(
-                service.execute,
-                run,
-                prompt_sets,
-                asker,
-                payload.overwrite,
-                on_progress,
-                cancel.is_set,
-            )
-            status_state.update(
-                state=finished.state,
-                summary=finished.summary(),
-                message=finished.message,
-            )
-        except Exception as exc:  # the store failed while saving the run itself
-            status_state.update(state="failed", message=f"Analysis Run failed: {exc}")
-        finally:
-            status_state.update(finished_at=_now_iso(), updated_at=_now_iso(), current=None)
-            close = getattr(store, "close", None)
-            if close:
-                close()
-            _close_methods(getattr(service, "methods", None))
+            store = build_analysis_store()
+            service = build_analysis_run_service(request, store)
+            run, prompt_sets, asker = await run_in_threadpool(service.plan, payload)
+        except (ValueError, FileNotFoundError) as exc:
+            _close_store(store)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except Exception as exc:
+            _close_store(store)
+            raise HTTPException(
+                status_code=502, detail=f"Analysis Run setup failed: {exc}"
+            ) from exc
 
-    request.app.state.analysis_task = asyncio.create_task(run_job())
+        def work(job: Job) -> dict[str, Any]:
+            def on_progress(current: AnalysisRun, outcome: FindingOutcome) -> None:
+                job.progress(
+                    outcome.model_dump(mode="json"),
+                    done=len(current.outcomes),
+                    total=current.total,
+                    current=f"{outcome.doi}:{outcome.property.value}",
+                )
+
+            finished = service.execute(
+                run, prompt_sets, asker, payload.overwrite, on_progress, job.cancelled
+            )
+            return {
+                "state": finished.state,
+                "summary": finished.summary(),
+                "message": finished.message,
+            }
+
+        slot.start(
+            work,
+            fields={
+                "run_id": run.id,
+                "started_at": run.started_at,
+                "method": run.method.value,
+                "rendition": run.rendition.value,
+                "model": run.model,
+                "done": 0,
+                "total": run.total,
+                "recent": [],
+                "summary": None,
+            },
+            message="Analysis Run started.",
+            cleanup=[
+                lambda: _close_store(store),
+                lambda: _close_methods(getattr(service, "methods", None)),
+            ],
+        )
     return {"status": "started", "run": _run_payload(run)}
 
 
@@ -1077,7 +1034,7 @@ async def start_analysis_run(request: Request, payload: AnalysisRunRequest) -> d
     description="Progress of the current or last Analysis Run.",
 )
 def analysis_status(request: Request) -> dict[str, Any]:
-    return dict(request.app.state.analysis_status)
+    return dict(_jobs(request).status("analysis"))
 
 
 @router.post(
@@ -1087,10 +1044,11 @@ def analysis_status(request: Request) -> dict[str, Any]:
     responses={409: {"description": "No Analysis Run is running."}},
 )
 def cancel_analysis_run(request: Request) -> dict[str, Any]:
-    if request.app.state.analysis_status.get("state") != "running":
-        raise HTTPException(status_code=409, detail="No Analysis Run is running")
-    request.app.state.analysis_cancel.set()
-    return {"status": "cancelling", "run_id": request.app.state.analysis_status.get("run_id")}
+    try:
+        _jobs(request).cancel("analysis")
+    except NotRunning as exc:
+        raise HTTPException(status_code=409, detail="No Analysis Run is running") from exc
+    return {"status": "cancelling", "run_id": _jobs(request).status("analysis").get("run_id")}
 
 
 def _with_store(action):
@@ -1201,75 +1159,46 @@ def build_rendition_index_service(request: Request) -> RenditionIndexService:
     },
 )
 async def index_renditions(request: Request, payload: RenditionIndexRequest) -> dict[str, Any]:
-    busy = _busy_job(request)
-    if busy:
-        raise HTTPException(status_code=409, detail=f"{busy} is running")
-    try:
-        indexer = build_rendition_index_service(request)
-    except ValueError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-    status_state = request.app.state.index_status
-    status_state.clear()
-    status_state.update(
-        state="running",
-        started_at=_now_iso(),
-        updated_at=_now_iso(),
-        finished_at=None,
-        rendition=payload.rendition.value,
-        dois=list(payload.dois or []),
-        overwrite=payload.overwrite,
-        done=0,
-        total=None,
-        current=None,
-        recent=[],
-        summary=None,
-        message="Indexing started.",
-    )
-
-    def on_progress(outcome: IndexOutcome, done: int, total: int) -> None:
-        recent = [outcome.model_dump(mode="json"), *status_state.get("recent", [])]
-        status_state.update(
-            done=done,
-            total=total,
-            current=outcome.doi,
-            recent=recent[:RECENT_OUTCOME_LIMIT],
-            updated_at=_now_iso(),
-        )
-
-    async def run_job() -> None:
+    with _reserve(request, "indexing") as slot:
         try:
-            outcomes = await run_in_threadpool(
-                indexer.index_many, payload.rendition, payload.dois, payload.overwrite, on_progress
-            )
-        except Exception as exc:
-            status_state.update(
-                state="failed",
-                finished_at=_now_iso(),
-                updated_at=_now_iso(),
-                message=f"Indexing failed: {exc}",
-            )
-            return
-        finally:
-            close = getattr(getattr(indexer, "chunks", None), "close", None)
-            if close:
-                close()
-        counts = {status: 0 for status in ("indexed", "skipped", "failed")}
-        for outcome in outcomes:
-            counts[outcome.status] += 1
-        status_state.update(
-            state="completed",
-            finished_at=_now_iso(),
-            updated_at=_now_iso(),
-            current=None,
-            summary=counts,
-            message=(
-                f"{payload.rendition.value}: {counts['indexed']} indexed, "
-                f"{counts['skipped']} skipped, {counts['failed']} failed."
-            ),
-        )
+            indexer = build_rendition_index_service(request)
+        except ValueError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    request.app.state.index_task = asyncio.create_task(run_job())
+        def work(job: Job) -> dict[str, Any]:
+            def on_progress(outcome: IndexOutcome, done: int, total: int) -> None:
+                job.progress(
+                    outcome.model_dump(mode="json"), done=done, total=total, current=outcome.doi
+                )
+
+            outcomes = indexer.index_many(
+                payload.rendition, payload.dois, payload.overwrite, on_progress
+            )
+            counts = {status: 0 for status in ("indexed", "skipped", "failed")}
+            for outcome in outcomes:
+                counts[outcome.status] += 1
+            return {
+                "summary": counts,
+                "message": (
+                    f"{payload.rendition.value}: {counts['indexed']} indexed, "
+                    f"{counts['skipped']} skipped, {counts['failed']} failed."
+                ),
+            }
+
+        slot.start(
+            work,
+            fields={
+                "rendition": payload.rendition.value,
+                "dois": list(payload.dois or []),
+                "overwrite": payload.overwrite,
+                "done": 0,
+                "total": None,
+                "recent": [],
+                "summary": None,
+            },
+            message="Indexing started.",
+            cleanup=[lambda: _close_store(getattr(indexer, "chunks", None))],
+        )
     return {
         "status": "started",
         "rendition": payload.rendition.value,
@@ -1284,7 +1213,7 @@ async def index_renditions(request: Request, payload: RenditionIndexRequest) -> 
     description="Progress of the current or last Indexing job.",
 )
 def index_status(request: Request) -> dict[str, Any]:
-    return dict(request.app.state.index_status)
+    return dict(_jobs(request).status("indexing"))
 
 
 class BenchmarkRequest(BaseModel):
@@ -1383,100 +1312,91 @@ def build_pipeline_service(request: Request, store: AnalysisStore) -> PipelineSe
     },
 )
 async def start_pipeline(request: Request, payload: PipelineRequest) -> dict[str, Any]:
-    status_state = request.app.state.pipeline_status
-    busy = _busy_job(request)
-    if busy:
-        raise HTTPException(status_code=409, detail=f"{busy} is running")
-    store = None
-    try:
-        store = build_analysis_store()
-        service = build_pipeline_service(request, store)
-        for method in payload.methods:
-            service.run_service.methods.check(method)
-        dois, missing, _ = await run_in_threadpool(service.scope, payload)
-    except (ValueError, FileNotFoundError) as exc:
-        _close_store(store)
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except HTTPException:
-        _close_store(store)
-        raise
-    except Exception as exc:
-        _close_store(store)
-        raise HTTPException(status_code=502, detail=f"Pipeline setup failed: {exc}") from exc
-
-    report = PipelineReport(id=uuid.uuid4().hex[:12], started_at=_now_iso())
-    cancel = request.app.state.pipeline_cancel
-    cancel.clear()
-    status_state.clear()
-    status_state.update(
-        state="running",
-        pipeline_id=report.id,
-        started_at=report.started_at,
-        updated_at=_now_iso(),
-        finished_at=None,
-        stage="extraction",
-        current=None,
-        done=0,
-        total=None,
-        stages=[],
-        run_ids=[],
-        message="Pipeline started.",
-    )
-
-    def progress(stage: str, current: str, done: int, total: int | None) -> None:
-        status_state.update(
-            stage=stage, current=current, done=done, total=total, updated_at=_now_iso()
-        )
-
-    def on_stage(stage: StageReport) -> None:
-        stages = [*status_state.get("stages", []), stage.model_dump(mode="json")]
-        status_state.update(stages=stages, current=None, updated_at=_now_iso())
-
-    def on_run_start(run: AnalysisRun) -> None:
-        status_state.update(
-            stage="analysis",
-            run_ids=[*status_state.get("run_ids", []), run.id],
-            current=f"{run.method.value}/{run.rendition.value}",
-            done=0,
-            total=run.total,
-        )
-
-    events = PipelineEvents(
-        on_stage=on_stage,
-        on_extraction=lambda o, done, total: progress(
-            "extraction", f"{o.method.value}:{o.source}", done, total
-        ),
-        on_index=lambda o, done, total: progress("indexing", o.doi, done, total),
-        on_run_start=on_run_start,
-        on_finding=lambda run, o: progress(
-            "analysis",
-            f"{run.method.value}:{o.doi}:{o.property.value}",
-            len(run.outcomes),
-            run.total,
-        ),
-    )
-
-    async def run_job() -> None:
+    with _reserve(request, "pipeline") as slot:
+        store = None
         try:
-            finished = await run_in_threadpool(service.run, payload, events, cancel.is_set, report)
+            store = build_analysis_store()
+            service = build_pipeline_service(request, store)
+            for method in payload.methods:
+                service.run_service.methods.check(method)
+            dois, missing, _ = await run_in_threadpool(service.scope, payload)
+        except (ValueError, FileNotFoundError) as exc:
+            _close_store(store)
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except HTTPException:
+            _close_store(store)
+            raise
+        except Exception as exc:
+            _close_store(store)
+            raise HTTPException(status_code=502, detail=f"Pipeline setup failed: {exc}") from exc
+
+        report = PipelineReport(id=uuid.uuid4().hex[:12], started_at=_now_iso())
+
+        def work(job: Job) -> dict[str, Any]:
+            stages: list[dict[str, Any]] = []
+            run_ids: list[str] = []
+
+            def progress(stage: str, current: str, done: int, total: int | None) -> None:
+                job.update(stage=stage, current=current, done=done, total=total)
+
+            def on_stage(stage: StageReport) -> None:
+                stages.append(stage.model_dump(mode="json"))
+                job.update(stages=list(stages), current=None)
+
+            def on_run_start(run: AnalysisRun) -> None:
+                run_ids.append(run.id)
+                job.update(
+                    stage="analysis",
+                    run_ids=list(run_ids),
+                    current=f"{run.method.value}/{run.rendition.value}",
+                    done=0,
+                    total=run.total,
+                )
+
+            events = PipelineEvents(
+                on_stage=on_stage,
+                on_extraction=lambda o, done, total: progress(
+                    "extraction", f"{o.method.value}:{o.source}", done, total
+                ),
+                on_index=lambda o, done, total: progress("indexing", o.doi, done, total),
+                on_run_start=on_run_start,
+                on_finding=lambda run, o: progress(
+                    "analysis",
+                    f"{run.method.value}:{o.doi}:{o.property.value}",
+                    len(run.outcomes),
+                    run.total,
+                ),
+            )
+            finished = service.run(payload, events, job.cancelled, report)
             request.app.state.pipeline_report = finished
-            status_state.update(
-                state=finished.state,
-                message=f"Pipeline {finished.state}.",
-                benchmark=(
+            return {
+                "state": finished.state,
+                "message": f"Pipeline {finished.state}.",
+                "benchmark": (
                     finished.benchmark.model_dump(mode="json", exclude={"documents"})
                     if finished.benchmark
                     else None
                 ),
-            )
-        except Exception as exc:
-            status_state.update(state="failed", message=f"Pipeline failed: {exc}")
-        finally:
-            status_state.update(finished_at=_now_iso(), updated_at=_now_iso(), current=None)
-            _close_store(store)
-            _close_methods(service.run_service.methods)
+            }
 
-    request.app.state.pipeline_task = asyncio.create_task(run_job())
+        slot.start(
+            work,
+            fields={
+                "pipeline_id": report.id,
+                "started_at": report.started_at,
+                "stage": "extraction",
+                "done": 0,
+                "total": None,
+                "stages": [],
+                "run_ids": [],
+                "scope": run_scope(payload, service.ground_truth),
+            },
+            message="Pipeline started.",
+            cleanup=[
+                lambda: _close_store(store),
+                lambda: _close_methods(service.run_service.methods),
+            ],
+        )
     return {"status": "started", "pipeline_id": report.id, "dois": dois, "missing_pdfs": missing}
 
 
@@ -1486,7 +1406,7 @@ async def start_pipeline(request: Request, payload: PipelineRequest) -> dict[str
     description="Stage, progress, finished stages, run ids and (at the end) the benchmark table.",
 )
 def pipeline_status(request: Request) -> dict[str, Any]:
-    return dict(request.app.state.pipeline_status)
+    return dict(_jobs(request).status("pipeline"))
 
 
 @router.post(
@@ -1496,13 +1416,115 @@ def pipeline_status(request: Request) -> dict[str, Any]:
     responses={409: {"description": "No pipeline is running."}},
 )
 def cancel_pipeline(request: Request) -> dict[str, Any]:
-    if not _pipeline_running(request):
-        raise HTTPException(status_code=409, detail="No pipeline is running")
-    request.app.state.pipeline_cancel.set()
+    try:
+        _jobs(request).cancel("pipeline")
+    except NotRunning as exc:
+        raise HTTPException(status_code=409, detail="No pipeline is running") from exc
     return {
         "status": "cancelling",
-        "pipeline_id": request.app.state.pipeline_status.get("pipeline_id"),
+        "pipeline_id": _jobs(request).status("pipeline").get("pipeline_id"),
     }
+
+
+# -- Corpus Analysis ------------------------------------------------------------
+
+
+def _few_shot_dois() -> set[str]:
+    return excluded_dois(load_prompt_sets(resolve_prompts_dir()).values())
+
+
+@router.get(
+    "/corpus",
+    summary="Corpus Analysis overview",
+    description=(
+        "How many Documents the Corpus holds and how many are extracted and indexed per "
+        "Rendition, every Document whose Text Extraction or Indexing failed (or is Stale), and "
+        "the Corpus runs (scope corpus) with the Documents each does not cover. Start a Corpus "
+        "Analysis with POST /pipeline and scope corpus."
+    ),
+)
+def corpus_overview() -> dict[str, Any]:
+    corpus = _server_corpus()
+    states, index_error = _with_chunk_store(lambda store: store.index_states())
+    documents = corpus.list_documents(states)
+    counts, problems = readiness(documents)
+    corpus_dois = [document.doi for document in documents]
+    runs = [run for run in _with_store(lambda store: store.list_runs()) if run.scope == "corpus"]
+    payloads = []
+    for run in runs:
+        payload = _run_payload(run, with_outcomes=False)
+        payload["not_covered"] = not_covered(run, corpus_dois)
+        payloads.append(payload)
+    return {
+        "documents": len(documents),
+        "readiness": {name: ready.model_dump() for name, ready in counts.items()},
+        "problems": [problem.model_dump() for problem in problems],
+        "index_error": index_error,
+        "runs": payloads,
+        "latest_run_ids": latest_corpus_run_ids(runs),
+    }
+
+
+class CorpusExportRequest(BaseModel):
+    run_ids: list[str] | None = Field(
+        default=None,
+        description=(
+            "Runs to export; empty = the newest completed Corpus run per method x Rendition x model."
+        ),
+    )
+
+
+@router.post(
+    "/corpus/export",
+    summary="Export a Corpus Analysis",
+    description=(
+        "`?format=findings.csv`: the Property Findings of all chosen runs, one row per value, "
+        "with in_ground_truth and few_shot_example flags. `?format=matrix.csv` (or `matrix` for "
+        "JSON): the Reporting Matrix, one row per Document and one column per Property x run, "
+        "each cell yes, unverified (Reported, evidence not Verified), no, failed, or empty (not "
+        "analysed)."
+    ),
+    responses={
+        400: {"description": "Unknown run, nothing to export, or invalid Prompt Set."},
+        502: {"description": "Neo4j failed."},
+    },
+)
+def corpus_export(payload: CorpusExportRequest, format: str = "findings.csv") -> Any:
+    if format not in {"findings.csv", "matrix.csv", "matrix"}:
+        raise HTTPException(
+            status_code=400, detail="format must be findings.csv, matrix.csv or matrix"
+        )
+
+    def load(store: AnalysisStore):
+        run_ids = payload.run_ids or latest_corpus_run_ids(store.list_runs())
+        if not run_ids:
+            raise HTTPException(status_code=400, detail="no completed Corpus runs to export")
+        return [(_require_run(store, run_id), store.run_findings(run_id)) for run_id in run_ids]
+
+    try:
+        runs = _with_store(load)
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            raise HTTPException(status_code=400, detail=exc.detail) from exc
+        raise
+    try:
+        few_shot = _few_shot_dois()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    corpus = _server_corpus()
+    ground_truth = corpus.ground_truth_dois
+    if format == "findings.csv":
+        content, name = combined_findings_csv(runs, ground_truth, few_shot), "corpus_findings.csv"
+    else:
+        matrix = reporting_matrix(runs, corpus.pdfs(), ground_truth, few_shot)
+        if format == "matrix":
+            return matrix.model_dump(mode="json")
+        content, name = matrix_to_csv(matrix), "reporting_matrix.csv"
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{name}"'},
+    )
 
 
 def _close_store(store: Any) -> None:

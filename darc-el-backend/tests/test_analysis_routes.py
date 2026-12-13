@@ -77,7 +77,7 @@ class AnalysisRouteTest(RunFixture):
         self.assertEqual(self.http.post("/analysis/runs/cancel").status_code, 409)
 
     def test_second_start_while_running_is_409(self):
-        main.app.state.analysis_status["state"] = "running"
+        main.app.state.jobs.status("analysis")["state"] = "running"
         self.assertEqual(self.http.post("/analysis/runs", json={}).status_code, 409)
 
     def test_store_failure_is_502(self):

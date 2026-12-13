@@ -350,7 +350,7 @@ class DocumentRoutesTest(CorpusFixture):
         self.assertEqual(response.status_code, 400)
 
     def test_upload_while_busy_stores_but_does_not_extract(self):
-        main.app.state.index_status["state"] = "running"
+        main.app.state.jobs.status("indexing")["state"] = "running"
         with TestClient(main.app) as client:
             response = client.post(
                 "/upload",
@@ -399,7 +399,7 @@ class DocumentRoutesTest(CorpusFixture):
         self.assertEqual(missing.status_code, 404)
 
     def test_delete_is_refused_while_a_job_runs(self):
-        main.app.state.extraction_status["state"] = "running"
+        main.app.state.jobs.status("extraction")["state"] = "running"
         with TestClient(main.app) as client:
             response = client.delete(f"/documents/{DOI_A}")
         self.assertEqual(response.status_code, 409)

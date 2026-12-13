@@ -269,10 +269,10 @@ class IndexRouteTest(RetrievalFixture):
         self.assertEqual(status["recent"][0]["chunk_count"], 3)
 
     def test_index_is_refused_while_extraction_runs(self):
-        main.app.state.extraction_status["state"] = "running"
+        main.app.state.jobs.status("extraction")["state"] = "running"
         with self.http as client:
             response = client.post("/renditions/index", json={"rendition": "ocr"})
-        main.app.state.extraction_status["state"] = "idle"
+        main.app.state.jobs.status("extraction")["state"] = "idle"
         self.assertEqual(response.status_code, 409)
         self.assertIn("Text Extraction", response.json()["detail"])
 

@@ -599,3 +599,106 @@ class PromptsPageTest(SimpleTestCase):
         self.backend()
         response = self.client.get(reverse("prompt_set", args=["colour"]))
         self.assertEqual(response.status_code, 404)
+        response = self.client.get(reverse("prompt_set", args=["colour"]))
+        self.assertEqual(response.status_code, 404)
+
+
+CORPUS_RUN = {
+    **RUN,
+    "id": "c1",
+    "scope": "corpus",
+    "dois": ["10.1/a", "10.1/b"],
+    "not_covered": ["10.1/c"],
+}
+CORPUS = {
+    "documents": 3,
+    "readiness": {"ocr": {"extracted": 2, "indexed": 1}},
+    "problems": [
+        {
+            "doi": "10.1/c",
+            "rendition": "ocr",
+            "stage": "extraction",
+            "state": "failed",
+            "error": "OCR server down",
+        }
+    ],
+    "index_error": None,
+    "runs": [CORPUS_RUN],
+    "latest_run_ids": ["c1"],
+}
+
+
+class CorpusPageTest(SimpleTestCase):
+    def backend(self, overrides=None):
+        routes = {
+            ("GET", "/corpus"): (200, CORPUS),
+            ("GET", "/pipeline/status"): (200, {"state": "idle"}),
+            ("GET", "/analysis/status"): (200, {"state": "idle"}),
+            ("POST", "/pipeline"): (
+                202,
+                {
+                    "status": "started",
+                    "pipeline_id": "p9",
+                    "dois": ["a", "b", "c"],
+                    "missing_pdfs": [],
+                },
+            ),
+            ("POST", "/corpus/export"): (200, "doi,in_ground_truth\n"),
+        }
+        routes.update(overrides or {})
+        self.calls = []
+        target = patch.object(analysis_views.httpx, "Client", FakeBackend(routes, self.calls))
+        target.start()
+        self.addCleanup(target.stop)
+
+    def test_page_shows_corpus_runs_and_problems(self):
+        self.backend()
+        response = self.client.get(reverse("corpus"))
+        self.assertContains(response, "Corpus Analysis")
+        self.assertContains(response, 'class="active">Corpus</a>')
+        self.assertContains(response, "2 extracted · 1 indexed")
+        self.assertContains(response, reverse("analysis_run", args=["c1"]))
+        self.assertContains(response, "latest")
+        self.assertContains(response, 'title="10.1/c"')
+        self.assertContains(response, "OCR server down")
+        self.assertContains(response, "Reporting Matrix CSV")
+        self.assertNotContains(response, 'name="dois"')
+        self.assertNotContains(response, 'name="benchmark"')
+
+    def test_start_sends_corpus_scope_without_benchmark(self):
+        self.backend()
+        response = self.client.post(
+            reverse("corpus"),
+            {"action": "start_pipeline", "methods": ["prompted", "retrieval"], "dois": "10.1/x"},
+        )
+        self.assertRedirects(response, reverse("corpus"), fetch_redirect_response=False)
+        body = next(c for c in self.calls if c[1] == "/pipeline")[2]
+        self.assertEqual(body["scope"], "corpus")
+        self.assertFalse(body["benchmark"])
+        self.assertNotIn("dois", body)
+        self.assertContains(
+            self.client.get(reverse("corpus")), "Corpus Analysis p9 started for 3 Documents."
+        )
+
+    def test_backend_down_shows_error(self):
+        self.backend({("GET", "/corpus"): (502, {"detail": "Neo4j down"})})
+        self.assertContains(self.client.get(reverse("corpus")), "Neo4j down")
+
+    def test_exports_are_proxied(self):
+        self.backend()
+        response = self.client.get(reverse("corpus_export") + "?format=matrix&run_ids=c1")
+        self.assertEqual(response["Content-Type"], "text/csv; charset=utf-8")
+        self.assertIn("reporting_matrix.csv", response["Content-Disposition"])
+        self.assertEqual(
+            self.calls[-1], ("POST", "/corpus/export?format=matrix.csv", {"run_ids": ["c1"]})
+        )
+        response = self.client.get(reverse("corpus_export") + "?format=findings")
+        self.assertIn("corpus_findings.csv", response["Content-Disposition"])
+        self.assertEqual(
+            self.calls[-1], ("POST", "/corpus/export?format=findings.csv", {"run_ids": None})
+        )
+
+    def test_analysis_page_shows_run_scope(self):
+        self.backend({("GET", "/analysis/runs"): (200, {"runs": [CORPUS_RUN], "count": 1})})
+        response = self.client.get(reverse("analysis"))
+        self.assertContains(response, "<td>corpus</td>", html=False)

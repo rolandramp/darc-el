@@ -19,6 +19,7 @@ from core.property_analysis import (
     AnalysisRunRequest,
     FindingOutcome,
     Property,
+    RunScope,
     StoredFinding,
     finding_key,
 )
@@ -70,7 +71,8 @@ class AnalysisRunService:
         self.methods.check(request.method)
         properties = list(dict.fromkeys(request.properties))
         prompt_sets = load_prompt_sets(self.prompts_dir, properties)
-        dois = self._documents(request)
+        scope = self._scope(request)
+        dois = self._documents(request, scope)
         if not dois:
             raise ValueError(
                 f"no Documents to analyse: none has a {request.rendition.value} Rendition"
@@ -85,18 +87,27 @@ class AnalysisRunService:
             properties=properties,
             prompt_versions={prop: prompt_sets[prop].version_tag() for prop in properties},
             dois=dois,
+            scope=scope,
             started_at=_now_iso(),
             message="Run planned.",
         )
         return run, prompt_sets, asker
 
-    def _documents(self, request: AnalysisRunRequest) -> list[str]:
+    def _scope(self, request: AnalysisRunRequest) -> RunScope:
+        if request.scope is not None:
+            return request.scope
+        if request.dois:
+            return "custom"
+        return "corpus" if self.ground_truth is None else "ground_truth"
+
+    def _documents(self, request: AnalysisRunRequest, scope: RunScope) -> list[str]:
+        """The DOIs given, or every Document of the scope that has the Rendition."""
         if request.dois:
             return list(dict.fromkeys(normalize_doi(doi) for doi in request.dois))
         available = self.renditions.available(request.rendition)
-        if self.ground_truth is None:
-            return sorted(available)
-        return [doi for doi in self.ground_truth.dois() if doi in available]
+        if scope == "ground_truth" and self.ground_truth is not None:
+            return [doi for doi in self.ground_truth.dois() if doi in available]
+        return sorted(available)
 
     # -- execution --------------------------------------------------------
 

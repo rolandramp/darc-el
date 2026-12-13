@@ -223,6 +223,11 @@ class StoredFinding(PropertyFinding):
     created_at: str = ""
 
 
+# Which Documents a run was asked to cover: the whole Corpus, the Ground Truth
+# Documents, or a list of DOIs given by hand.
+RunScope = Literal["corpus", "ground_truth", "custom"]
+
+
 class AnalysisRunRequest(BaseModel):
     method: AnalysisMethod = AnalysisMethod.PROMPTED
     rendition: Rendition = Rendition.OCR
@@ -230,7 +235,16 @@ class AnalysisRunRequest(BaseModel):
     properties: list[Property] = Field(default_factory=lambda: list(Property), min_length=1)
     dois: list[str] | None = Field(
         default=None,
-        description="Documents to analyse; empty = every Ground Truth Document with this Rendition.",
+        description=(
+            "Documents to analyse; empty = every Document with this Rendition in the scope."
+        ),
+    )
+    scope: RunScope | None = Field(
+        default=None,
+        description=(
+            "corpus: every Document; ground_truth: the Ground Truth Documents; custom: the DOIs "
+            "given. Empty = custom when DOIs are given, otherwise ground_truth."
+        ),
     )
     overwrite: bool = Field(
         default=False, description="Ask the model again even when a matching Finding is stored."
@@ -261,6 +275,9 @@ class AnalysisRun(BaseModel):
     properties: list[Property]
     prompt_versions: dict[Property, str]
     dois: list[str]
+    scope: RunScope | None = Field(
+        default=None, description="None for runs recorded before scopes were stored."
+    )
     state: RunState = "running"
     message: str = ""
     started_at: str
