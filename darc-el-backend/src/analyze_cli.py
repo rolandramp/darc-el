@@ -276,7 +276,7 @@ def cmd_documents(args: argparse.Namespace, workspace) -> int:
 
 
 def cmd_trial(args: argparse.Namespace, workspace) -> int:
-    from service.prompt_trial_service import PromptTrialRequest, format_trial
+    from analysis import PromptTrialRequest, format_trial
     from vocabulary import AnalysisMethod, Property, Rendition
 
     try:

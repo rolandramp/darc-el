@@ -7,10 +7,11 @@ from typing import Any
 from corpus import RenditionStore
 from indexing import ChunkStore, RenditionIndexService
 from infra.errors import NotConfigured
-from service.prompted_method import PromptedMethod
-from service.property_asker import PropertyAsker
-from service.retrieval_method import DEFAULT_TOP_K, RetrievalMethod, retrieval_settings
 from vocabulary import AnalysisMethod
+
+from .asker import PropertyAsker
+from .prompted import PromptedMethod
+from .retrieval import DEFAULT_TOP_K, RetrievalMethod, retrieval_settings
 
 PROMPTED_SETTINGS = "pages;back_matter_cut"
 

@@ -15,11 +15,12 @@ from core.property_analysis import (
 from corpus import Page, RenditionDocument, RenditionStore
 from indexing import RetrievedChunk
 from pydantic import BaseModel, Field
-from service.evidence import EvidenceChecker
-from service.prompt_set_service import PromptSet
-from service.property_asker import AskError, PropertyAsker
-from service.units import normalize_value
 from vocabulary import Property, Rendition
+
+from .asker import AskError, PropertyAsker
+from .evidence import EvidenceChecker
+from .prompt_sets import PromptSet
+from .units import normalize_value
 
 
 class PageOutcome(BaseModel):

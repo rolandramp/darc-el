@@ -51,7 +51,7 @@ class FakeModels:
         self.default_model = default_model
 
     def asker(self, model: str | None) -> Any:
-        from service.property_asker import PropertyAsker
+        from analysis import PropertyAsker
 
         return PropertyAsker(self.client, model or self.default_model, retries=0)
 

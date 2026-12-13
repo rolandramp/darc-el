@@ -34,6 +34,7 @@ app = FastAPI(title="DARC-EL Service API", version=backend_version(), lifespan=l
 
 def routers() -> list[APIRouter]:
     """Every router the server offers; each slice adds its own here."""
+    from analysis.routes import router as analysis_routes  # type: ignore[import-not-found]
     from api.routes import router as old_routes  # type: ignore[import-not-found]
     from corpus.routes import router as corpus_routes  # type: ignore[import-not-found]
     from indexing.routes import router as indexing_routes  # type: ignore[import-not-found]
@@ -42,7 +43,14 @@ def routers() -> list[APIRouter]:
         router as text_extraction_routes,
     )
 
-    return [infra_routes, corpus_routes, text_extraction_routes, indexing_routes, old_routes]
+    return [
+        infra_routes,
+        corpus_routes,
+        text_extraction_routes,
+        indexing_routes,
+        analysis_routes,
+        old_routes,
+    ]
 
 
 def configure_app(app: FastAPI) -> None:

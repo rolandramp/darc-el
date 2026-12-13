@@ -14,8 +14,9 @@ from core.property_analysis import (
 )
 from infra.completion_text import extract_completion_text
 from pydantic import ValidationError
-from service.prompt_set_service import PromptSet
 from vocabulary import Property
+
+from .prompt_sets import PromptSet
 
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
 _NULLABLE_STRING = {"type": ["string", "null"]}

@@ -13,6 +13,15 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
+from analysis import (
+    AskError,
+    MethodBuilder,
+    PromptedMethod,
+    PromptSet,
+    PropertyAsker,
+    RetrievalMethod,
+    load_prompt_sets,
+)
 from core.property_analysis import (
     AnalysisRun,
     AnalysisRunRequest,
@@ -23,13 +32,8 @@ from core.property_analysis import (
 )
 from corpus import RenditionStore
 from infra.doi import normalize_doi
-from service.analysis_methods import MethodBuilder
 from service.analysis_store import AnalysisStore
 from service.ground_truth_service import GroundTruth
-from service.prompt_set_service import PromptSet, load_prompt_sets
-from service.prompted_method import PromptedMethod
-from service.property_asker import AskError, PropertyAsker
-from service.retrieval_method import RetrievalMethod
 from vocabulary import Property
 
 # Problems with one Document x Property; the run goes on. Anything else (model or

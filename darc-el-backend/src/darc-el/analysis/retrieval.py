@@ -12,10 +12,11 @@ from typing import Any
 
 from corpus import RenditionStore
 from indexing import ChunkStore, RenditionIndexService, RetrievedChunk
-from service.prompt_set_service import PromptSet
-from service.prompted_method import MethodResult, answer_to_finding
-from service.property_asker import PropertyAsker
 from vocabulary import Rendition
+
+from .asker import PropertyAsker
+from .prompt_sets import PromptSet
+from .prompted import MethodResult, answer_to_finding
 
 DEFAULT_TOP_K = 8
 

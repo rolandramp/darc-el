@@ -14,12 +14,13 @@ from corpus import RenditionStore
 from indexing import RetrievedChunk
 from infra.doi import normalize_doi
 from pydantic import BaseModel, Field
-from service.analysis_methods import MethodBuilder
 from service.ground_truth_service import ExpectedFinding, GroundTruth
-from service.prompt_set_service import load_prompt_sets
-from service.prompted_method import PageOutcome
-from service.property_asker import PropertyAsker
 from vocabulary import AnalysisMethod, Property, Rendition
+
+from .asker import PropertyAsker
+from .methods import MethodBuilder
+from .prompt_sets import load_prompt_sets
+from .prompted import PageOutcome
 
 
 class PromptTrialRequest(BaseModel):

@@ -3,8 +3,7 @@ import unittest
 from pathlib import Path
 
 import yaml
-from pydantic import ValidationError
-from service.prompt_set_service import (
+from analysis import (
     PromptSet,
     PromptSetConflict,
     excluded_dois,
@@ -13,6 +12,7 @@ from service.prompt_set_service import (
     read_prompt_set_file,
     save_prompt_set_file,
 )
+from pydantic import ValidationError
 from vocabulary import Property
 
 from tests.paths import REPO_ROOT

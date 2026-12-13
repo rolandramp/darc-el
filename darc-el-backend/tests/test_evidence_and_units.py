@@ -1,7 +1,6 @@
 import unittest
 
-from service.evidence import EvidenceChecker, quote_in_text
-from service.units import normalize_value
+from analysis import EvidenceChecker, normalize_value, quote_in_text
 from vocabulary import Quantity
 
 

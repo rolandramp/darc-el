@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 import yaml
+from analysis import PropertyAsker
 from core.property_analysis import AnalysisRunRequest
 from corpus import RenditionStore
 from service.analysis_run_service import AnalysisRunService
@@ -16,7 +17,6 @@ from service.neo4j_analysis_store import (
     node_to_run,
     run_to_node,
 )
-from service.property_asker import PropertyAsker
 from vocabulary import AnalysisMethod, Property, Rendition
 
 from tests.fakes import FakeChatClient, last_passage, markdown

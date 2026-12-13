@@ -1,12 +1,12 @@
 import json
 import unittest
 
-from service.prompt_set_service import load_prompt_sets
-from service.property_asker import (
+from analysis import (
     AskError,
     PropertyAsker,
     answer_schema,
     build_messages,
+    load_prompt_sets,
     parse_answer,
 )
 from vocabulary import Property, Quantity

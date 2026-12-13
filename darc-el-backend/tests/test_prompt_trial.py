@@ -4,15 +4,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 import api
+from analysis import (
+    PromptTrialRequest,
+    PromptTrialService,
+    PropertyAsker,
+    format_trial,
+)
 from corpus import RenditionStore
 from fastapi.testclient import TestClient
 from service.ground_truth_service import parse_ground_truth_rows
-from service.prompt_trial_service import (
-    PromptTrialRequest,
-    PromptTrialService,
-    format_trial,
-)
-from service.property_asker import PropertyAsker
 from vocabulary import AnalysisMethod, Property, Rendition
 from workspace import MemoryStorage, Workspace
 

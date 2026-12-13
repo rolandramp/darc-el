@@ -13,6 +13,14 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
+from analysis import (
+    MethodBuilder,
+    PromptTrialService,
+    PropertyAsker,
+    excluded_dois,
+    load_prompt_sets,
+    resolve_prompts_dir,
+)
 from corpus import (
     EXTRACTION_OUTPUT_ROOT_ENV,
     EXTRACTION_SOURCE_ROOT_ENV,
@@ -22,7 +30,6 @@ from corpus import (
 from indexing import ChunkStore, InMemoryChunkStore, RenditionIndexService
 from infra.doi import load_doi_overrides, resolve_doi_overrides_path
 from infra.errors import NotConfigured
-from service.analysis_methods import MethodBuilder
 from service.analysis_run_service import AnalysisRunService
 from service.analysis_store import AnalysisStore, InMemoryAnalysisStore
 from service.benchmark_service import BenchmarkService
@@ -33,9 +40,6 @@ from service.ground_truth_service import (
     resolve_ground_truth_path,
 )
 from service.pipeline_service import PipelineService
-from service.prompt_set_service import excluded_dois, load_prompt_sets, resolve_prompts_dir
-from service.prompt_trial_service import PromptTrialService
-from service.property_asker import PropertyAsker
 from text_extraction import ExtractionMethod, MarkdownExtractionService, TextExtractionOutcomes
 
 if TYPE_CHECKING:
@@ -331,17 +335,24 @@ class Workspace:
         if retrieval is False:
             return MethodBuilder(self.renditions())
         try:
-            embedder = self.models.embedder()
-            chunks = self.chunk_store()
-        except ValueError as exc:
+            embedder, chunks = self._retrieval_inputs()
+        except NotConfigured:
             if retrieval:
-                raise NotConfigured(str(exc)) from exc
+                raise
             return MethodBuilder(self.renditions())
         return MethodBuilder(self.renditions(), embedder=embedder, chunks=chunks)
 
+    def _retrieval_inputs(self) -> tuple[Any, ChunkStore]:
+        """The embedding model and the chunk store. NotConfigured when either is not set up."""
+        try:
+            return self.models.embedder(), self.chunk_store()
+        except ValueError as exc:
+            raise NotConfigured(str(exc)) from exc
+
     def indexer(self) -> RenditionIndexService:
         """Indexing's indexer. NotConfigured without an embedding model or a chunk store."""
-        return self.methods(retrieval=True).indexer()
+        embedder, chunks = self._retrieval_inputs()
+        return RenditionIndexService(self.renditions(), embedder, chunks)
 
     def prompt_trial_service(self, retrieval: bool | None = None) -> PromptTrialService:
         return PromptTrialService(
