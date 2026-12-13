@@ -14,6 +14,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from analysis import (
+    AnalysisRunService,
+    AnalysisStore,
+    InMemoryAnalysisStore,
     MethodBuilder,
     PromptTrialService,
     PropertyAsker,
@@ -30,8 +33,6 @@ from corpus import (
 from indexing import ChunkStore, InMemoryChunkStore, RenditionIndexService
 from infra.doi import load_doi_overrides, resolve_doi_overrides_path
 from infra.errors import NotConfigured
-from service.analysis_run_service import AnalysisRunService
-from service.analysis_store import AnalysisStore, InMemoryAnalysisStore
 from service.benchmark_service import BenchmarkService
 from service.ground_truth_service import (
     GroundTruth,
@@ -165,7 +166,7 @@ class Neo4jStorage:
             raise NotConfigured(str(exc)) from exc
 
     def analysis_store(self, doi_overrides: Mapping[str, str]) -> AnalysisStore:
-        from service.neo4j_analysis_store import Neo4jAnalysisStore
+        from analysis import Neo4jAnalysisStore
 
         return Neo4jAnalysisStore(self._connect(doi_overrides))
 

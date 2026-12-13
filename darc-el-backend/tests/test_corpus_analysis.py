@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import api
+from analysis import InMemoryAnalysisStore
 from core.property_analysis import (
     AnalysisRun,
     AnalysisRunRequest,
@@ -24,7 +25,6 @@ from corpus import (
 )
 from fastapi.testclient import TestClient
 from indexing import InMemoryChunkStore, RenditionChunk
-from service.analysis_store import InMemoryAnalysisStore
 from service.corpus_analysis import (
     combined_findings_csv,
     latest_corpus_run_ids,

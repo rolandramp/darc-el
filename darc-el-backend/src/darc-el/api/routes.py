@@ -5,7 +5,8 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
-from core.property_analysis import AnalysisRun, AnalysisRunRequest, FindingOutcome
+from analysis import run_payload
+from core.property_analysis import AnalysisRun
 from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse
 from infra.background_operations import (
@@ -15,7 +16,6 @@ from infra.background_operations import (
 )
 from infra.errors import NotFound, upstream
 from pydantic import BaseModel, Field
-from service.analysis_store import AnalysisStore
 from service.benchmark_service import (
     documents_to_csv,
     rows_to_csv,
@@ -28,7 +28,6 @@ from service.corpus_analysis import (
     readiness,
     reporting_matrix,
 )
-from service.finding_export import findings_to_csv
 from service.ground_truth_service import MAX_UPLOAD_BYTES, XLSX_MEDIA_TYPE
 from service.pipeline_service import (
     PipelineEvents,
@@ -256,157 +255,6 @@ async def _launch(
     return await _operations(request).launch(kind, request.app.state.workspace, setup)
 
 
-def _run_payload(run: AnalysisRun, with_outcomes: bool = True) -> dict[str, Any]:
-    payload = run.model_dump(mode="json", exclude=None if with_outcomes else {"outcomes"})
-    payload["summary"] = run.summary()
-    return payload
-
-
-@router.post(
-    "/analysis/runs",
-    summary="Start an Analysis Run",
-    description=(
-        "Runs one Analysis Method over Documents x Properties in the background and stores the "
-        "Property Findings in Neo4j. Findings already stored for the same Document, Property, "
-        "method, Rendition, model and Prompt Set version are reused unless `overwrite` is true. "
-        "Poll GET /analysis/status for progress."
-    ),
-    response_description="The planned run.",
-    responses={
-        400: {"description": "No Documents, or invalid Prompt Set."},
-        404: {"description": "A Prompt Set file is missing."},
-        409: {"description": "An Analysis Run or another job is running."},
-        502: {
-            "description": "Neo4j or the chat model could not be set up, or the retrieval "
-            "method is not configured."
-        },
-    },
-)
-async def start_analysis_run(request: Request, payload: AnalysisRunRequest) -> dict[str, Any]:
-    def setup(workspace: Workspace) -> Launch:
-        with upstream("Analysis Run setup", invalid_request=True):
-            service = workspace.analysis_run_service()
-            run, prompt_sets, asker = service.plan(payload)
-
-        def work(operation: Operation) -> dict[str, Any]:
-            def on_progress(current: AnalysisRun, outcome: FindingOutcome) -> None:
-                operation.progress(
-                    outcome.model_dump(mode="json"),
-                    done=len(current.outcomes),
-                    total=current.total,
-                    current=f"{outcome.doi}:{outcome.property.value}",
-                )
-
-            finished = service.execute(
-                run, prompt_sets, asker, payload.overwrite, on_progress, operation.cancelled
-            )
-            return {
-                "state": finished.state,
-                "summary": finished.summary(),
-                "message": finished.message,
-            }
-
-        return Launch(
-            work,
-            fields={
-                "run_id": run.id,
-                "started_at": run.started_at,
-                "method": run.method.value,
-                "rendition": run.rendition.value,
-                "model": run.model,
-                "done": 0,
-                "total": run.total,
-                "recent": [],
-                "summary": None,
-            },
-            message="Analysis Run started.",
-            reply={"status": "started", "run": _run_payload(run)},
-        )
-
-    return await _launch(request, "analysis", setup)
-
-
-@router.get(
-    "/analysis/status",
-    summary="Get Analysis Run status",
-    description="Progress of the current or last Analysis Run.",
-)
-def analysis_status(request: Request) -> dict[str, Any]:
-    return dict(_operations(request).status("analysis"))
-
-
-@router.post(
-    "/analysis/runs/cancel",
-    summary="Cancel the running Analysis Run",
-    description="Stops the run after the Finding it is working on; stored Findings are kept.",
-    responses={409: {"description": "No Analysis Run is running."}},
-)
-def cancel_analysis_run(request: Request) -> dict[str, Any]:
-    _operations(request).cancel("analysis")
-    return {"status": "cancelling", "run_id": _operations(request).status("analysis").get("run_id")}
-
-
-def _require_run(store: AnalysisStore, run_id: str) -> AnalysisRun:
-    run = store.get_run(run_id)
-    if run is None:
-        raise NotFound(f"No Analysis Run with id {run_id}")
-    return run
-
-
-def _run_with_findings(store: AnalysisStore, run_id: str) -> tuple[AnalysisRun, list[Any]]:
-    return _require_run(store, run_id), store.run_findings(run_id)
-
-
-@router.get("/analysis/runs", summary="List Analysis Runs", description="Newest first.")
-def list_analysis_runs(request: Request) -> dict[str, Any]:
-    with _workspace(request) as workspace, upstream("Analysis store"):
-        runs = workspace.analysis_store().list_runs()
-    return {"runs": [_run_payload(run, with_outcomes=False) for run in runs], "count": len(runs)}
-
-
-@router.get(
-    "/analysis/runs/{run_id}",
-    summary="Get an Analysis Run",
-    description="The run with the outcome of every Document x Property.",
-    responses={404: {"description": "Unknown run."}},
-)
-def get_analysis_run(request: Request, run_id: str) -> dict[str, Any]:
-    with _workspace(request) as workspace, upstream("Analysis store"):
-        return _run_payload(_require_run(workspace.analysis_store(), run_id))
-
-
-@router.get(
-    "/analysis/runs/{run_id}/findings",
-    summary="Get a run's Property Findings",
-    responses={404: {"description": "Unknown run."}},
-)
-def get_analysis_run_findings(request: Request, run_id: str) -> dict[str, Any]:
-    with _workspace(request) as workspace, upstream("Analysis store"):
-        run, findings = _run_with_findings(workspace.analysis_store(), run_id)
-    return {
-        "run": _run_payload(run, with_outcomes=False),
-        "findings": [finding.model_dump(mode="json") for finding in findings],
-        "count": len(findings),
-    }
-
-
-@router.get(
-    "/analysis/runs/{run_id}/findings.csv",
-    summary="Download a run's Property Findings as CSV",
-    description="One row per value (or per statement, or per Finding without either).",
-    response_class=Response,
-    responses={404: {"description": "Unknown run."}},
-)
-def get_analysis_run_findings_csv(request: Request, run_id: str) -> Response:
-    with _workspace(request) as workspace, upstream("Analysis store"):
-        run, findings = _run_with_findings(workspace.analysis_store(), run_id)
-    return Response(
-        content=findings_to_csv(run, findings),
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="findings_{run_id}.csv"'},
-    )
-
-
 class BenchmarkRequest(BaseModel):
     run_ids: list[str] | None = Field(
         default=None,
@@ -598,7 +446,7 @@ def corpus_overview(request: Request) -> dict[str, Any]:
     runs = [run for run in all_runs if run.scope == "corpus"]
     payloads = []
     for run in runs:
-        payload = _run_payload(run, with_outcomes=False)
+        payload = run_payload(run, with_outcomes=False)
         payload["not_covered"] = not_covered(run, corpus_dois)
         payloads.append(payload)
     return {

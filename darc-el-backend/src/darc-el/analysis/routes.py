@@ -1,21 +1,26 @@
-"""HTTP routes of Analysis: Prompt Trials, and listing, reading and saving the Prompt Sets."""
+"""HTTP routes of Analysis: Prompt Trials, listing, reading and saving the Prompt Sets, and
+Analysis Runs (start, status, cancel, list, read, and their Findings as JSON and CSV)."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from fastapi import APIRouter, HTTPException, Request
+from core.property_analysis import AnalysisRun, AnalysisRunRequest
+from fastapi import APIRouter, HTTPException, Request, Response
 from infra.errors import NotFound, upstream
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
 from vocabulary import Property
 
+from .export import findings_to_csv
+from .operation import KIND, run_payload, start
 from .prompt_sets import (
     PromptSetFile,
     read_prompt_set_file,
     resolve_prompts_dir,
     save_prompt_set_file,
 )
+from .store import AnalysisStore
 from .trial import PromptTrialRequest
 
 if TYPE_CHECKING:
@@ -148,3 +153,113 @@ def save_prompt_set(prop: Property, payload: PromptSetSave) -> dict[str, Any]:
             detail=f"cannot write the Prompt Set (is config/prompts mounted read-only?): {exc}",
         ) from exc
     return _prompt_set_detail(saved) | {"previous_version_tag": previous.version_tag}
+
+
+# -- Analysis Runs ------------------------------------------------------------------------------
+
+
+@router.post(
+    "/analysis/runs",
+    summary="Start an Analysis Run",
+    description=(
+        "Runs one Analysis Method over Documents x Properties in the background and stores the "
+        "Property Findings in Neo4j. Findings already stored for the same Document, Property, "
+        "method, Rendition, model and Prompt Set version are reused unless `overwrite` is true. "
+        "Poll GET /analysis/status for progress."
+    ),
+    response_description="The planned run.",
+    responses={
+        400: {"description": "No Documents, or invalid Prompt Set."},
+        404: {"description": "A Prompt Set file is missing."},
+        409: {"description": "An Analysis Run or another job is running."},
+        502: {
+            "description": "Neo4j or the chat model could not be set up, or the retrieval "
+            "method is not configured."
+        },
+    },
+)
+async def start_analysis_run(request: Request, payload: AnalysisRunRequest) -> dict[str, Any]:
+    state = request.app.state
+    return await state.operations.launch(KIND, state.workspace, start(payload))
+
+
+@router.get(
+    "/analysis/status",
+    summary="Get Analysis Run status",
+    description="Progress of the current or last Analysis Run.",
+)
+def analysis_status(request: Request) -> dict[str, Any]:
+    return dict(request.app.state.operations.status(KIND))
+
+
+@router.post(
+    "/analysis/runs/cancel",
+    summary="Cancel the running Analysis Run",
+    description="Stops the run after the Finding it is working on; stored Findings are kept.",
+    responses={409: {"description": "No Analysis Run is running."}},
+)
+def cancel_analysis_run(request: Request) -> dict[str, Any]:
+    operations = request.app.state.operations
+    operations.cancel(KIND)
+    return {"status": "cancelling", "run_id": operations.status(KIND).get("run_id")}
+
+
+def _require_run(store: AnalysisStore, run_id: str) -> AnalysisRun:
+    run = store.get_run(run_id)
+    if run is None:
+        raise NotFound(f"No Analysis Run with id {run_id}")
+    return run
+
+
+def _run_with_findings(store: AnalysisStore, run_id: str) -> tuple[AnalysisRun, list[Any]]:
+    return _require_run(store, run_id), store.run_findings(run_id)
+
+
+@router.get("/analysis/runs", summary="List Analysis Runs", description="Newest first.")
+def list_analysis_runs(request: Request) -> dict[str, Any]:
+    with _workspace(request) as workspace, upstream("Analysis store"):
+        runs = workspace.analysis_store().list_runs()
+    return {"runs": [run_payload(run, with_outcomes=False) for run in runs], "count": len(runs)}
+
+
+@router.get(
+    "/analysis/runs/{run_id}",
+    summary="Get an Analysis Run",
+    description="The run with the outcome of every Document x Property.",
+    responses={404: {"description": "Unknown run."}},
+)
+def get_analysis_run(request: Request, run_id: str) -> dict[str, Any]:
+    with _workspace(request) as workspace, upstream("Analysis store"):
+        return run_payload(_require_run(workspace.analysis_store(), run_id))
+
+
+@router.get(
+    "/analysis/runs/{run_id}/findings",
+    summary="Get a run's Property Findings",
+    responses={404: {"description": "Unknown run."}},
+)
+def get_analysis_run_findings(request: Request, run_id: str) -> dict[str, Any]:
+    with _workspace(request) as workspace, upstream("Analysis store"):
+        run, findings = _run_with_findings(workspace.analysis_store(), run_id)
+    return {
+        "run": run_payload(run, with_outcomes=False),
+        "findings": [finding.model_dump(mode="json") for finding in findings],
+        "count": len(findings),
+    }
+
+
+@router.get(
+    "/analysis/runs/{run_id}/findings.csv",
+    summary="Download a run's Property Findings as CSV",
+    description="One row per value (or per statement, or per Finding without either).",
+    response_class=Response,
+    responses={404: {"description": "Unknown run."}},
+)
+def get_analysis_run_findings_csv(request: Request, run_id: str) -> Response:
+    with _workspace(request) as workspace, upstream("Analysis store"):
+        run, findings = _run_with_findings(workspace.analysis_store(), run_id)
+    return Response(
+        content=findings_to_csv(run, findings),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="findings_{run_id}.csv"'},
+    )

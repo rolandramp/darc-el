@@ -4,9 +4,9 @@ from pathlib import Path
 from unittest.mock import patch
 
 import api
+from analysis import InMemoryAnalysisStore
 from core.property_analysis import AnalysisRun, Evidence, PropertyValue, Statement, StoredFinding
 from fastapi.testclient import TestClient
-from service.analysis_store import InMemoryAnalysisStore
 from service.benchmark_service import (
     BenchmarkService,
     documents_to_csv,

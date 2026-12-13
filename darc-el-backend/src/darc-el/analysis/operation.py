@@ -1,0 +1,90 @@
+"""An Analysis Run as a Background Operation.
+
+`start(request)` returns the setup step. Given a Workspace, the setup builds the run service and
+plans the run (Documents, Prompt Set versions, model), then returns the launch description: the
+work, its first status fields, the start message and the reply. The work executes the run and
+reports each Finding through the operation interface, so the server's runner, the CLI's printing
+operation and a test's recording fake all run it.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any, Protocol
+
+from core.property_analysis import AnalysisRun, AnalysisRunRequest, FindingOutcome
+from infra.background_operations import Launch, OperationInterface
+from infra.errors import upstream
+
+from .runs import AnalysisRunService
+
+KIND = "analysis"
+
+
+class AnalysisWorkspace(Protocol):
+    """What an Analysis Run needs from the Workspace."""
+
+    def analysis_run_service(self, retrieval: bool | None = None) -> AnalysisRunService:
+        """The run service; with `retrieval` True, NotConfigured without the retrieval inputs."""
+        ...
+
+
+def run_payload(run: AnalysisRun, with_outcomes: bool = True) -> dict[str, Any]:
+    """A run as the HTTP interface shows it: its fields and its summary."""
+    payload = run.model_dump(mode="json", exclude=None if with_outcomes else {"outcomes"})
+    payload["summary"] = run.summary()
+    return payload
+
+
+def start(
+    request: AnalysisRunRequest, *, retrieval: bool | None = None
+) -> Callable[[AnalysisWorkspace], Launch]:
+    """The setup step of an Analysis Run for `request`.
+
+    `retrieval` is passed to the Workspace's run service (see `Workspace.methods`). The setup
+    raises ValueError when there is nothing to analyse or a Prompt Set is invalid,
+    FileNotFoundError when a Prompt Set file is missing, NotConfigured when the method is not
+    set up, and Unavailable when the store or the model cannot be set up otherwise.
+    """
+
+    def setup(workspace: AnalysisWorkspace) -> Launch:
+        with upstream("Analysis Run setup", invalid_request=True):
+            service = workspace.analysis_run_service(retrieval)
+            run, prompt_sets, asker = service.plan(request)
+
+        def work(operation: OperationInterface) -> dict[str, Any]:
+            def on_progress(current: AnalysisRun, outcome: FindingOutcome) -> None:
+                operation.progress(
+                    outcome.model_dump(mode="json"),
+                    done=len(current.outcomes),
+                    total=current.total,
+                    current=f"{outcome.doi}:{outcome.property.value}",
+                )
+
+            finished = service.execute(
+                run, prompt_sets, asker, request.overwrite, on_progress, operation.cancelled
+            )
+            return {
+                "state": finished.state,
+                "summary": finished.summary(),
+                "message": finished.message,
+            }
+
+        return Launch(
+            work,
+            fields={
+                "run_id": run.id,
+                "started_at": run.started_at,
+                "method": run.method.value,
+                "rendition": run.rendition.value,
+                "model": run.model,
+                "done": 0,
+                "total": run.total,
+                "recent": [],
+                "summary": None,
+            },
+            message="Analysis Run started.",
+            reply={"status": "started", "run": run_payload(run)},
+        )
+
+    return setup

@@ -4,19 +4,20 @@ import unittest
 from pathlib import Path
 
 import yaml
-from analysis import PropertyAsker
-from core.property_analysis import AnalysisRunRequest
-from corpus import RenditionStore
-from service.analysis_run_service import AnalysisRunService
-from service.analysis_store import InMemoryAnalysisStore
-from service.finding_export import CSV_COLUMNS, findings_to_csv
-from service.ground_truth_service import parse_ground_truth_rows
-from service.neo4j_analysis_store import (
+from analysis import (
+    CSV_COLUMNS,
+    AnalysisRunService,
+    InMemoryAnalysisStore,
+    PropertyAsker,
     finding_to_node,
+    findings_to_csv,
     node_to_finding,
     node_to_run,
     run_to_node,
 )
+from core.property_analysis import AnalysisRunRequest
+from corpus import RenditionStore
+from service.ground_truth_service import parse_ground_truth_rows
 from vocabulary import AnalysisMethod, Property, Rendition
 
 from tests.fakes import FakeChatClient, last_passage, markdown

@@ -13,15 +13,6 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
-from analysis import (
-    AskError,
-    MethodBuilder,
-    PromptedMethod,
-    PromptSet,
-    PropertyAsker,
-    RetrievalMethod,
-    load_prompt_sets,
-)
 from core.property_analysis import (
     AnalysisRun,
     AnalysisRunRequest,
@@ -32,9 +23,15 @@ from core.property_analysis import (
 )
 from corpus import RenditionStore
 from infra.doi import normalize_doi
-from service.analysis_store import AnalysisStore
 from service.ground_truth_service import GroundTruth
-from vocabulary import Property
+from vocabulary import Property, Rendition
+
+from .asker import AskError, PropertyAsker
+from .methods import MethodBuilder
+from .prompt_sets import PromptSet, load_prompt_sets
+from .prompted import PromptedMethod
+from .retrieval import RetrievalMethod
+from .store import AnalysisStore
 
 # Problems with one Document x Property; the run goes on. Anything else (model or
 # database unreachable) fails the run.
@@ -67,6 +64,10 @@ class AnalysisRunService:
         self.methods = methods or MethodBuilder(renditions)
 
     # -- planning ---------------------------------------------------------
+
+    def documents_with(self, rendition: Rendition) -> set[str]:
+        """The DOIs of the Documents that have a Markdown Rendition of this kind."""
+        return set(self.renditions.available(rendition))
 
     def plan(
         self, request: AnalysisRunRequest
@@ -108,7 +109,7 @@ class AnalysisRunService:
         """The DOIs given, or every Document of the scope that has the Rendition."""
         if request.dois:
             return list(dict.fromkeys(normalize_doi(doi) for doi in request.dois))
-        available = self.renditions.available(request.rendition)
+        available = self.documents_with(request.rendition)
         if scope == "ground_truth" and self.ground_truth is not None:
             return [doi for doi in self.ground_truth.dois() if doi in available]
         return sorted(available)

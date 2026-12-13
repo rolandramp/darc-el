@@ -12,10 +12,10 @@ import io
 from collections.abc import Iterable
 from typing import Literal
 
+from analysis import CSV_COLUMNS, finding_rows
 from core.property_analysis import AnalysisRun, StoredFinding
 from corpus import CorpusDocument
 from pydantic import BaseModel, Field
-from service.finding_export import CSV_COLUMNS, finding_rows
 from vocabulary import Property
 
 # A Reporting Matrix cell. Empty: the Document x Property was not analysed in that run.

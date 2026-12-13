@@ -7,6 +7,8 @@ from unittest.mock import patch
 import api
 from analysis import (
     PROMPTED_SETTINGS,
+    AnalysisRunService,
+    InMemoryAnalysisStore,
     MethodBuilder,
     PromptTrialRequest,
     PromptTrialService,
@@ -21,8 +23,6 @@ from corpus import RenditionStore
 from fastapi.testclient import TestClient
 from indexing import InMemoryChunkStore, RenditionChunk, RenditionIndexService, chunk_document
 from infra.neo4j import Neo4jConnection, doi_for_file_name, ensure_schema, reset_applied
-from service.analysis_run_service import AnalysisRunService
-from service.analysis_store import InMemoryAnalysisStore
 from vocabulary import AnalysisMethod, Property, Rendition
 from workspace import MemoryStorage, Workspace
 

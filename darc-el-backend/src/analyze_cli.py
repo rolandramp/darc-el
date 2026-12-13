@@ -312,9 +312,22 @@ def _split(value: str) -> list[str]:
     return [item.strip() for item in value.split(",") if item.strip()]
 
 
+def describe_finding_outcome(outcome: dict) -> str:
+    """One progress line after `[done/total]`, from a Finding outcome of an Analysis Run."""
+    line = f"{outcome['status']:8} {outcome['doi']} {outcome['property']}"
+    if outcome.get("reported") is not None:
+        line += f" reported={outcome['reported']} verified={outcome['verified']}"
+    if outcome.get("duration_s"):
+        line += f" ({outcome['duration_s']:.0f}s)"
+    if outcome.get("error"):
+        line += f"  {outcome['error']}"
+    return line
+
+
 def cmd_run(args: argparse.Namespace, workspace) -> int:
+    import analysis
     from core.property_analysis import AnalysisRunRequest
-    from service.finding_export import findings_to_csv
+    from infra.background_operations import PrintingOperation
     from vocabulary import AnalysisMethod, Property, Rendition
 
     try:
@@ -326,42 +339,24 @@ def cmd_run(args: argparse.Namespace, workspace) -> int:
             dois=_split(args.dois) or None,
             overwrite=args.overwrite,
         )
-        service = workspace.analysis_run_service(
-            retrieval=request.method is AnalysisMethod.RETRIEVAL
+        launch = analysis.start(request, retrieval=request.method is AnalysisMethod.RETRIEVAL)(
+            workspace
         )
-    except ValueError as exc:
-        print(exc, file=sys.stderr)
-        return 2
-    store = service.store
-    try:
-        run, prompt_sets, asker = service.plan(request)
     except (ValueError, FileNotFoundError) as exc:
         print(exc, file=sys.stderr)
         return 2
 
+    planned = launch.reply["run"]
     print(
-        f"run {run.id}: {len(run.dois)} Documents x {len(run.properties)} Properties, "
-        f"{run.method.value}/{run.rendition.value}, {run.model}",
+        f"run {planned['id']}: {len(planned['dois'])} Documents x "
+        f"{len(planned['properties'])} Properties, "
+        f"{planned['method']}/{planned['rendition']}, {planned['model']}",
         flush=True,
     )
-
-    def on_progress(current, outcome) -> None:
-        line = (
-            f"[{len(current.outcomes)}/{current.total}] {outcome.status:8} "
-            f"{outcome.doi} {outcome.property.value}"
-        )
-        if outcome.reported is not None:
-            line += f" reported={outcome.reported} verified={outcome.verified}"
-        if outcome.duration_s:
-            line += f" ({outcome.duration_s:.0f}s)"
-        if outcome.error:
-            line += f"  {outcome.error}"
-        print(line, flush=True)
-
+    store = workspace.analysis_store()
     try:
-        run = service.execute(
-            run, prompt_sets, asker, overwrite=request.overwrite, on_progress=on_progress
-        )
+        launch.work(PrintingOperation(describe_finding_outcome))
+        run = store.get_run(planned["id"])
         findings = store.run_findings(run.id)
     except KeyboardInterrupt:
         print("interrupted: stored Findings are reused by the next run", file=sys.stderr)
@@ -369,8 +364,8 @@ def cmd_run(args: argparse.Namespace, workspace) -> int:
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    (out / f"{run.id}.csv").write_text(findings_to_csv(run, findings), encoding="utf-8")
-    report = run.model_dump(mode="json") | {"summary": run.summary()}
+    (out / f"{run.id}.csv").write_text(analysis.findings_to_csv(run, findings), encoding="utf-8")
+    report = analysis.run_payload(run)
     (out / f"{run.id}.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"{run.state}: {run.message} Findings: {out / (run.id + '.csv')}")
     return 0 if run.state == "completed" and not run.summary()["failed"] else 1
@@ -434,8 +429,8 @@ def cmd_benchmark(args: argparse.Namespace, workspace) -> int:
 
 
 def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
+    from analysis import findings_to_csv
     from service.benchmark_service import documents_to_csv, format_report, rows_to_csv
-    from service.finding_export import findings_to_csv
     from service.pipeline_service import PipelineEvents, PipelineRequest
     from vocabulary import AnalysisMethod, Property, Rendition
 

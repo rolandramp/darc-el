@@ -419,8 +419,7 @@ older Documents their DOI. Deleting a Document also deletes its Findings.
 | `indexing/` | Indexing: Chunk cutting, the embedding model, the indexer, the chunk store (Neo4j and in memory), its Background Operation and `/renditions/index` routes |
 | `core/property_analysis.py` | Findings, runs, Finding keys |
 | `service/ground_truth_service.py` | Reads the Ground Truth sheet |
-| `analysis/` | Analysis: Prompt Sets (loading, checking, saving), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, Prompt Trials, and the `/prompt-sets` and `/analysis/trial` routes |
-| `service/analysis_run_service.py`, `service/neo4j_analysis_store.py` | Runs and stored Findings |
+| `analysis/` | Analysis: Prompt Sets (loading, checking, saving), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |
 | `service/benchmark_service.py` | Scoring |
 | `service/pipeline_service.py` | The full pipeline |
 | `src/extract_cli.py` | The `extract-pdfs` CLI |
