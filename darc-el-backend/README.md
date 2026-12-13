@@ -251,9 +251,6 @@ works:
 | `stability` | test duration (h), cycles, performance or catalyst loss (%) | reported + values |
 | `economic_viability` | a statement about cost, scalability or abundant materials | reported |
 
-The terms used here (Document, Markdown Rendition, Property Finding, Analysis Run, …) are
-defined in [`../GLOSSARY.md`](../GLOSSARY.md).
-
 ### The two Analysis Methods
 
 - **`prompted`**: the Markdown Rendition is read page by page (back matter such as
