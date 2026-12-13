@@ -15,6 +15,7 @@ api_module = importlib.import_module("api")
 ocr_request = importlib.import_module("core.ocr_request")
 main = importlib.import_module("main")
 backend_version = importlib.import_module("core.version").backend_version
+NotConfigured = importlib.import_module("core.errors").NotConfigured
 
 LLM_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "llm_models.yaml"
 
@@ -144,6 +145,29 @@ class MainOrchestrationTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 502)
         self.assertIn("Query embedding failed", response.json()["detail"])
+
+    @patch("main.load_dotenv")
+    def test_search_store_value_error_is_502(self, load_dotenv_mock):
+        self.embedding_service.embed_query.return_value = [0.1, 0.2]
+        document_service = MagicMock()
+        document_service.search_chunks.side_effect = ValueError("vector size mismatch")
+
+        with patch.object(api_routes, "DocumentService", return_value=document_service):
+            with TestClient(main.app) as client:
+                response = client.post("/search", json={"query": "graphs"})
+
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.json()["detail"], "Vector search failed: vector size mismatch")
+
+    @patch("main.load_dotenv")
+    def test_search_without_embedding_model_is_502(self, load_dotenv_mock):
+        self.embedding_service_class.side_effect = NotConfigured("No embedding model configured")
+
+        with TestClient(main.app) as client:
+            response = client.post("/search", json={"query": "graphs"})
+
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.json()["detail"], "No embedding model configured")
 
     @patch("main.load_dotenv")
     def test_llm_status_endpoint_exposes_client_configuration(self, load_dotenv_mock):

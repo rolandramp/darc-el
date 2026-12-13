@@ -1,20 +1,22 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from api.background_operations import (
     BackgroundOperations,
-    NotRunning,
+    Launch,
     Operation,
     OperationBusy,
-    Slot,
 )
+from api.errors import DOMAIN_ERRORS, Unavailable, upstream
 from core.completion_text import extract_completion_text
 from core.doi import normalize_doi
 from core.download_request import DownloadRequest
+from core.errors import NotFound
 from core.extraction import (
     BatchExtractionRequest,
     ExtractionMethod,
@@ -34,7 +36,6 @@ from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 from service.analysis_store import AnalysisStore
 from service.benchmark_service import (
-    BenchmarkReport,
     documents_to_csv,
     rows_to_csv,
 )
@@ -63,7 +64,6 @@ from service.pipeline_service import (
     run_scope,
 )
 from service.prompt_set_service import (
-    PromptSetConflict,
     PromptSetFile,
     read_prompt_set_file,
     resolve_prompts_dir,
@@ -114,10 +114,7 @@ def _inside(root: Path, relative: str, label: str, root_env: str) -> Path:
     """Resolve a client-supplied folder inside a server-configured root, or reject it."""
     candidate = (root / relative.strip()).resolve()
     if not candidate.is_relative_to(root):
-        raise HTTPException(
-            status_code=400,
-            detail=f"{label} must stay inside the configured root ({root_env})",
-        )
+        raise ValueError(f"{label} must stay inside the configured root ({root_env})")
     return candidate
 
 
@@ -161,12 +158,7 @@ def download(
         description="Optional Zotero credentials and output settings.",
     ),
 ) -> dict[str, object]:
-    try:
-        download_service, output_file = ZoteroDownloadService.from_download_request(
-            download_request
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    download_service, output_file = ZoteroDownloadService.from_download_request(download_request)
 
     library_id = download_service.library_id
     library_type = download_service.library_type
@@ -192,7 +184,7 @@ def download(
             updated_at=_now_iso(),
             message=str(exc),
         )
-        raise HTTPException(status_code=502, detail=f"Download failed: {exc}") from exc
+        raise Unavailable(f"Download failed: {exc}") from exc
 
     item_count = len(items)
     _set_download_status(
@@ -248,7 +240,7 @@ def prompt_default_model(
 ) -> dict[str, Any]:
     prompt = prompt_request.prompt.strip()
     if not prompt:
-        raise HTTPException(status_code=400, detail="prompt must not be empty")
+        raise ValueError("prompt must not be empty")
 
     llm_client_service = request.app.state.llm_client_service
     model_name = llm_client_service.default_model
@@ -267,14 +259,10 @@ def prompt_default_model(
     if prompt_request.temperature is not None:
         payload["temperature"] = prompt_request.temperature
 
-    try:
+    with upstream("Default model invocation"):
         client = llm_client_service.get_client(model_name=model_name)
         completion = client.chat.completions.create(**payload)
         response_text = extract_completion_text(completion)
-    except Exception as exc:
-        raise HTTPException(
-            status_code=502, detail=f"Default model invocation failed: {exc}"
-        ) from exc
 
     return {
         "status": "completed",
@@ -319,16 +307,16 @@ def list_documents(request: Request) -> dict[str, Any]:
     summary="Read a Markdown Rendition",
     description="The Markdown file Text Extraction wrote for this Document and Rendition.",
     response_class=PlainTextResponse,
-    responses={404: {"description": "No such Document or Rendition."}},
+    responses={
+        400: {"description": "Not a DOI."},
+        404: {"description": "No such Document or Rendition."},
+    },
 )
 def read_rendition(request: Request, doi: str, rendition: Rendition) -> PlainTextResponse:
-    try:
-        with _workspace(request) as workspace:
-            path = workspace.corpus().rendition_path(doi, rendition)
-    except ValueError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    with _workspace(request) as workspace:
+        path = workspace.corpus().rendition_path(doi, rendition)
     if path is None:
-        raise HTTPException(status_code=404, detail=f"No {rendition.value} Rendition for {doi}")
+        raise NotFound(f"No {rendition.value} Rendition for {doi}")
     return PlainTextResponse(path.read_text(encoding="utf-8"), media_type="text/markdown")
 
 
@@ -341,19 +329,17 @@ def read_rendition(request: Request, doi: str, rendition: Rendition) -> PlainTex
     ),
     response_description="What was removed.",
     responses={
+        400: {"description": "Not a DOI."},
         404: {"description": "No such Document."},
-        409: {"description": "A job is running."},
+        409: {"description": "A Background Operation is running."},
     },
 )
 def delete_document(request: Request, doi: str) -> dict[str, Any]:
     busy = _operations(request).busy()
     if busy:
-        raise HTTPException(status_code=409, detail=f"{busy} is running")
+        raise OperationBusy(f"{busy} is running")
     with _workspace(request) as workspace:
-        try:
-            result = workspace.corpus().delete(doi)
-        except (FileNotFoundError, ValueError) as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        result = workspace.corpus().delete(doi)
         removed, chunk_error = _with_chunk_store(
             workspace, lambda store: store.delete_document(result["doi"])
         )
@@ -383,9 +369,9 @@ async def upload_documents(
     ),
 ) -> dict[str, Any]:
     if not files:
-        raise HTTPException(status_code=400, detail="At least one file is required")
+        raise ValueError("At least one file is required")
     if doi and doi.strip() and len(files) > 1:
-        raise HTTPException(status_code=400, detail="A DOI can only be given for a single file")
+        raise ValueError("A DOI can only be given for a single file")
 
     with _workspace(request) as workspace:
         corpus = workspace.corpus()
@@ -420,11 +406,11 @@ async def upload_documents(
     extraction: dict[str, Any] = {"status": "not_requested"}
     if extract and stored:
         try:
-            extraction = _start_extraction(
+            extraction = await _start_extraction(
                 request, BatchExtractionRequest(methods=extract, dois=stored)
             )
-        except HTTPException as exc:
-            extraction = {"status": "not_started", "reason": exc.detail}
+        except DOMAIN_ERRORS as exc:
+            extraction = {"status": "not_started", "reason": getattr(exc, "detail", str(exc))}
 
     failed = len(files) - len(stored)
     if not stored:
@@ -463,22 +449,17 @@ async def upload_documents(
 async def search_documents(request: Request, search_request: SearchRequest) -> dict[str, Any]:
     query = search_request.query.strip()
     if not query:
-        raise HTTPException(status_code=400, detail="query must not be empty")
+        raise ValueError("query must not be empty")
 
-    try:
+    with upstream("Query embedding"):
         embedding_service = EmbeddingService(
             llm_client_service=request.app.state.llm_client_service
         )
         query_embedding = await run_in_threadpool(embedding_service.embed_query, query)
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Query embedding failed: {exc}") from exc
-
-    try:
+    with upstream("Vector search"):
         results = await run_in_threadpool(
             DocumentService().search_chunks, query_embedding, search_request.top_k
         )
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Vector search failed: {exc}") from exc
 
     return {
         "query": query,
@@ -526,7 +507,7 @@ async def ocr_documents(
     ),
 ) -> dict[str, Any]:
     if not files:
-        raise HTTPException(status_code=400, detail="At least one file is required")
+        raise ValueError("At least one file is required")
 
     if mode == OcrMode.KIE_SCHEMA and not (response_schema or "").strip():
         raise HTTPException(
@@ -603,21 +584,21 @@ async def ocr_documents(
     ),
     response_description="The started job.",
     responses={
-        400: {
-            "description": "A folder escapes its root, the source folder does not exist, "
-            "or a DOI has no PDF."
+        400: {"description": "A folder escapes its root, or a DOI has no PDF."},
+        404: {"description": "The source folder does not exist."},
+        409: {
+            "description": "Text Extraction, Indexing, a pipeline or an Analysis Run is running."
         },
-        409: {"description": "An extraction, Indexing, pipeline or Analysis Run job is running."},
     },
 )
 async def extract_batch(request: Request, payload: BatchExtractionRequest) -> dict[str, Any]:
-    return _start_extraction(request, payload)
+    return await _start_extraction(request, payload)
 
 
-def _start_extraction(request: Request, payload: BatchExtractionRequest) -> dict[str, Any]:
-    """Start a Text Extraction job in the background, or raise the HTTP error that stops it."""
-    with _reserve(request, "extraction") as slot:
-        workspace = _workspace(request)
+async def _start_extraction(request: Request, payload: BatchExtractionRequest) -> dict[str, Any]:
+    """Start Text Extraction as a Background Operation, or raise the error that stops it."""
+
+    def setup(workspace: Workspace) -> Launch:
         source_dir = _inside(
             workspace.source_root, payload.source_dir, "source_dir", EXTRACTION_SOURCE_ROOT_ENV
         )
@@ -625,7 +606,7 @@ def _start_extraction(request: Request, payload: BatchExtractionRequest) -> dict
             workspace.extracted_root, payload.output_dir, "output_dir", EXTRACTION_OUTPUT_ROOT_ENV
         )
         if not source_dir.is_dir():
-            raise HTTPException(status_code=400, detail=f"Source folder not found: {source_dir}")
+            raise FileNotFoundError(f"Source folder not found: {source_dir}")
 
         pdfs: list[Path] | None = None
         if payload.dois:
@@ -635,13 +616,10 @@ def _start_extraction(request: Request, payload: BatchExtractionRequest) -> dict
                 doi_overrides=workspace.doi_overrides,
             )
             available = corpus.pdfs()
-            try:
-                wanted = list(dict.fromkeys(normalize_doi(d) for d in payload.dois))
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            wanted = list(dict.fromkeys(normalize_doi(d) for d in payload.dois))
             unknown = [doi for doi in wanted if doi not in available]
             if unknown:
-                raise HTTPException(status_code=400, detail=f"No PDF for: {', '.join(unknown)}")
+                raise ValueError(f"No PDF for: {', '.join(unknown)}")
             pdfs = [available[doi] for doi in wanted]
 
         service = workspace.text_extraction_service(payload.methods)
@@ -674,7 +652,7 @@ def _start_extraction(request: Request, payload: BatchExtractionRequest) -> dict
                 ),
             }
 
-        slot.start(
+        return Launch(
             work,
             fields={
                 "source_dir": str(source_dir),
@@ -688,16 +666,17 @@ def _start_extraction(request: Request, payload: BatchExtractionRequest) -> dict
                 "summary": None,
             },
             message="Extraction started.",
-            cleanup=[workspace.close],
+            reply={
+                "status": "started",
+                "source_dir": str(source_dir),
+                "output_dir": str(output_dir),
+                "methods": methods,
+                "dois": payload.dois,
+                "overwrite": payload.overwrite,
+            },
         )
-    return {
-        "status": "started",
-        "source_dir": str(source_dir),
-        "output_dir": str(output_dir),
-        "methods": methods,
-        "dois": payload.dois,
-        "overwrite": payload.overwrite,
-    }
+
+    return await _launch(request, "extraction", setup)
 
 
 @router.get(
@@ -714,12 +693,11 @@ def _operations(request: Request) -> BackgroundOperations:
     return request.app.state.operations
 
 
-def _reserve(request: Request, kind: str) -> Slot:
-    """Hold the single job slot for `kind`, or answer 409 when another job has it."""
-    try:
-        return _operations(request).reserve(kind)
-    except OperationBusy as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
+async def _launch(
+    request: Request, kind: str, setup: Callable[[Workspace], Launch]
+) -> dict[str, Any]:
+    """Start a Background Operation that works with its own Workspace."""
+    return await _operations(request).launch(kind, request.app.state.workspace, setup)
 
 
 @router.post(
@@ -732,24 +710,18 @@ def _reserve(request: Request, kind: str) -> Slot:
     ),
     response_description="Finding, expected Ground Truth values and per-page answers.",
     responses={
-        400: {"description": "Unknown method or invalid Prompt Set."},
-        404: {"description": "The Document has no Markdown Rendition of that kind."},
-        502: {"description": "The chat model could not be reached or gave no usable answer."},
+        400: {"description": "Invalid Prompt Set."},
+        404: {"description": "No Markdown Rendition of that kind, or no Prompt Set file."},
+        502: {
+            "description": "The chat model could not be reached or gave no usable answer, "
+            "or the retrieval method is not configured."
+        },
     },
 )
 async def prompt_trial(request: Request, payload: PromptTrialRequest) -> dict[str, Any]:
-    workspace = _workspace(request)
-    try:
+    with _workspace(request) as workspace, upstream("Prompt Trial", invalid_request=True):
         service = workspace.prompt_trial_service()
         result = await run_in_threadpool(service.run, payload)
-    except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Prompt Trial failed: {exc}") from exc
-    finally:
-        workspace.close()
     return result.model_dump(mode="json")
 
 
@@ -788,7 +760,7 @@ def _read_prompt_set(prop: Property) -> PromptSetFile:
     try:
         return read_prompt_set_file(resolve_prompts_dir(), prop)
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=f"no Prompt Set for {prop.value}") from exc
+        raise NotFound(f"no Prompt Set for {prop.value}") from exc
 
 
 @router.get(
@@ -840,11 +812,7 @@ def save_prompt_set(prop: Property, payload: PromptSetSave) -> dict[str, Any]:
             resolve_prompts_dir(), prop, payload.text, payload.base_revision
         )
     except FileNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=f"no Prompt Set for {prop.value}") from exc
-    except PromptSetConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise NotFound(f"no Prompt Set for {prop.value}") from exc
     except OSError as exc:
         raise HTTPException(
             status_code=503,
@@ -870,25 +838,20 @@ def _run_payload(run: AnalysisRun, with_outcomes: bool = True) -> dict[str, Any]
     ),
     response_description="The planned run.",
     responses={
-        400: {"description": "Unknown method, no Documents, or invalid Prompt Set."},
+        400: {"description": "No Documents, or invalid Prompt Set."},
+        404: {"description": "A Prompt Set file is missing."},
         409: {"description": "An Analysis Run or another job is running."},
-        502: {"description": "Neo4j or the chat model could not be set up."},
+        502: {
+            "description": "Neo4j or the chat model could not be set up, or the retrieval "
+            "method is not configured."
+        },
     },
 )
 async def start_analysis_run(request: Request, payload: AnalysisRunRequest) -> dict[str, Any]:
-    with _reserve(request, "analysis") as slot:
-        workspace = _workspace(request)
-        try:
+    def setup(workspace: Workspace) -> Launch:
+        with upstream("Analysis Run setup", invalid_request=True):
             service = workspace.analysis_run_service()
-            run, prompt_sets, asker = await run_in_threadpool(service.plan, payload)
-        except (ValueError, FileNotFoundError) as exc:
-            workspace.close()
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except Exception as exc:
-            workspace.close()
-            raise HTTPException(
-                status_code=502, detail=f"Analysis Run setup failed: {exc}"
-            ) from exc
+            run, prompt_sets, asker = service.plan(payload)
 
         def work(operation: Operation) -> dict[str, Any]:
             def on_progress(current: AnalysisRun, outcome: FindingOutcome) -> None:
@@ -908,7 +871,7 @@ async def start_analysis_run(request: Request, payload: AnalysisRunRequest) -> d
                 "message": finished.message,
             }
 
-        slot.start(
+        return Launch(
             work,
             fields={
                 "run_id": run.id,
@@ -922,9 +885,10 @@ async def start_analysis_run(request: Request, payload: AnalysisRunRequest) -> d
                 "summary": None,
             },
             message="Analysis Run started.",
-            cleanup=[workspace.close],
+            reply={"status": "started", "run": _run_payload(run)},
         )
-    return {"status": "started", "run": _run_payload(run)}
+
+    return await _launch(request, "analysis", setup)
 
 
 @router.get(
@@ -943,34 +907,25 @@ def analysis_status(request: Request) -> dict[str, Any]:
     responses={409: {"description": "No Analysis Run is running."}},
 )
 def cancel_analysis_run(request: Request) -> dict[str, Any]:
-    try:
-        _operations(request).cancel("analysis")
-    except NotRunning as exc:
-        raise HTTPException(status_code=409, detail="No Analysis Run is running") from exc
+    _operations(request).cancel("analysis")
     return {"status": "cancelling", "run_id": _operations(request).status("analysis").get("run_id")}
-
-
-def _with_store(workspace: Workspace, action):
-    """Run `action(analysis_store)`; a store failure answers 502."""
-    try:
-        return action(workspace.analysis_store())
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=502, detail=f"Analysis store failed: {exc}") from exc
 
 
 def _require_run(store: AnalysisStore, run_id: str) -> AnalysisRun:
     run = store.get_run(run_id)
     if run is None:
-        raise HTTPException(status_code=404, detail=f"No Analysis Run with id {run_id}")
+        raise NotFound(f"No Analysis Run with id {run_id}")
     return run
+
+
+def _run_with_findings(store: AnalysisStore, run_id: str) -> tuple[AnalysisRun, list[Any]]:
+    return _require_run(store, run_id), store.run_findings(run_id)
 
 
 @router.get("/analysis/runs", summary="List Analysis Runs", description="Newest first.")
 def list_analysis_runs(request: Request) -> dict[str, Any]:
-    with _workspace(request) as workspace:
-        runs = _with_store(workspace, lambda store: store.list_runs())
+    with _workspace(request) as workspace, upstream("Analysis store"):
+        runs = workspace.analysis_store().list_runs()
     return {"runs": [_run_payload(run, with_outcomes=False) for run in runs], "count": len(runs)}
 
 
@@ -981,8 +936,8 @@ def list_analysis_runs(request: Request) -> dict[str, Any]:
     responses={404: {"description": "Unknown run."}},
 )
 def get_analysis_run(request: Request, run_id: str) -> dict[str, Any]:
-    with _workspace(request) as workspace:
-        return _run_payload(_with_store(workspace, lambda store: _require_run(store, run_id)))
+    with _workspace(request) as workspace, upstream("Analysis store"):
+        return _run_payload(_require_run(workspace.analysis_store(), run_id))
 
 
 @router.get(
@@ -991,12 +946,8 @@ def get_analysis_run(request: Request, run_id: str) -> dict[str, Any]:
     responses={404: {"description": "Unknown run."}},
 )
 def get_analysis_run_findings(request: Request, run_id: str) -> dict[str, Any]:
-    def load(store: AnalysisStore):
-        run = _require_run(store, run_id)
-        return run, store.run_findings(run_id)
-
-    with _workspace(request) as workspace:
-        run, findings = _with_store(workspace, load)
+    with _workspace(request) as workspace, upstream("Analysis store"):
+        run, findings = _run_with_findings(workspace.analysis_store(), run_id)
     return {
         "run": _run_payload(run, with_outcomes=False),
         "findings": [finding.model_dump(mode="json") for finding in findings],
@@ -1012,12 +963,8 @@ def get_analysis_run_findings(request: Request, run_id: str) -> dict[str, Any]:
     responses={404: {"description": "Unknown run."}},
 )
 def get_analysis_run_findings_csv(request: Request, run_id: str) -> Response:
-    def load(store: AnalysisStore):
-        run = _require_run(store, run_id)
-        return run, store.run_findings(run_id)
-
-    with _workspace(request) as workspace:
-        run, findings = _with_store(workspace, load)
+    with _workspace(request) as workspace, upstream("Analysis store"):
+        run, findings = _run_with_findings(workspace.analysis_store(), run_id)
     return Response(
         content=findings_to_csv(run, findings),
         media_type="text/csv; charset=utf-8",
@@ -1046,18 +993,16 @@ class RenditionIndexRequest(BaseModel):
     ),
     response_description="The started job.",
     responses={
-        409: {"description": "An extraction, Indexing, pipeline or Analysis Run job is running."},
+        409: {
+            "description": "Text Extraction, Indexing, a pipeline or an Analysis Run is running."
+        },
         502: {"description": "The embedding model or Neo4j is not configured."},
     },
 )
 async def index_renditions(request: Request, payload: RenditionIndexRequest) -> dict[str, Any]:
-    with _reserve(request, "indexing") as slot:
-        workspace = _workspace(request)
-        try:
+    def setup(workspace: Workspace) -> Launch:
+        with upstream("Indexing setup"):
             indexer = workspace.indexer()
-        except ValueError as exc:
-            workspace.close()
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
 
         def work(operation: Operation) -> dict[str, Any]:
             def on_progress(outcome: IndexOutcome, done: int, total: int) -> None:
@@ -1079,7 +1024,7 @@ async def index_renditions(request: Request, payload: RenditionIndexRequest) -> 
                 ),
             }
 
-        slot.start(
+        return Launch(
             work,
             fields={
                 "rendition": payload.rendition.value,
@@ -1091,14 +1036,15 @@ async def index_renditions(request: Request, payload: RenditionIndexRequest) -> 
                 "summary": None,
             },
             message="Indexing started.",
-            cleanup=[workspace.close],
+            reply={
+                "status": "started",
+                "rendition": payload.rendition.value,
+                "dois": payload.dois,
+                "overwrite": payload.overwrite,
+            },
         )
-    return {
-        "status": "started",
-        "rendition": payload.rendition.value,
-        "dois": payload.dois,
-        "overwrite": payload.overwrite,
-    }
+
+    return await _launch(request, "indexing", setup)
 
 
 @router.get(
@@ -1134,20 +1080,14 @@ class BenchmarkRequest(BaseModel):
 )
 def benchmark_runs(request: Request, payload: BenchmarkRequest, format: str = "json") -> Any:
     if format not in {"json", "csv", "documents.csv"}:
-        raise HTTPException(status_code=400, detail="format must be json, csv or documents.csv")
-
-    def score(workspace: Workspace) -> BenchmarkReport:
-        try:
-            service = workspace.benchmark_service()
-            return service.benchmark(payload.run_ids or service.latest_run_ids())
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        raise ValueError("format must be json, csv or documents.csv")
 
     with _workspace(request) as workspace:
-        # The store is set up first, so a store that cannot be set up is a 502, not a 400.
-        report = _with_store(workspace, lambda _store: score(workspace))
+        with upstream("Analysis store"):
+            workspace.analysis_store()  # first, so a store that cannot be set up is a 502
+        with upstream("Benchmark", invalid_request=True):
+            service = workspace.benchmark_service()
+            report = service.benchmark(payload.run_ids or service.latest_run_ids())
     if format == "json":
         return report.model_dump(mode="json")
     content = rows_to_csv(report) if format == "csv" else documents_to_csv(report)
@@ -1170,28 +1110,23 @@ def benchmark_runs(request: Request, payload: BenchmarkRequest, format: str = "j
         "Poll GET /pipeline/status."
     ),
     responses={
-        400: {"description": "No Documents with a PDF, or a method that cannot be set up."},
-        409: {"description": "A pipeline, Analysis Run, extraction or Indexing job is running."},
-        502: {"description": "Neo4j could not be set up."},
+        400: {"description": "No Documents with a PDF, or invalid Prompt Set."},
+        404: {"description": "The PDF source folder or a Prompt Set file is missing."},
+        409: {
+            "description": "A pipeline, an Analysis Run, Text Extraction or Indexing is running."
+        },
+        502: {
+            "description": "Neo4j could not be set up, or the retrieval method is not configured."
+        },
     },
 )
 async def start_pipeline(request: Request, payload: PipelineRequest) -> dict[str, Any]:
-    with _reserve(request, "pipeline") as slot:
-        workspace = _workspace(request)
-        try:
+    def setup(workspace: Workspace) -> Launch:
+        with upstream("Pipeline setup", invalid_request=True):
             service = workspace.pipeline_service()
             for method in payload.methods:
                 service.run_service.methods.check(method)
-            dois, missing, _ = await run_in_threadpool(service.scope, payload)
-        except (ValueError, FileNotFoundError) as exc:
-            workspace.close()
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except HTTPException:
-            workspace.close()
-            raise
-        except Exception as exc:
-            workspace.close()
-            raise HTTPException(status_code=502, detail=f"Pipeline setup failed: {exc}") from exc
+            dois, missing, _ = service.scope(payload)
 
         report = PipelineReport(id=uuid.uuid4().hex[:12], started_at=_now_iso())
 
@@ -1242,7 +1177,7 @@ async def start_pipeline(request: Request, payload: PipelineRequest) -> dict[str
                 ),
             }
 
-        slot.start(
+        return Launch(
             work,
             fields={
                 "pipeline_id": report.id,
@@ -1255,9 +1190,15 @@ async def start_pipeline(request: Request, payload: PipelineRequest) -> dict[str
                 "scope": run_scope(payload, service.ground_truth),
             },
             message="Pipeline started.",
-            cleanup=[workspace.close],
+            reply={
+                "status": "started",
+                "pipeline_id": report.id,
+                "dois": dois,
+                "missing_pdfs": missing,
+            },
         )
-    return {"status": "started", "pipeline_id": report.id, "dois": dois, "missing_pdfs": missing}
+
+    return await _launch(request, "pipeline", setup)
 
 
 @router.get(
@@ -1276,10 +1217,7 @@ def pipeline_status(request: Request) -> dict[str, Any]:
     responses={409: {"description": "No pipeline is running."}},
 )
 def cancel_pipeline(request: Request) -> dict[str, Any]:
-    try:
-        _operations(request).cancel("pipeline")
-    except NotRunning as exc:
-        raise HTTPException(status_code=409, detail="No pipeline is running") from exc
+    _operations(request).cancel("pipeline")
     return {
         "status": "cancelling",
         "pipeline_id": _operations(request).status("pipeline").get("pipeline_id"),
@@ -1303,7 +1241,8 @@ def corpus_overview(request: Request) -> dict[str, Any]:
     with _workspace(request) as workspace:
         states, index_error = _with_chunk_store(workspace, lambda store: store.index_states())
         documents = workspace.corpus().list_documents(states)
-        all_runs = _with_store(workspace, lambda store: store.list_runs())
+        with upstream("Analysis store"):
+            all_runs = workspace.analysis_store().list_runs()
     counts, problems = readiness(documents)
     corpus_dois = [document.doi for document in documents]
     runs = [run for run in all_runs if run.scope == "corpus"]
@@ -1350,27 +1289,22 @@ def corpus_export(
     request: Request, payload: CorpusExportRequest, format: str = "findings.csv"
 ) -> Any:
     if format not in {"findings.csv", "matrix.csv", "matrix"}:
-        raise HTTPException(
-            status_code=400, detail="format must be findings.csv, matrix.csv or matrix"
-        )
-
-    def load(store: AnalysisStore):
-        run_ids = payload.run_ids or latest_corpus_run_ids(store.list_runs())
-        if not run_ids:
-            raise HTTPException(status_code=400, detail="no completed Corpus runs to export")
-        return [(_require_run(store, run_id), store.run_findings(run_id)) for run_id in run_ids]
+        raise ValueError("format must be findings.csv, matrix.csv or matrix")
 
     with _workspace(request) as workspace:
-        try:
-            runs = _with_store(workspace, load)
-        except HTTPException as exc:
-            if exc.status_code == 404:
-                raise HTTPException(status_code=400, detail=exc.detail) from exc
-            raise
-        try:
-            few_shot = workspace.few_shot_dois()
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        with upstream("Analysis store"):
+            store = workspace.analysis_store()
+            run_ids = payload.run_ids or latest_corpus_run_ids(store.list_runs())
+            found = {run_id: store.get_run(run_id) for run_id in run_ids}
+        if not run_ids:
+            raise ValueError("no completed Corpus runs to export")
+        # Runs named in the body, not the path: an unknown one makes the request invalid.
+        unknown = [run_id for run_id, run in found.items() if run is None]
+        if unknown:
+            raise ValueError(f"No Analysis Run with id {', '.join(unknown)}")
+        with upstream("Analysis store"):
+            runs = [(run, store.run_findings(run_id)) for run_id, run in found.items()]
+        few_shot = workspace.few_shot_dois()
         corpus = workspace.corpus()
     ground_truth = corpus.ground_truth_dois
     if format == "findings.csv":

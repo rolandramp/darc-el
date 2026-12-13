@@ -73,14 +73,31 @@ class AnalysisRouteTest(RunFixture):
 
     def test_invalid_requests(self):
         self.assertEqual(
-            self.http.post("/analysis/runs", json={"method": "retrieval"}).status_code, 400
-        )
-        self.assertEqual(
             self.http.post("/analysis/runs", json={"properties": ["activity"]}).status_code, 422
         )
         self.assertEqual(self.http.get("/analysis/runs/nope").status_code, 404)
         self.assertEqual(self.http.get("/analysis/runs/nope/findings.csv").status_code, 404)
         self.assertEqual(self.http.post("/analysis/runs/cancel").status_code, 409)
+
+    def test_retrieval_without_embedding_model_is_502(self):
+        response = self.http.post("/analysis/runs", json={"method": "retrieval"})
+        self.assertEqual(response.status_code, 502, response.text)
+
+    def test_store_value_error_is_502(self):
+        class Store:
+            def list_runs(self):
+                raise ValueError("bad node")
+
+        main.app.state.workspace = lambda: self.workspace(MemoryStorage(Store()))
+        response = self.http.get("/analysis/runs")
+        self.assertEqual(response.status_code, 502, response.text)
+        self.assertEqual(response.json()["detail"], "Analysis store failed: bad node")
+
+    def test_missing_prompt_set_file_is_404(self):
+        (self.prompts / "overpotential.yaml").unlink()
+        response = self.http.post("/analysis/runs", json={"properties": ["overpotential"]})
+        self.assertEqual(response.status_code, 404, response.text)
+        self.assertFalse(main.app.state.operations.busy())
 
     def test_second_start_while_running_is_409(self):
         main.app.state.operations.status("analysis")["state"] = "running"

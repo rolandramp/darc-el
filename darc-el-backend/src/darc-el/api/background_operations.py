@@ -13,7 +13,7 @@ import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Protocol, TypeVar
 
 RECENT_OUTCOME_LIMIT = 20
 
@@ -77,6 +77,26 @@ class Operation:
 
 
 Work = Callable[[Operation], dict[str, Any]]
+
+
+class Closeable(Protocol):
+    """What an operation works with, such as a Workspace: closed once the operation is done."""
+
+    def close(self) -> object: ...
+
+
+Resources = TypeVar("Resources", bound=Closeable)
+
+
+@dataclass(frozen=True)
+class Launch:
+    """What a setup hands back to `BackgroundOperations.launch`: the work to run in the
+    background, the status fields it starts with, and the reply to the request that started it."""
+
+    work: Work
+    fields: dict[str, Any]
+    message: str
+    reply: dict[str, Any]
 
 
 class Slot:
@@ -186,6 +206,34 @@ class BackgroundOperations:
             raise OperationBusy(f"{busy} is running")
         self._reserved = kind
         return Slot(self, kind)
+
+    async def launch(
+        self,
+        kind: str,
+        open_resources: Callable[[], Resources],
+        setup: Callable[[Resources], Launch],
+    ) -> dict[str, Any]:
+        """Start an operation of `kind` and return the reply its setup gave.
+
+        Holds the slot (OperationBusy if it is taken), opens the resources the operation
+        works with, and runs `setup(resources)` in a worker thread. If setup raises, the
+        resources are closed, the slot is freed and the error propagates. Otherwise the work
+        starts and the resources are closed after it ends.
+        """
+        with self.reserve(kind) as slot:
+            resources = open_resources()
+            try:
+                launch = await asyncio.to_thread(setup, resources)
+                slot.start(
+                    launch.work,
+                    fields=launch.fields,
+                    message=launch.message,
+                    cleanup=[resources.close],
+                )
+            except BaseException:
+                resources.close()
+                raise
+        return launch.reply
 
     def cancel(self, kind: str) -> None:
         """Ask the running operation to stop; its work decides when it has."""

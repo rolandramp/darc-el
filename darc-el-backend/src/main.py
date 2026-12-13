@@ -34,10 +34,12 @@ app = FastAPI(title="DARC-EL Service API", version=backend_version(), lifespan=l
 
 def configure_app(app: FastAPI) -> None:
     from api import (  # type: ignore[import-not-found]
+        install_error_handlers,
         router,
     )
 
     app.include_router(router)
+    install_error_handlers(app)
 
 
 configure_app(app)

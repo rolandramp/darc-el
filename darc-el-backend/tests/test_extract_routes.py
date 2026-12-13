@@ -126,13 +126,13 @@ class ExtractRouteTests(unittest.TestCase):
         self.assertEqual(bad_source.status_code, 400)
         self.service.extract_directory.assert_not_called()
 
-    def test_missing_source_folder_is_rejected(self):
+    def test_missing_source_folder_is_404(self):
         with TestClient(main.app) as client:
             response = client.post(
                 "/extract/batch", json={"output_dir": "ok", "source_dir": "missing"}
             )
 
-        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.status_code, 404)
 
     def test_failed_job_is_reported(self):
         self.service.extract_directory.side_effect = RuntimeError("disk full")

@@ -272,6 +272,14 @@ class IndexRouteTest(RetrievalFixture):
         self.assertEqual(status["summary"], {"indexed": 1, "skipped": 0, "failed": 0})
         self.assertEqual(status["recent"][0]["chunk_count"], 3)
 
+    def test_index_without_embedding_model_is_502(self):
+        workspace = main.app.state.workspace
+        main.app.state.workspace = lambda: workspace().replace(models=FakeModels(self.client))
+        response = self.http.post("/renditions/index", json={"rendition": "ocr"})
+        self.assertEqual(response.status_code, 502, response.text)
+        self.assertIn("No embedding model configured", response.json()["detail"])
+        self.assertFalse(main.app.state.operations.busy())
+
     def test_index_is_refused_while_extraction_runs(self):
         main.app.state.operations.status("extraction")["state"] = "running"
         with self.http as client:

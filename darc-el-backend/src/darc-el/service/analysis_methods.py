@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from core.errors import NotConfigured
 from core.property_analysis import AnalysisMethod
 from service.chunk_store import ChunkStore
 from service.prompted_method import PromptedMethod
@@ -31,7 +32,7 @@ class MethodBuilder:
 
     def check(self, method: AnalysisMethod) -> None:
         if method is AnalysisMethod.RETRIEVAL and (self.embedder is None or self.chunks is None):
-            raise ValueError("the retrieval method needs an embedding model and a chunk store")
+            raise NotConfigured("the retrieval method needs an embedding model and a chunk store")
 
     def settings(self, method: AnalysisMethod) -> str:
         """Inputs besides model and Prompt Set that change what the method finds."""

@@ -1,0 +1,72 @@
+"""How the HTTP interface answers errors: one table from exception type to status code.
+
+Routes raise domain errors and let them through; nothing else decides a status code. A
+failure of something outside the backend (Neo4j, a model server) that is none of these is
+wrapped by `upstream` and answers 502.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from api.background_operations import NotRunning, OperationBusy
+from core.errors import NotConfigured, NotFound
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from service.prompt_set_service import PromptSetConflict
+
+
+class Unavailable(Exception):
+    """Something the backend depends on failed while answering the request."""
+
+
+# Starlette picks the handler of the closest class in the exception's MRO, so
+# NotConfigured (a ValueError) gets its own answer.
+STATUS_BY_ERROR: dict[type[Exception], int] = {
+    ValueError: 400,
+    FileNotFoundError: 404,
+    NotFound: 404,
+    OperationBusy: 409,
+    NotRunning: 409,
+    PromptSetConflict: 409,
+    NotConfigured: 502,
+    Unavailable: 502,
+}
+
+DOMAIN_ERRORS: tuple[type[Exception], ...] = (*STATUS_BY_ERROR, HTTPException)
+
+
+def _respond_with(status_code: int):
+    async def handler(_request: Request, exc: Exception) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=status_code)
+
+    return handler
+
+
+def install_error_handlers(app: FastAPI) -> None:
+    """Answer every error in STATUS_BY_ERROR with its status code and its message as detail."""
+    for error, status_code in STATUS_BY_ERROR.items():
+        app.add_exception_handler(error, _respond_with(status_code))
+
+
+# Errors that already say what the answer is, wherever they come from.
+_DECIDED = tuple(e for e in DOMAIN_ERRORS if e is not ValueError) + (NotConfigured,)
+
+
+@contextmanager
+def upstream(label: str, *, invalid_request: bool = False) -> Iterator[None]:
+    """Any failure in the block that is not already decided becomes
+    `Unavailable("<label> failed: …")`.
+
+    A plain ValueError from Neo4j or a model server is that system failing, so it is wrapped
+    too, unless `invalid_request`: then the block checks the request itself, and a ValueError
+    means the request was invalid (400).
+    """
+    let_through = (*_DECIDED, ValueError) if invalid_request else _DECIDED
+    try:
+        yield
+    except let_through:
+        raise
+    except Exception as exc:
+        raise Unavailable(f"{label} failed: {exc}") from exc

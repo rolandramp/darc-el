@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from api.background_operations import BackgroundOperations
+from api.errors import install_error_handlers
 from api.routes import router as router
 from fastapi import FastAPI
 from service.llm_client_service import LLMRegistryFileConfig, OpenAIClientService
@@ -10,6 +11,7 @@ __all__ = [
     "create_default_download_status",
     "create_default_upload_status",
     "initialize_app_state",
+    "install_error_handlers",
     "router",
 ]
 

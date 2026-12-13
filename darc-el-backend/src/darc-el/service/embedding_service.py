@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
+from core.errors import NotConfigured
 from pydantic import BaseModel, ConfigDict, Field
 
 DOCUMENT_PREFIX = "search_document: "
@@ -42,11 +43,13 @@ class EmbeddingService(BaseModel):
         description="Shared client registry, used to look up the embedding model client.",
     )
 
-    def model_post_init(self, __context: Any) -> None:
+    def __init__(self, **data: Any) -> None:
+        super().__init__(**data)
+        # After validation, so pydantic does not wrap NotConfigured in a ValidationError.
         if not self.model_name and self.llm_client_service is not None:
             self.model_name = str(self.llm_client_service.embedding_model or "")
         if not self.model_name:
-            raise ValueError("No embedding model configured")
+            raise NotConfigured("No embedding model configured")
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         """Embed texts that will be stored and searched (chunks)."""

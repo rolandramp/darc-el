@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from core.doi import load_doi_overrides, resolve_doi_overrides_path
+from core.errors import NotConfigured
 from core.extraction import ExtractionMethod
 from service.analysis_methods import MethodBuilder
 from service.analysis_run_service import AnalysisRunService
@@ -137,11 +138,12 @@ class Neo4jStorage:
         self._connection = connection
 
     def _settings(self) -> Any:
-        if self._connection is not None:
-            return self._connection()
         from service.neo4j_document_service import Neo4jDocumentService
 
-        return Neo4jDocumentService()
+        try:
+            return self._connection() if self._connection is not None else Neo4jDocumentService()
+        except ValueError as exc:  # no password: Neo4j is not set up for this server
+            raise NotConfigured(str(exc)) from exc
 
     def analysis_store(self) -> AnalysisStore:
         from service.neo4j_analysis_store import Neo4jAnalysisStore
@@ -304,9 +306,9 @@ class Workspace:
         try:
             embedder = self.models.embedder()
             chunks = self.chunk_store()
-        except ValueError:
+        except ValueError as exc:
             if retrieval:
-                raise
+                raise NotConfigured(str(exc)) from exc
             return MethodBuilder(self.renditions())
         return MethodBuilder(self.renditions(), embedder=embedder, chunks=chunks)
 

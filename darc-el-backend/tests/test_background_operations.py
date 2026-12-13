@@ -1,7 +1,8 @@
+import asyncio
 import threading
 import unittest
 
-from api.background_operations import BackgroundOperations, NotRunning, OperationBusy
+from api.background_operations import BackgroundOperations, Launch, NotRunning, OperationBusy
 
 
 class BackgroundOperationsTest(unittest.IsolatedAsyncioTestCase):
@@ -130,6 +131,80 @@ class BackgroundOperationsTest(unittest.IsolatedAsyncioTestCase):
         status = self.operations.status("pipeline")
         self.assertEqual(status["state"], "idle")
         self.assertEqual(status["message"], "No pipeline has been started yet.")
+
+
+class Resources:
+    """What a launch opens for its operation, like a Workspace: it records being closed."""
+
+    def __init__(self):
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
+
+
+class LaunchTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.operations = BackgroundOperations()
+        self.resources = []
+
+    async def finished(self, kind):
+        for _ in range(500):
+            if not self.operations.running(kind):
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError(f"{kind} never finished")
+
+    def open(self):
+        resources = Resources()
+        self.resources.append(resources)
+        return resources
+
+    async def test_failed_setup_closes_what_it_opened_and_frees_the_slot(self):
+        def setup(resources):
+            raise ValueError("no Documents")
+
+        with self.assertRaises(ValueError):
+            await self.operations.launch("analysis", self.open, setup)
+
+        self.assertEqual([r.closed for r in self.resources], [1])
+        self.assertIsNone(self.operations.busy())
+        self.assertEqual(self.operations.status("analysis")["state"], "idle")
+
+    async def test_busy_slot_opens_nothing(self):
+        self.operations.status("extraction")["state"] = "running"
+        with self.assertRaises(OperationBusy):
+            await self.operations.launch("indexing", self.open, lambda r: None)
+        self.assertEqual(self.resources, [])
+
+    async def test_started_work_uses_the_resources_and_closes_them_when_it_ends(self):
+        release = threading.Event()
+        seen = []
+
+        def setup(resources):
+            def work(operation):
+                seen.append(resources.closed)
+                release.wait(5)
+                return {"message": "1 indexed."}
+
+            return Launch(
+                work,
+                fields={"rendition": "ocr"},
+                message="Indexing started.",
+                reply={"status": "started"},
+            )
+
+        reply = await self.operations.launch("indexing", self.open, setup)
+
+        self.assertEqual(reply, {"status": "started"})
+        status = self.operations.status("indexing")
+        self.assertEqual((status["state"], status["rendition"]), ("running", "ocr"))
+        self.assertEqual(status["message"], "Indexing started.")
+        release.set()
+        await self.finished("indexing")
+        self.assertEqual(seen, [0])
+        self.assertEqual(self.resources[0].closed, 1)
+        self.assertEqual(self.operations.status("indexing")["message"], "1 indexed.")
 
 
 if __name__ == "__main__":
