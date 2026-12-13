@@ -134,14 +134,18 @@ def cli_workspace(**changes: Any) -> Any:
 
 class RecordingOperation:
     """The operation interface a Background Operation's work reports through, recording what it
-    is told. `cancel_after` progress items, `cancelled()` starts returning True."""
+    is told: the merged status `fields`, every `updates` call, the `progress_items` and the
+    `announcements`. `cancel_after` progress items, `cancelled()` starts returning True."""
 
     def __init__(self, cancel_after: int | None = None) -> None:
         self.fields: dict[str, Any] = {}
+        self.updates: list[dict[str, Any]] = []
         self.progress_items: list[dict[str, Any]] = []
+        self.announcements: list[dict[str, Any]] = []
         self.cancel_after = cancel_after
 
     def update(self, **fields: Any) -> None:
+        self.updates.append(fields)
         self.fields.update(fields)
 
     def progress(
@@ -151,6 +155,9 @@ class RecordingOperation:
             {"outcome": outcome, "done": done, "total": total, "current": current}
         )
         self.update(done=done, total=total, current=current)
+
+    def announce(self, event: dict[str, Any]) -> None:
+        self.announcements.append(event)
 
     def cancelled(self) -> bool:
         return self.cancel_after is not None and len(self.progress_items) >= self.cancel_after

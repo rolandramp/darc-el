@@ -24,7 +24,7 @@ from core.property_analysis import (
 from corpus import RenditionStore
 from ground_truth import GroundTruth
 from infra.doi import normalize_doi
-from vocabulary import Property, Rendition
+from vocabulary import AnalysisMethod, Property, Rendition
 
 from .asker import AskError, PropertyAsker
 from .methods import MethodBuilder
@@ -64,6 +64,10 @@ class AnalysisRunService:
         self.methods = methods or MethodBuilder(renditions)
 
     # -- planning ---------------------------------------------------------
+
+    def check(self, method: AnalysisMethod) -> None:
+        """NotConfigured when this Analysis Method is not set up."""
+        self.methods.check(method)
 
     def documents_with(self, rendition: Rendition) -> set[str]:
         """The DOIs of the Documents that have a Markdown Rendition of this kind."""

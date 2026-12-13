@@ -139,11 +139,11 @@ class WorkspaceTest(WorkspaceFixture):
     def test_services_share_one_store_and_close_it_once(self):
         with self.workspace(embedder=FakeEmbedder()) as workspace:
             run_service = workspace.analysis_run_service()
-            pipeline = workspace.pipeline_service()
+            pipeline = workspace.pipeline()
             self.assertIs(run_service.store, self.store)
-            self.assertIs(pipeline.run_service.store, self.store)
+            self.assertIs(pipeline.analysis_runs.store, self.store)
             self.assertIs(workspace.analysis_store(), self.store)
-            self.assertEqual(pipeline.source_dir, self.source)
+            self.assertEqual(pipeline.corpus.source_root, self.source)
             self.assertIs(pipeline.ground_truth, GROUND_TRUTH)
         self.assertEqual((self.store.closed, self.chunks.closed), (1, 1))
 

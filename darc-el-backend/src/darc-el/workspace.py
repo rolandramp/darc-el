@@ -35,7 +35,7 @@ from ground_truth import GroundTruth, GroundTruthFile, load_ground_truth, resolv
 from indexing import ChunkStore, InMemoryChunkStore, RenditionIndexService
 from infra.doi import load_doi_overrides, resolve_doi_overrides_path
 from infra.errors import NotConfigured
-from service.pipeline_service import PipelineService
+from pipeline import Pipeline
 from text_extraction import ExtractionMethod, MarkdownExtractionService, TextExtractionOutcomes
 
 if TYPE_CHECKING:
@@ -380,15 +380,15 @@ class Workspace:
             raise FileNotFoundError(f"no Ground Truth at {self.ground_truth_source}")
         return BenchmarkService(self.analysis_store(), truth, self.few_shot_dois())
 
-    def pipeline_service(self, retrieval: bool | None = None) -> PipelineService:
-        return PipelineService(
-            source_dir=self.source_root,
-            extracted_root=self.extracted_root,
-            extractor_factory=self.text_extraction_service,
-            run_service=self.analysis_run_service(retrieval),
+    def pipeline(self, retrieval: bool | None = None) -> Pipeline:
+        """The Pipeline, with the slices that do its stages."""
+        return Pipeline(
+            corpus=self.corpus(),
             ground_truth=self.ground_truth,
-            prompts_dir=self.prompts_dir,
-            doi_overrides=self.doi_overrides,
+            text_extraction=self.text_extraction_service,
+            indexer=self.indexer,
+            analysis_runs=self.analysis_run_service(retrieval),
+            benchmark=self.benchmark_service,
         )
 
     # -- lifetime

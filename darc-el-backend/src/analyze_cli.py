@@ -428,14 +428,39 @@ def cmd_benchmark(args: argparse.Namespace, workspace) -> int:
     return 0
 
 
+def describe_pipeline_event(event: dict) -> str | None:
+    """One line for each item, stage and run the pipeline announces."""
+    kind = event["kind"]
+    if kind == "stage":
+        return f"== {event['name']}: {event['state']}. {event['message']}"
+    if kind == "run":
+        return (
+            f"-- run {event['id']}: {event['method']}/{event['rendition']}, "
+            f"{event['documents']} Documents x {event['properties']} Properties"
+        )
+    outcome = event["outcome"]
+    line = f"  [{event['done']}/{event['total']}] "
+    if kind == "extraction":
+        line += f"{outcome['status']:7} {outcome['method']}:{outcome['source']}"
+    elif kind == "indexing":
+        line += f"{outcome['status']:7} {outcome['doi']} {outcome['chunk_count']} chunks"
+    else:  # analysis: one Finding
+        line += f"{outcome['status']:8} {outcome['doi']} {outcome['property']}"
+    if kind != "indexing" and outcome.get("duration_s"):
+        line += f" ({outcome['duration_s']:.0f}s)"
+    return line + (f"  {outcome['error']}" if outcome.get("error") else "")
+
+
 def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
+    import pipeline
     from analysis import findings_to_csv
     from benchmark import documents_to_csv, format_report, rows_to_csv
-    from service.pipeline_service import PipelineEvents, PipelineRequest
+    from infra.background_operations import PrintingOperation
     from vocabulary import AnalysisMethod, Property, Rendition
 
+    report = pipeline.new_report()
     try:
-        request = PipelineRequest(
+        request = pipeline.PipelineRequest(
             renditions=[Rendition(n) for n in _split(args.renditions)],
             methods=[AnalysisMethod(n) for n in _split(args.methods)],
             properties=[Property(n) for n in _split(args.properties)],
@@ -446,46 +471,19 @@ def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
             overwrite_findings=args.overwrite_findings,
             benchmark=not args.no_benchmark,
         )
-        service = workspace.pipeline_service(retrieval=AnalysisMethod.RETRIEVAL in request.methods)
-    except ValueError as exc:
+        launch = pipeline.start(
+            request, retrieval=AnalysisMethod.RETRIEVAL in request.methods, report=report
+        )(workspace)
+    except (ValueError, FileNotFoundError) as exc:
         print(exc, file=sys.stderr)
         return 2
-    store = service.run_service.store
+    store = workspace.analysis_store()
 
     def say(line: str) -> None:
         print(line, flush=True)
 
-    def on_extraction(outcome, done: int, total: int) -> None:
-        line = f"  [{done}/{total}] {outcome.status:7} {outcome.method.value}:{outcome.source}"
-        if outcome.duration_s:
-            line += f" ({outcome.duration_s:.0f}s)"
-        say(line + (f"  {outcome.error}" if outcome.error else ""))
-
-    def on_index(outcome, done: int, total: int) -> None:
-        line = f"  [{done}/{total}] {outcome.status:7} {outcome.doi} {outcome.chunk_count} chunks"
-        say(line + (f"  {outcome.error}" if outcome.error else ""))
-
-    def on_finding(current, outcome) -> None:
-        line = (
-            f"  [{len(current.outcomes)}/{current.total}] {outcome.status:8} "
-            f"{outcome.doi} {outcome.property.value}"
-        )
-        if outcome.duration_s:
-            line += f" ({outcome.duration_s:.0f}s)"
-        say(line + (f"  {outcome.error}" if outcome.error else ""))
-
-    events = PipelineEvents(
-        on_stage=lambda stage: say(f"== {stage.name}: {stage.state}. {stage.message}"),
-        on_extraction=on_extraction,
-        on_index=on_index,
-        on_run_start=lambda run: say(
-            f"-- run {run.id}: {run.method.value}/{run.rendition.value}, "
-            f"{len(run.dois)} Documents x {len(run.properties)} Properties"
-        ),
-        on_finding=on_finding,
-    )
     try:
-        report = service.run(request, events)
+        launch.work(PrintingOperation(str, describe_event=describe_pipeline_event))
         out = Path(args.out)
         out.mkdir(parents=True, exist_ok=True)
         for run_id in report.run_ids:

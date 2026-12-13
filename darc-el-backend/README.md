@@ -421,7 +421,7 @@ older Documents their DOI. Deleting a Document also deletes its Findings.
 | `analysis/` | Analysis: Prompt Sets (loading, checking, saving), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |
 | `ground_truth/` | Ground Truth: reading the workbook, the expected values, the workbook file and its previous version (replace, restore, delete), and the `/ground-truth` routes |
 | `benchmark/` | Benchmark: scoring Findings against the Ground Truth, the summaries, the CSV and text output, and the `/benchmark` route |
-| `service/pipeline_service.py` | The full pipeline |
+| `pipeline/` | Pipeline: the stage order from Text Extraction to the Benchmark, cancelling between stages, the stage reports, its Background Operation and the `/pipeline` routes |
 | `src/extract_cli.py` | The `extract-pdfs` CLI |
 | `src/analyze_cli.py` | The `analyze` CLI |
 

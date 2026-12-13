@@ -232,6 +232,16 @@ class PrintingOperationTest(unittest.TestCase):
         self.assertEqual(operation.status["rendition"], "ocr")
         self.assertEqual(out.getvalue(), "")
 
+    def test_announced_events_are_printed_when_described(self):
+        out = io.StringIO()
+        operation = PrintingOperation(
+            str, out, describe_event=lambda e: f"== {e['name']}" if e["kind"] == "stage" else None
+        )
+        operation.announce({"kind": "stage", "name": "extraction"})
+        operation.announce({"kind": "other"})
+        PrintingOperation(str, out).announce({"kind": "stage", "name": "indexing"})
+        self.assertEqual(out.getvalue(), "== extraction\n")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4,7 +4,7 @@ Text Extraction, Indexing, Analysis Runs and the pipeline share models, files an
 only one of them may run at once. This module owns that rule, the status each operation reports while
 it runs, its cancel flag and the cleanup after it ends. Routes only say what work to do.
 
-The work of an operation sees only `OperationInterface`: `update`, `progress` and
+The work of an operation sees only `OperationInterface`: `update`, `progress`, `announce` and
 `cancelled`. `Operation` is the server's; `PrintingOperation` runs the same work in a CLI.
 """
 
@@ -67,6 +67,11 @@ class OperationInterface(Protocol):
         self, outcome: dict[str, Any], *, done: int, total: int | None, current: str
     ) -> None: ...
 
+    def announce(self, event: dict[str, Any]) -> None:
+        """Tell whoever watches about an event the status does not keep, such as a finished
+        stage of the Pipeline."""
+        ...
+
     def cancelled(self) -> bool: ...
 
 
@@ -90,20 +95,34 @@ class Operation:
         recent = [outcome, *self._status.get("recent", [])][:RECENT_OUTCOME_LIMIT]
         self.update(done=done, total=total, current=current, recent=recent)
 
+    def announce(self, event: dict[str, Any]) -> None:
+        """Nothing: the status is all a poll sees."""
+
     def cancelled(self) -> bool:
         return self._cancel.is_set()
 
 
 class PrintingOperation:
     """The operation interface for a CLI: the work runs in the foreground and each progress
-    item is printed as `[done/total] <describe(outcome)>`. Nothing else is printed."""
+    item is printed as `[done/total] <describe(outcome)>`, and each announced event as
+    `describe_event(event)` when that gives a line. Nothing else is printed."""
 
     def __init__(
-        self, describe: Callable[[dict[str, Any]], str], out: TextIO | None = None
+        self,
+        describe: Callable[[dict[str, Any]], str],
+        out: TextIO | None = None,
+        *,
+        describe_event: Callable[[dict[str, Any]], str | None] = lambda event: None,
     ) -> None:
         self.status: dict[str, Any] = {}
         self._describe = describe
+        self._describe_event = describe_event
         self._out = out
+
+    def _print(self, line: str) -> None:
+        out = self._out if self._out is not None else sys.stdout
+        print(line, file=out)
+        out.flush()
 
     def update(self, **fields: Any) -> None:
         self.status.update(fields)
@@ -112,9 +131,12 @@ class PrintingOperation:
         self, outcome: dict[str, Any], *, done: int, total: int | None, current: str
     ) -> None:
         self.update(done=done, total=total, current=current)
-        out = self._out if self._out is not None else sys.stdout
-        print(f"[{done}/{'?' if total is None else total}] {self._describe(outcome)}", file=out)
-        out.flush()
+        self._print(f"[{done}/{'?' if total is None else total}] {self._describe(outcome)}")
+
+    def announce(self, event: dict[str, Any]) -> None:
+        line = self._describe_event(event)
+        if line is not None:
+            self._print(line)
 
     def cancelled(self) -> bool:
         return False

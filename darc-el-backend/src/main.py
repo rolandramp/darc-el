@@ -44,6 +44,7 @@ def routers() -> list[APIRouter]:
     from ground_truth.routes import router as ground_truth_routes  # type: ignore[import-not-found]
     from indexing.routes import router as indexing_routes  # type: ignore[import-not-found]
     from infra.routes import router as infra_routes  # type: ignore[import-not-found]
+    from pipeline.routes import router as pipeline_routes  # type: ignore[import-not-found]
     from text_extraction.routes import (  # type: ignore[import-not-found]
         router as text_extraction_routes,
     )
@@ -57,6 +58,7 @@ def routers() -> list[APIRouter]:
         ground_truth_routes,
         benchmark_routes,
         corpus_analysis_routes,
+        pipeline_routes,
         old_routes,
     ]
 

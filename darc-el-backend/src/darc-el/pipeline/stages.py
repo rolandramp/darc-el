@@ -1,7 +1,9 @@
 """The full pipeline: PDFs -> Markdown Renditions -> Chunks -> Analysis Runs -> Benchmark.
 
-Every stage reuses what exists (Markdown files, Chunks, stored Findings) unless told
-to overwrite, so running the pipeline again only does the missing work.
+The Pipeline only orders the stages, stops between them when cancelled and reports each one.
+The work of each stage is done by its slice, given by the Workspace. Every stage reuses what
+exists (Markdown files, Chunks, stored Findings) unless told to overwrite, so running the
+pipeline again only does the missing work.
 """
 
 from __future__ import annotations
@@ -12,13 +14,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from analysis import AnalysisRunService, excluded_dois, load_prompt_sets
+from analysis import AnalysisRunService
 from benchmark import BenchmarkReport, BenchmarkService
 from core.property_analysis import AnalysisRun, AnalysisRunRequest, FindingOutcome, RunScope
+from corpus import CorpusService
 from ground_truth import GroundTruth
-from infra.doi import doi_from_file_stem, normalize_doi
+from indexing import IndexOutcome, RenditionIndexService
+from infra.doi import normalize_doi
 from pydantic import BaseModel, Field
-from text_extraction import ExtractionMethod, FileOutcome, describe_ocr_unavailable
+from text_extraction import (
+    ExtractionMethod,
+    FileOutcome,
+    MarkdownExtractionService,
+    describe_ocr_unavailable,
+)
 from vocabulary import AnalysisMethod, Property, Rendition
 
 StageName = Literal["scope", "extraction", "indexing", "analysis", "benchmark"]
@@ -86,7 +95,7 @@ class PipelineEvents:
         self,
         on_stage: Callable[[StageReport], None] | None = None,
         on_extraction: Callable[[FileOutcome, int, int], None] | None = None,
-        on_index: Callable[[Any, int, int], None] | None = None,
+        on_index: Callable[[IndexOutcome, int, int], None] | None = None,
         on_run_start: Callable[[AnalysisRun], None] | None = None,
         on_finding: Callable[[AnalysisRun, FindingOutcome], None] | None = None,
     ) -> None:
@@ -97,47 +106,55 @@ class PipelineEvents:
         self.on_finding = on_finding
 
 
-def run_scope(request: PipelineRequest, ground_truth: GroundTruth | None) -> RunScope:
-    """The scope the pipeline's Analysis Runs record."""
-    if request.dois:
-        return "custom"
-    if request.scope == "ground_truth" and ground_truth is None:
-        return "corpus"  # without a Ground Truth, every Document is analysed
-    return request.scope
+class Pipeline:
+    """The stages, each done by the slice the Workspace hands in.
 
+    - `corpus`: the source PDFs, and where Text Extraction writes the Markdown Renditions
+    - `ground_truth`: the Documents in scope by default; None when there is none
+    - `text_extraction(methods)`: a Text Extraction able to run these methods
+    - `indexer()`: Indexing's indexer, only asked for when the retrieval method runs
+    - `analysis_runs`: planning and executing Analysis Runs, and which Documents have a
+      Rendition
+    - `benchmark()`: the Benchmark, only asked for when there is a Ground Truth to score against
+    """
 
-class PipelineService:
     def __init__(
         self,
-        source_dir: Path,
-        extracted_root: Path,
-        extractor_factory: Callable[[list[ExtractionMethod]], Any],
-        run_service: AnalysisRunService,
+        *,
+        corpus: CorpusService,
         ground_truth: GroundTruth | None,
-        prompts_dir: Path,
-        doi_overrides: dict[str, str] | None = None,
+        text_extraction: Callable[[list[ExtractionMethod]], MarkdownExtractionService],
+        indexer: Callable[[], RenditionIndexService],
+        analysis_runs: AnalysisRunService,
+        benchmark: Callable[[], BenchmarkService],
     ) -> None:
-        """`extractor_factory(methods)` returns a MarkdownExtractionService able to run them."""
-        self.source_dir = source_dir
-        self.extracted_root = extracted_root
-        self.extractor_factory = extractor_factory
-        self.run_service = run_service
+        self.corpus = corpus
         self.ground_truth = ground_truth
-        self.prompts_dir = prompts_dir
-        self.doi_overrides = doi_overrides or {}
+        self.text_extraction = text_extraction
+        self.indexer = indexer
+        self.analysis_runs = analysis_runs
+        self.benchmark = benchmark
 
     # -- scope --------------------------------------------------------------
 
+    def check(self, request: PipelineRequest) -> None:
+        """NotConfigured when an Analysis Method of the request is not set up."""
+        for method in request.methods:
+            self.analysis_runs.check(method)
+
+    def run_scope(self, request: PipelineRequest) -> RunScope:
+        """The scope the pipeline's Analysis Runs record."""
+        if request.dois:
+            return "custom"
+        if request.scope == "ground_truth" and self.ground_truth is None:
+            return "corpus"  # without a Ground Truth, every Document is analysed
+        return request.scope
+
     def source_pdfs(self) -> dict[str, Path]:
-        if not self.source_dir.is_dir():
-            raise FileNotFoundError(f"PDF source folder not found: {self.source_dir}")
-        found: dict[str, Path] = {}
-        for path in sorted(self.source_dir.glob("*.pdf")):
-            try:
-                found[doi_from_file_stem(path.stem, self.doi_overrides)] = path
-            except ValueError:
-                continue
-        return found
+        source = self.corpus.source_root
+        if not source.is_dir():
+            raise FileNotFoundError(f"PDF source folder not found: {source}")
+        return self.corpus.pdfs()
 
     def scope(self, request: PipelineRequest) -> tuple[list[str], list[str], dict[str, Path]]:
         """(Documents with a PDF, requested Documents without one, DOI -> PDF)."""
@@ -151,7 +168,9 @@ class PipelineService:
         present = [doi for doi in wanted if doi in pdfs]
         missing = [doi for doi in wanted if doi not in pdfs]
         if not present:
-            raise ValueError(f"none of the requested Documents has a PDF in {self.source_dir}")
+            raise ValueError(
+                f"none of the requested Documents has a PDF in {self.corpus.source_root}"
+            )
         return present, missing, pdfs
 
     # -- run ----------------------------------------------------------------
@@ -175,7 +194,7 @@ class PipelineService:
         try:
             dois, missing, pdfs = self.scope(request)
             report.dois, report.missing_pdfs = dois, missing
-            report.scope = run_scope(request, self.ground_truth)
+            report.scope = self.run_scope(request)
             for current, stage in stages:
                 if should_stop():
                     raise PipelineCancelled
@@ -197,17 +216,18 @@ class PipelineService:
 
     def _extraction(self, request, report, pdfs, events, should_stop) -> StageReport:
         methods = [ExtractionMethod(r.value) for r in request.renditions]
-        extractor = self.extractor_factory(methods)
+        extractor = self.text_extraction(methods)
         files = [pdfs[doi] for doi in report.dois]
+        output = self.corpus.extracted_root
         result = extractor.extract_files(
             files,
-            self.extracted_root,
+            output,
             methods,
             overwrite=request.overwrite_extraction,
             on_progress=events.on_extraction,
         )
         # The Document page reads failures from the merged report.
-        extractor.write_report(self.extracted_root, result)
+        extractor.write_report(output, result)
         counts = result.summary()
         failed = [o for o in result.outcomes if o.status == "failed"]
         message = (
@@ -230,7 +250,7 @@ class PipelineService:
     def _indexing(self, request, report, pdfs, events, should_stop) -> StageReport:
         if AnalysisMethod.RETRIEVAL not in request.methods:
             return StageReport(name="indexing", state="skipped", message="No retrieval method.")
-        indexer = self.run_service.methods.indexer()
+        indexer = self.indexer()
         details: dict[str, Any] = {}
         failed = 0
         for rendition in request.renditions:
@@ -267,7 +287,7 @@ class PipelineService:
             for rendition in request.renditions:
                 if should_stop():
                     return StageReport(name="analysis", state="cancelled", details={"runs": runs})
-                available = self.run_service.documents_with(rendition)
+                available = self.analysis_runs.documents_with(rendition)
                 dois = [doi for doi in report.dois if doi in available]
                 if not dois:
                     runs.append(
@@ -289,9 +309,9 @@ class PipelineService:
                     scope=report.scope,
                     overwrite=request.overwrite_findings,
                 )
-                run, prompt_sets, asker = self.run_service.plan(run_request)
+                run, prompt_sets, asker = self.analysis_runs.plan(run_request)
                 events.on_run_start(run)
-                run = self.run_service.execute(
+                run = self.analysis_runs.execute(
                     run,
                     prompt_sets,
                     asker,
@@ -327,9 +347,7 @@ class PipelineService:
             return StageReport(name="benchmark", state="skipped", message="No Ground Truth.")
         if not report.run_ids:
             return StageReport(name="benchmark", state="skipped", message="No runs to score.")
-        excluded = excluded_dois(load_prompt_sets(self.prompts_dir).values())
-        service = BenchmarkService(self.run_service.store, self.ground_truth, excluded)
-        report.benchmark = service.benchmark(report.run_ids)
+        report.benchmark = self.benchmark().benchmark(report.run_ids)
         return StageReport(
             name="benchmark",
             state="completed",

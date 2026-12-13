@@ -7,13 +7,11 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import api
-from analysis import AnalysisRunService, InMemoryAnalysisStore, MethodBuilder, PropertyAsker
-from corpus import RenditionStore
+from analysis import InMemoryAnalysisStore
 from fastapi.testclient import TestClient
 from ground_truth import parse_ground_truth_rows
 from indexing import InMemoryChunkStore
-from service.pipeline_service import PipelineEvents, PipelineRequest, PipelineService
-from text_extraction import MarkdownExtractionService
+from pipeline import PipelineEvents, PipelineRequest
 from vocabulary import AnalysisMethod, Property
 from workspace import MemoryStorage, Workspace
 
@@ -82,22 +80,8 @@ class PipelineFixture(unittest.TestCase):
         return workspace(self)
 
     def service(self, ground_truth=GROUND_TRUTH):
-        renditions = RenditionStore(root=self.extracted)
-        return PipelineService(
-            source_dir=self.source,
-            extracted_root=self.extracted,
-            extractor_factory=lambda methods: MarkdownExtractionService(ocr_service=self.ocr),
-            run_service=AnalysisRunService(
-                renditions=renditions,
-                prompts_dir=self.prompts,
-                asker_factory=lambda model: PropertyAsker(self.client, model or "m", retries=0),
-                store=self.store,
-                ground_truth=ground_truth,
-                methods=MethodBuilder(renditions, embedder=self.embedder, chunks=self.chunks),
-            ),
-            ground_truth=ground_truth,
-            prompts_dir=self.prompts,
-        )
+        """The Pipeline, with its stages supplied by the fixture's Workspace."""
+        return workspace(self, ground_truth).pipeline()
 
 
 def workspace(fixture, ground_truth=GROUND_TRUTH):

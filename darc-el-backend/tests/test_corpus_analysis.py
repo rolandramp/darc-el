@@ -33,7 +33,7 @@ from corpus_analysis import (
 )
 from fastapi.testclient import TestClient
 from indexing import InMemoryChunkStore, RenditionChunk
-from service.pipeline_service import PipelineRequest
+from pipeline import PipelineRequest
 from vocabulary import AnalysisMethod, Property, Quantity, Rendition
 from workspace import MemoryStorage, Workspace
 

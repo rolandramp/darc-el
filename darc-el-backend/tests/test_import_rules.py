@@ -56,7 +56,7 @@ assert set(BELOW) == SLICES
 
 # The packages from before the slices. Each ticket empties one more; ticket 12 deletes them
 # and this list with them.
-EXEMPT = frozenset({"api", "service", "core"})
+EXEMPT = frozenset({"api", "core"})
 KNOWN = SLICES | {"infra", "vocabulary", "workspace"} | EXEMPT
 
 
@@ -197,6 +197,7 @@ class ImportRuleTests(unittest.TestCase):
                 "ground_truth",
                 "benchmark",
                 "corpus_analysis",
+                "pipeline",
             },
             walked,
         )
