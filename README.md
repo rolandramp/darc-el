@@ -55,15 +55,15 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
   Overpotential, Activation Energy, Stability and Economic Viability, with evidence quotes,
   a Benchmark against the Ground Truth and a one-command pipeline (API + CLI)
 - PDF-to-Markdown extraction with pypdf or OCR (Markdown Renditions)
-- UI pages for home, monitor, document management, and model interaction
+- UI pages for home, monitor, document management, analysis, Corpus, and Prompt Sets
 - Document upload parsing, chunking, Neo4j ingestion, and document deletion workflows
 - OCR for PDFs and images through OvisOCR3 (plain text, Markdown, structured/layout JSON, key-value JSON)
-- Prompting through the default-model endpoint with provider routing via the shared model registry
+- LLM provider routing via the shared model registry
 - Runtime observability through health and status endpoints exposed to the UI
 
 ## System Architecture
 
-DARC-EL runs as a compose-managed multi-service stack. The backend orchestrates document upload and ingestion, OCR transcription, document management operations, and LLM/embedding provider routing through a shared registry configured in `config/llm_models.yaml`, while the Django UI consumes backend APIs for monitoring and interaction workflows.
+DARC-EL runs as a compose-managed multi-service stack. The backend orchestrates document upload and ingestion, OCR transcription, document management operations, and LLM/embedding provider routing through a shared registry configured in `config/llm_models.yaml`, while the Django UI consumes backend APIs for monitoring, document management and analysis workflows.
 
 The diagram below shows the deployment topology and service boundaries.
 
@@ -113,7 +113,6 @@ flowchart TD
 	API -->|POST /ocr| OCRS[OcrService]
 	OCRS -->|rasterise PDF, cap image tokens| OCRP[OvisOCR3 Provider\nllama.cpp multimodal]
 
-	API -->|POST /llm/default-model| LLM
 	LLM --> LLMP[llama.cpp Provider\nchat + embeddings]
 	LLM -.-> OLLP[Ollama Provider\nlegacy fallback]
 	LLM --> ORP[OpenRouter Provider]

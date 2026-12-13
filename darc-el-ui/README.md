@@ -49,10 +49,9 @@ docker compose up -d --build --force-recreate darc-el-ui
 
 - Monitor page: `/monitor` (health of every compose service, probed directly by the UI, plus the backend LLM registry)
 - Document page: `/document`
-- Model page: `/model`
 - Analysis page: `/analysis` (Property Analysis), with one page per run at `/analysis/runs/<id>/`
 
-The UI includes a top menu with `Monitor`, `Document`, `Model` and `Analysis` items.
+The UI includes a top menu with `Monitor`, `Document`, `Analysis`, `Corpus` and `Prompts` items.
 The document page shows the corpus from `GET /documents`: one row per Document (a PDF in the
 backend's data folder named after its DOI), whether it is in the Ground Truth, and per Rendition
 (pypdf, OCR) the Text Extraction state (exists, missing, failed) and the Indexing state (indexed,
@@ -64,7 +63,6 @@ for one Document or for every Document that needs it, and deletes Documents
 (`DELETE /documents/{doi}`). Re-extracting, re-indexing and deleting ask for confirmation.
 Actions are disabled while a job runs (the page then reloads every 5 s) and when the OCR server,
 embedding server or Neo4j they need is not up.
-The model page is separate and sends prompts to backend `POST /llm/default-model` for default model interaction.
 
 ## Analysis Page
 

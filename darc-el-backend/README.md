@@ -33,7 +33,6 @@ docker compose up -d --build --force-recreate darc-el-backend
 - `GET /health` checks backend service health.
 - `GET /status` reports runtime status.
 - `GET /llm/status` returns non-secret LLM client configuration and initialization state.
-- `POST /llm/default-model` sends a prompt to the configured default model.
 - `POST /download` triggers literature download processing.
 - `POST /upload` adds PDFs to the corpus as Documents, optionally starting Text Extraction.
 - `POST /search` returns the document chunks most similar to a query.
@@ -66,17 +65,6 @@ which resolves to the chat model. Nomic Embed expects `search_document: ` /
 `search_query: ` prefixes on inputs; `EmbeddingService`
 ([`src/darc-el/service/embedding_service.py`](src/darc-el/service/embedding_service.py))
 adds them, so go through it rather than calling the client directly.
-
-## Default Model Prompt Endpoint
-
-Use `POST /llm/default-model` with JSON payload:
-
-- `prompt` (required)
-- `system_prompt` (optional)
-- `max_tokens` (optional)
-- `temperature` (optional)
-
-The endpoint invokes the configured default model through the shared client registry and returns model/provider metadata together with generated response text.
 
 ## Documents
 

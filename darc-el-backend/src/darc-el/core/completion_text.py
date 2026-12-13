@@ -1,6 +1,6 @@
 """Extract assistant text from an OpenAI-compatible completion payload.
 
-Shared by the text prompt endpoint and the OCR endpoint so both tolerate the
+Shared by `PropertyAsker` and `OcrService` so both tolerate the
 dict and object shapes returned by different OpenAI-compatible providers.
 """
 

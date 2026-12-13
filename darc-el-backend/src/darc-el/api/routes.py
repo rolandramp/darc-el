@@ -13,7 +13,6 @@ from api.background_operations import (
     OperationBusy,
 )
 from api.errors import DOMAIN_ERRORS, Unavailable, upstream
-from core.completion_text import extract_completion_text
 from core.doi import normalize_doi
 from core.download_request import DownloadRequest
 from core.errors import NotFound
@@ -84,13 +83,6 @@ router = APIRouter()
 class SearchRequest(BaseModel):
     query: str = Field(description="Natural-language search text.")
     top_k: int = Field(default=5, ge=1, le=100, description="Number of chunks to return.")
-
-
-class DefaultModelPromptRequest(BaseModel):
-    prompt: str
-    system_prompt: str | None = None
-    max_tokens: int | None = Field(default=None, ge=1)
-    temperature: float | None = Field(default=None, ge=0.0, le=2.0)
 
 
 def _now_iso() -> str:
@@ -222,55 +214,6 @@ def upload_status(request: Request) -> dict[str, object | None]:
 def llm_status(request: Request) -> dict[str, Any]:
     llm_client_service = request.app.state.llm_client_service
     return llm_client_service.status_payload()
-
-
-@router.post(
-    "/llm/default-model",
-    summary="Prompt the default model",
-    description="Sends a prompt to the configured default model and returns the generated text response.",
-    response_description="Prompt execution payload containing model metadata and generated response.",
-    responses={
-        400: {"description": "Prompt input was empty."},
-        502: {"description": "Default model invocation failed."},
-    },
-)
-def prompt_default_model(
-    request: Request,
-    prompt_request: DefaultModelPromptRequest,
-) -> dict[str, Any]:
-    prompt = prompt_request.prompt.strip()
-    if not prompt:
-        raise ValueError("prompt must not be empty")
-
-    llm_client_service = request.app.state.llm_client_service
-    model_name = llm_client_service.default_model
-
-    messages: list[dict[str, str]] = []
-    if prompt_request.system_prompt and prompt_request.system_prompt.strip():
-        messages.append({"role": "system", "content": prompt_request.system_prompt.strip()})
-    messages.append({"role": "user", "content": prompt})
-
-    payload: dict[str, Any] = {
-        "model": model_name,
-        "messages": messages,
-    }
-    if prompt_request.max_tokens is not None:
-        payload["max_tokens"] = prompt_request.max_tokens
-    if prompt_request.temperature is not None:
-        payload["temperature"] = prompt_request.temperature
-
-    with upstream("Default model invocation"):
-        client = llm_client_service.get_client(model_name=model_name)
-        completion = client.chat.completions.create(**payload)
-        response_text = extract_completion_text(completion)
-
-    return {
-        "status": "completed",
-        "provider": llm_client_service.default_provider,
-        "model": model_name,
-        "prompt": prompt,
-        "response": response_text,
-    }
 
 
 def _with_chunk_store(workspace: Workspace, action):
