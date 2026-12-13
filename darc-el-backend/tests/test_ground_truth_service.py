@@ -4,7 +4,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import api
 from fastapi.testclient import TestClient
 from ground_truth import (
     MAX_UPLOAD_BYTES,
@@ -231,7 +230,7 @@ class GroundTruthFileTest(GroundTruthFileFixture):
 class GroundTruthRoutesTest(GroundTruthFileFixture):
     def setUp(self):
         super().setUp()
-        api.initialize_app_state(
+        main.initialize_app_state(
             main.app, main.load_llm_registry_config(str(REPO_ROOT / "config" / "llm_models.yaml"))
         )
         root = self.path.parents[1]

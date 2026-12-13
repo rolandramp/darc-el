@@ -16,11 +16,14 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from analysis import AnalysisStore
-from core.property_analysis import VALUE_SCORED_PROPERTIES, AnalysisRun, StoredFinding
+from analysis import AnalysisRun, AnalysisStore, StoredFinding
 from ground_truth import ExpectedFinding, GroundTruth
 from pydantic import BaseModel, Field
 from vocabulary import Property, Quantity
+
+# Properties whose reported values are scored against the Ground Truth; the
+# others are scored on whether they are Reported only.
+VALUE_SCORED_PROPERTIES = frozenset({Property.OVERPOTENTIAL, Property.STABILITY})
 
 VALUE_TOLERANCE = 0.05
 

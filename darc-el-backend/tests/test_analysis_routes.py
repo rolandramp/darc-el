@@ -2,7 +2,6 @@ import time
 import unittest
 from unittest.mock import patch
 
-import api
 from fastapi.testclient import TestClient
 from workspace import MemoryStorage, Workspace
 
@@ -18,7 +17,7 @@ LLM_CONFIG_PATH = REPO_ROOT / "config" / "llm_models.yaml"
 class AnalysisRouteTest(RunFixture):
     def setUp(self):
         super().setUp()
-        api.initialize_app_state(main.app, main.load_llm_registry_config(str(LLM_CONFIG_PATH)))
+        main.initialize_app_state(main.app, main.load_llm_registry_config(str(LLM_CONFIG_PATH)))
         main.app.state.workspace = self.workspace
         target = patch("main.load_dotenv")
         target.start()

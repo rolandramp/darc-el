@@ -7,7 +7,7 @@ import re
 import unittest
 
 import analysis
-from core.property_analysis import AnalysisRunRequest
+from analysis import AnalysisRunRequest
 from infra.errors import NotConfigured
 from workspace import MemoryStorage, Workspace
 

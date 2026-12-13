@@ -9,7 +9,6 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from core.property_analysis import PropertyFinding
 from corpus import RenditionStore
 from ground_truth import ExpectedFinding, GroundTruth
 from indexing import RetrievedChunk
@@ -19,6 +18,7 @@ from vocabulary import AnalysisMethod, Property, Rendition
 
 from .asker import PropertyAsker
 from .methods import MethodBuilder
+from .models import PropertyFinding
 from .prompt_sets import load_prompt_sets
 from .prompted import PageOutcome
 

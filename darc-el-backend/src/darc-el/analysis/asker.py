@@ -6,16 +6,11 @@ import json
 import re
 from typing import Any
 
-from core.property_analysis import (
-    ECONOMIC_ASSESSMENTS,
-    NO_ASSESSMENT,
-    PROPERTY_QUANTITIES,
-    PropertyAnswer,
-)
 from infra.completion_text import extract_completion_text
 from pydantic import ValidationError
-from vocabulary import Property
+from vocabulary import PROPERTY_QUANTITIES, Property
 
+from .models import ECONOMIC_ASSESSMENTS, NO_ASSESSMENT, PropertyAnswer
 from .prompt_sets import PromptSet
 
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")

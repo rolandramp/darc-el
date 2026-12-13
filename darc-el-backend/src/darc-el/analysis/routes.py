@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from core.property_analysis import AnalysisRun, AnalysisRunRequest
 from fastapi import APIRouter, HTTPException, Request, Response
 from infra.errors import NotFound, upstream
 from pydantic import BaseModel, Field
@@ -13,6 +12,7 @@ from starlette.concurrency import run_in_threadpool
 from vocabulary import Property
 
 from .export import findings_to_csv
+from .models import AnalysisRun, AnalysisRunRequest
 from .operation import KIND, run_payload, start
 from .prompt_sets import (
     PromptSetFile,

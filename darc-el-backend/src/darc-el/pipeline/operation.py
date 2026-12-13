@@ -18,7 +18,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
-from core.property_analysis import AnalysisRun, FindingOutcome
+from analysis import AnalysisRun, FindingOutcome
 from indexing import IndexOutcome
 from infra.background_operations import Launch, OperationInterface
 from infra.errors import upstream

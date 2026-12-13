@@ -3,7 +3,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import api
 from analysis import (
     PromptTrialRequest,
     PromptTrialService,
@@ -129,7 +128,7 @@ class PromptTrialServiceTest(TrialFixture):
 class PromptTrialRouteTest(TrialFixture):
     def setUp(self):
         super().setUp()
-        api.initialize_app_state(main.app, main.load_llm_registry_config(str(LLM_CONFIG_PATH)))
+        main.initialize_app_state(main.app, main.load_llm_registry_config(str(LLM_CONFIG_PATH)))
         main.app.state.workspace = lambda: Workspace(
             source_root=self.root / "data",
             extracted_root=self.root,

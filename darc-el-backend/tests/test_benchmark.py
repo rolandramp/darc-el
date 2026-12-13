@@ -3,8 +3,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import api
-from analysis import InMemoryAnalysisStore
+from analysis import (
+    AnalysisRun,
+    Evidence,
+    InMemoryAnalysisStore,
+    PropertyValue,
+    Statement,
+    StoredFinding,
+)
 from benchmark import (
     BenchmarkService,
     documents_to_csv,
@@ -12,7 +18,6 @@ from benchmark import (
     rows_to_csv,
     value_matches,
 )
-from core.property_analysis import AnalysisRun, Evidence, PropertyValue, Statement, StoredFinding
 from fastapi.testclient import TestClient
 from ground_truth import parse_ground_truth_rows
 from vocabulary import AnalysisMethod, Property, Quantity, Rendition
@@ -203,7 +208,7 @@ class BenchmarkServiceTest(unittest.TestCase):
 
 class BenchmarkRouteTest(unittest.TestCase):
     def setUp(self):
-        api.initialize_app_state(
+        main.initialize_app_state(
             main.app, main.load_llm_registry_config(str(REPO_ROOT / "config" / "llm_models.yaml"))
         )
         store = populated_store()

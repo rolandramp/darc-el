@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 
-from core.property_analysis import AnalysisRun, StoredFinding
+from .models import AnalysisRun, StoredFinding
 
 CSV_COLUMNS = (
     "run_id",

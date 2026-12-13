@@ -13,8 +13,7 @@ import io
 from collections.abc import Iterable
 from typing import Any, Literal
 
-from analysis import CSV_COLUMNS, finding_rows, run_payload
-from core.property_analysis import AnalysisRun, StoredFinding
+from analysis import CSV_COLUMNS, AnalysisRun, StoredFinding, finding_rows, run_payload
 from corpus import CorpusDocument, DocumentList
 from pydantic import BaseModel, Field
 from vocabulary import Property

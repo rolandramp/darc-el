@@ -54,10 +54,7 @@ BELOW: dict[str, frozenset[str]] = {
 assert set(BELOW) == SLICES
 
 
-# The packages from before the slices. Each ticket empties one more; ticket 12 deletes them
-# and this list with them.
-EXEMPT = frozenset({"api", "core"})
-KNOWN = SLICES | {"infra", "vocabulary", "workspace"} | EXEMPT
+KNOWN = SLICES | {"infra", "vocabulary", "workspace"}
 
 
 def _top(module: str) -> str:
@@ -165,7 +162,7 @@ class ImportRuleTests(unittest.TestCase):
         self.assertIn("indexing.store imports analysis; indexing may import only corpus", found[1])
 
     def test_no_slice_imports_the_workspace(self) -> None:
-        found = violations({"pipeline.operation": {"workspace"}, "api.routes": {"workspace"}})
+        found = violations({"pipeline.operation": {"workspace"}, "main": {"workspace"}})
         self.assertEqual(len(found), 1)
         self.assertIn("pipeline.operation imports workspace", found[0])
 

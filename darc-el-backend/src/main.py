@@ -33,9 +33,8 @@ app = FastAPI(title="DARC-EL Service API", version=backend_version(), lifespan=l
 
 
 def routers() -> list[APIRouter]:
-    """Every router the server offers; each slice adds its own here."""
+    """Every router the server offers: each slice's routes and the `infra` routes."""
     from analysis.routes import router as analysis_routes  # type: ignore[import-not-found]
-    from api.routes import router as old_routes  # type: ignore[import-not-found]
     from benchmark.routes import router as benchmark_routes  # type: ignore[import-not-found]
     from corpus.routes import router as corpus_routes  # type: ignore[import-not-found]
     from corpus_analysis.routes import (  # type: ignore[import-not-found]
@@ -59,7 +58,6 @@ def routers() -> list[APIRouter]:
         benchmark_routes,
         corpus_analysis_routes,
         pipeline_routes,
-        old_routes,
     ]
 
 
@@ -72,6 +70,24 @@ def configure_app(app: FastAPI) -> None:
 
 
 configure_app(app)
+
+
+def initialize_app_state(app: FastAPI, registry_config: LLMRegistryFileConfig) -> None:
+    """The server's state: upload status, the Background Operation runner, the LLM clients and
+    the factory that builds each request's Workspace."""
+    from corpus.routes import default_upload_status  # type: ignore[import-not-found]
+    from infra.background_operations import BackgroundOperations  # type: ignore[import-not-found]
+    from infra.llm import OpenAIClientService  # type: ignore[import-not-found]
+    from text_extraction.routes import start_text_extraction  # type: ignore[import-not-found]
+    from workspace import Workspace  # type: ignore[import-not-found]
+
+    app.state.upload_status = default_upload_status()
+    app.state.operations = BackgroundOperations()
+    # An upload may start Text Extraction; the Corpus routes can't import that slice.
+    app.state.start_text_extraction = start_text_extraction
+    app.state.llm_client_service = OpenAIClientService(registry_config=registry_config)
+    # Each request builds its own Workspace from the environment; tests replace this factory.
+    app.state.workspace = lambda: Workspace.from_env(app.state.llm_client_service)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -118,8 +134,6 @@ def require_env(name: str) -> str:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
-
-    from api import initialize_app_state  # type: ignore[import-not-found]
 
     registry_config = load_llm_registry_config(args.llm_config_path)
 

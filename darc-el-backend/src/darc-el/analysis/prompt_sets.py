@@ -9,11 +9,12 @@ from collections.abc import Iterable
 from pathlib import Path
 
 import yaml
-from core.property_analysis import ANSWER_FORMAT, PropertyAnswer
 from infra.doi import normalize_doi
 from infra.errors import Conflict
 from pydantic import BaseModel, Field, field_validator, model_validator
 from vocabulary import Property
+
+from .models import ANSWER_FORMAT, PropertyAnswer
 
 PROMPTS_DIR_ENV = "PROMPTS_DIR"
 DEFAULT_PROMPTS_DIR = "/app/config/prompts"

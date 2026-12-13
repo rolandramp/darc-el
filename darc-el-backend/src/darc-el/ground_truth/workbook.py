@@ -15,10 +15,9 @@ import os
 from pathlib import Path
 from typing import Any
 
-from core.property_analysis import PROPERTY_QUANTITIES
 from infra.doi import normalize_doi
 from pydantic import BaseModel, Field
-from vocabulary import Property, Quantity
+from vocabulary import PROPERTY_QUANTITIES, Property, Quantity
 
 GROUND_TRUTH_PATH_ENV = "GROUND_TRUTH_PATH"
 DEFAULT_GROUND_TRUTH_PATH = "/app/data/ground_truth/ground_truth.xlsx"

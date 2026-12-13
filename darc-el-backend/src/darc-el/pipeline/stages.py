@@ -14,9 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from analysis import AnalysisRunService
+from analysis import AnalysisRun, AnalysisRunRequest, AnalysisRunService, FindingOutcome, RunScope
 from benchmark import BenchmarkReport, BenchmarkService
-from core.property_analysis import AnalysisRun, AnalysisRunRequest, FindingOutcome, RunScope
 from corpus import CorpusService
 from ground_truth import GroundTruth
 from indexing import IndexOutcome, RenditionIndexService

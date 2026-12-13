@@ -6,7 +6,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import api
 from analysis import InMemoryAnalysisStore
 from fastapi.testclient import TestClient
 from ground_truth import parse_ground_truth_rows
@@ -182,7 +181,7 @@ class PipelineServiceTest(PipelineFixture):
 class PipelineRouteTest(PipelineFixture):
     def setUp(self):
         super().setUp()
-        api.initialize_app_state(
+        main.initialize_app_state(
             main.app, main.load_llm_registry_config(str(REPO_ROOT / "config" / "llm_models.yaml"))
         )
         main.app.state.workspace = self.workspace

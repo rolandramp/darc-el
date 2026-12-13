@@ -4,9 +4,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-import api
 from analysis import (
     PROMPTED_SETTINGS,
+    AnalysisRunRequest,
     AnalysisRunService,
     InMemoryAnalysisStore,
     MethodBuilder,
@@ -18,7 +18,6 @@ from analysis import (
     load_prompt_sets,
     passage,
 )
-from core.property_analysis import AnalysisRunRequest
 from corpus import RenditionStore
 from fastapi.testclient import TestClient
 from indexing import InMemoryChunkStore, RenditionChunk, RenditionIndexService, chunk_document
@@ -243,7 +242,7 @@ class RetrievalRunAndTrialTest(RetrievalFixture):
 class IndexRouteTest(RetrievalFixture):
     def setUp(self):
         super().setUp()
-        api.initialize_app_state(
+        main.initialize_app_state(
             main.app, main.load_llm_registry_config(str(REPO_ROOT / "config" / "llm_models.yaml"))
         )
         main.app.state.workspace = lambda: Workspace(

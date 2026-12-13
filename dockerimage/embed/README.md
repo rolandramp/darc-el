@@ -50,7 +50,7 @@ Nomic Embed requires task instruction prefixes:
 - Search queries: `search_query: <text>`
 
 Omitting the prefixes silently degrades retrieval quality. The backend applies
-them in `darc-el-backend/src/darc-el/service/embedding_service.py`, the one
+them in `darc-el-backend/src/darc-el/indexing/embedding.py`, the one
 place that calls this server: Indexing (`POST /renditions/index`) embeds Chunks
 and the Retrieval Method embeds its queries. Do not call the endpoint from elsewhere without going through
 `EmbeddingService`.

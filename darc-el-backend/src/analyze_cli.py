@@ -326,7 +326,7 @@ def describe_finding_outcome(outcome: dict) -> str:
 
 def cmd_run(args: argparse.Namespace, workspace) -> int:
     import analysis
-    from core.property_analysis import AnalysisRunRequest
+    from analysis import AnalysisRunRequest
     from infra.background_operations import PrintingOperation
     from vocabulary import AnalysisMethod, Property, Rendition
 

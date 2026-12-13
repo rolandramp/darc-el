@@ -13,14 +13,6 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
-from core.property_analysis import (
-    AnalysisRun,
-    AnalysisRunRequest,
-    FindingOutcome,
-    RunScope,
-    StoredFinding,
-    finding_key,
-)
 from corpus import RenditionStore
 from ground_truth import GroundTruth
 from infra.doi import normalize_doi
@@ -28,6 +20,14 @@ from vocabulary import AnalysisMethod, Property, Rendition
 
 from .asker import AskError, PropertyAsker
 from .methods import MethodBuilder
+from .models import (
+    AnalysisRun,
+    AnalysisRunRequest,
+    FindingOutcome,
+    RunScope,
+    StoredFinding,
+    finding_key,
+)
 from .prompt_sets import PromptSet, load_prompt_sets
 from .prompted import PromptedMethod
 from .retrieval import RetrievalMethod

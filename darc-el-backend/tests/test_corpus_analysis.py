@@ -6,13 +6,12 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import api
-from analysis import InMemoryAnalysisStore
-from core.property_analysis import (
+from analysis import (
     AnalysisRun,
     AnalysisRunRequest,
     Evidence,
     FindingOutcome,
+    InMemoryAnalysisStore,
     PropertyValue,
     StoredFinding,
 )
@@ -275,7 +274,7 @@ class CorpusPipelineTest(PipelineFixture):
 
 class CorpusRouteTest(unittest.TestCase):
     def setUp(self):
-        api.initialize_app_state(
+        main.initialize_app_state(
             main.app, main.load_llm_registry_config(str(REPO_ROOT / "config" / "llm_models.yaml"))
         )
         temp = tempfile.TemporaryDirectory()

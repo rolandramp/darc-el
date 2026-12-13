@@ -14,7 +14,6 @@ if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
 workspace = importlib.import_module("workspace")
-api_module = importlib.import_module("api")
 extraction = importlib.import_module("text_extraction")
 main = importlib.import_module("main")
 
@@ -34,7 +33,7 @@ def wait_for_state(client, states, timeout=5.0):
 class ExtractRouteTests(unittest.TestCase):
     def setUp(self):
         registry_config = main.load_llm_registry_config(str(LLM_CONFIG_PATH))
-        api_module.initialize_app_state(main.app, registry_config)
+        main.initialize_app_state(main.app, registry_config)
 
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

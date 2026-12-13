@@ -1,6 +1,6 @@
 import unittest
 
-from core.property_analysis import (
+from analysis import (
     AnswerValue,
     Evidence,
     PropertyAnswer,

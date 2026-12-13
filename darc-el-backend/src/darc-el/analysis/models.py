@@ -1,4 +1,4 @@
-"""Domain models for Property Analysis. Terms follow GLOSSARY.md at the repo root."""
+"""The models of Analysis: model answers, Property Findings and Analysis Runs (GLOSSARY.md)."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import hashlib
 from typing import Literal
 
 from pydantic import BaseModel, Field, computed_field, model_validator
-from vocabulary import AnalysisMethod, Property, Quantity, Rendition
+from vocabulary import PROPERTY_QUANTITIES, AnalysisMethod, Property, Quantity, Rendition
 
 # Version of how a Prompt Set is put to the model (message layout, JSON schema, field
 # order). It is part of every Prompt Set's fingerprint, so changing the format gives
@@ -25,23 +25,6 @@ ECONOMIC_ASSESSMENTS = (
     NO_ASSESSMENT,
 )
 
-
-PROPERTY_QUANTITIES: dict[Property, tuple[Quantity, ...]] = {
-    Property.OVERPOTENTIAL: (Quantity.OVERPOTENTIAL_MV,),
-    Property.ACTIVATION_ENERGY: (Quantity.ACTIVATION_ENERGY_KJ_MOL,),
-    Property.STABILITY: (
-        Quantity.DURATION_H,
-        Quantity.CYCLES,
-        Quantity.PERFORMANCE_LOSS_PCT,
-        Quantity.CATALYST_LOSS_PCT,
-    ),
-    # Reported as a qualitative statement, never as a number.
-    Property.ECONOMIC_VIABILITY: (),
-}
-
-# Properties whose reported values are scored against the Ground Truth; the
-# others are scored on whether they are Reported only.
-VALUE_SCORED_PROPERTIES = frozenset({Property.OVERPOTENTIAL, Property.STABILITY})
 
 
 def _check_quantities(prop: Property, quantities: list[Quantity]) -> None:

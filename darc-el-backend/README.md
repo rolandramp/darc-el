@@ -7,6 +7,45 @@ FastAPI backend for DARC-EL.
 This README documents backend-specific setup and operations.
 For project-wide architecture and full-stack orchestration, see [`../README.md`](../README.md).
 
+## Layout
+
+The backend is split by glossary concept.
+Everything lives under `src/darc-el/`:
+
+- **Slices**, one package per concept: `corpus`, `text_extraction`, `indexing`, `analysis`,
+  `ground_truth`, `benchmark`, `corpus_analysis` and `pipeline`. A slice holds its HTTP routes
+  (`routes.py`), its Background Operation (`operation.py`) if it has one, its models and its
+  storage: each store's interface sits next to its Neo4j and in-memory implementations. There
+  is no separate persistence layer. A slice's `__init__` is its public interface.
+- **`infra`**: technical code that names no domain concept: the Neo4j connection and schema,
+  the LLM registry and clients, the Background Operation runner, the base errors and their HTTP
+  statuses, DOI parsing and overrides, the backend version, and the `/health` and `/llm/status`
+  routes.
+- **`vocabulary`**: the shared enums (Property, Analysis Method, Rendition, Quantity) and which
+  Quantities belong to each Property.
+- **The Workspace** (`workspace.py`): builds the slices from folders, models and storage, and
+  wires them together, for the server and both CLIs.
+
+`src/main.py` builds the app's router from each slice's routes and the `infra` routes.
+
+Slices depend on each other in one direction only:
+
+- Pipeline → Corpus, Ground Truth, Text Extraction, Indexing, Analysis, Benchmark
+- Corpus Analysis → Analysis, Corpus
+- Benchmark → Analysis, Ground Truth
+- Analysis → Corpus, Indexing, Ground Truth
+- Indexing → Corpus
+- Text Extraction → Corpus
+
+`tests/test_import_rules.py` enforces these rules, and also that:
+
+- a slice imports another slice only through its `__init__`
+- no slice imports the Workspace
+- `infra` imports no slice
+- `vocabulary` imports nothing from the project
+
+When a slice needs data from a slice above it, the Workspace passes it in as plain values.
+
 ## Run locally
 
 ```bash
@@ -70,7 +109,7 @@ adds them, so go through it rather than calling the client directly.
 A Document is a PDF in `EXTRACTION_SOURCE_ROOT` (`/app/data`, mounted read-write from
 `./data`) named after its DOI: `10.1039_D3MH02090H.pdf` is `10.1039/d3mh02090h` (see
 `config/doi_overrides.yaml` for stems that don't follow the pattern). The folder, not Neo4j,
-says which Documents exist ([ADR 0002](../docs/adr/0002-data-folder-defines-documents.md)).
+says which Documents exist.
 
 - `POST /upload` (`multipart/form-data`): PDFs in `files`; optional `doi` (single file only)
   when the file name is not a DOI; optional repeated `extract` (`pypdf`, `ocr`) to start Text
@@ -292,7 +331,7 @@ and `none` always means not reported.
 Loading checks every example: its answer must fit the Property, and each `evidence`
 must be a quote from its `text`. A run records `v<version>+<content hash>`, so **any**
 edit to the file gives new Findings instead of reusing stored ones. The hash also covers
-`ANSWER_FORMAT` (`core/property_analysis.py`), the version of how prompts are put to
+`ANSWER_FORMAT` (`analysis/models.py`), the version of how prompts are put to
 the model. Take examples from
 papers that are *not* in the Ground Truth, or that paper is dropped from the Benchmark.
 
@@ -415,13 +454,14 @@ older Documents their DOI. Deleting a Document also deletes its Findings.
 | `infra/` | Technical modules: LLM registry, Background Operation runner, base errors, DOI, version, `/health` and `/llm/status` |
 | `workspace.py` | Builds and wires everything for the server and both CLIs |
 | `corpus/` | Corpus: the Documents, upload, the Document list and delete, reading Markdown Renditions (pages, back matter, fingerprints), and the `/documents` and `/upload` routes |
-| `text_extraction/` | Text Extraction: pypdf and OCR, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation and `/extract` routes |
+| `text_extraction/` | Text Extraction: pypdf and OCR, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation, and the `/extract` and `/ocr` routes |
 | `indexing/` | Indexing: Chunk cutting, the embedding model, the indexer, the chunk store (Neo4j and in memory), its Background Operation and `/renditions/index` routes |
-| `core/property_analysis.py` | Findings, runs, Finding keys |
-| `analysis/` | Analysis: Prompt Sets (loading, checking, saving), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |
+| `analysis/` | Analysis: the models (answers, Findings, runs, Finding keys), Prompt Sets (loading, checking, saving), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |
 | `ground_truth/` | Ground Truth: reading the workbook, the expected values, the workbook file and its previous version (replace, restore, delete), and the `/ground-truth` routes |
 | `benchmark/` | Benchmark: scoring Findings against the Ground Truth, the summaries, the CSV and text output, and the `/benchmark` route |
+| `corpus_analysis/` | Corpus Analysis: the Reporting Matrix, readiness, export, and the `/corpus` and `/corpus/export` routes |
 | `pipeline/` | Pipeline: the stage order from Text Extraction to the Benchmark, cancelling between stages, the stage reports, its Background Operation and the `/pipeline` routes |
+| `src/main.py` | The server: app state, and the router built from every slice's routes |
 | `src/extract_cli.py` | The `extract-pdfs` CLI |
 | `src/analyze_cli.py` | The `analyze` CLI |
 

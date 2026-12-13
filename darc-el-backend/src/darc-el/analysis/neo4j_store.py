@@ -2,7 +2,7 @@
 
 (:Document)-[:HAS_FINDING]->(:PropertyFinding {key})<-[:INCLUDES]-(:AnalysisRun {id})
 
-A Finding is shared by every run with the same inputs (see core.property_analysis.finding_key).
+A Finding is shared by every run with the same inputs (see analysis.models.finding_key).
 Documents are keyed by DOI (docs/adr/0001).
 """
 
@@ -11,8 +11,9 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from core.property_analysis import AnalysisRun, StoredFinding
 from infra.neo4j import Neo4jConnection
+
+from .models import AnalysisRun, StoredFinding
 
 # PropertyFinding fields stored as plain node properties; the rest go in as JSON.
 _FINDING_SCALARS = (

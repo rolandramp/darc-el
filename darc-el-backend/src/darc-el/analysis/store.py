@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from core.property_analysis import AnalysisRun, StoredFinding
+from .models import AnalysisRun, StoredFinding
 
 
 class AnalysisStore(Protocol):

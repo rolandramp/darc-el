@@ -10,8 +10,6 @@ SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-api_routes = importlib.import_module("api.routes")
-api_module = importlib.import_module("api")
 ocr_request = importlib.import_module("text_extraction")
 main = importlib.import_module("main")
 backend_version = importlib.import_module("infra.version").backend_version
@@ -22,7 +20,7 @@ LLM_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "llm_models.y
 class MainOrchestrationTests(unittest.TestCase):
     def setUp(self):
         registry_config = main.load_llm_registry_config(str(LLM_CONFIG_PATH))
-        api_module.initialize_app_state(main.app, registry_config)
+        main.initialize_app_state(main.app, registry_config)
 
     @patch("main.load_dotenv")
     def test_health_endpoint_returns_ok(self, load_dotenv_mock):
@@ -133,7 +131,7 @@ class MainOrchestrationTests(unittest.TestCase):
         ocr_service.model_name = "ATH-MaaS/OvisOCR3-GGUF:Q4_K_M"
         ocr_service.ocr_document.side_effect = [
             ocr_result,
-            api_routes.UnsupportedOcrInputError("Unsupported OCR input: application/zip"),
+            ocr_request.UnsupportedOcrInputError("Unsupported OCR input: application/zip"),
         ]
 
         with patch("text_extraction.OcrService", return_value=ocr_service):

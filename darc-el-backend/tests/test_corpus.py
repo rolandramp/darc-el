@@ -4,7 +4,6 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import api
 import workspace
 from corpus import CorpusService, DuplicateDocument, RenditionStore, UploadRejected, fingerprint
 from fastapi.testclient import TestClient
@@ -328,7 +327,7 @@ class DeleteTest(CorpusFixture):
 class DocumentRoutesTest(CorpusFixture):
     def setUp(self):
         super().setUp()
-        api.initialize_app_state(
+        main.initialize_app_state(
             main.app, main.load_llm_registry_config(str(REPO_ROOT / "config" / "llm_models.yaml"))
         )
         self.chunk_store = MagicMock()

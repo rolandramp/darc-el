@@ -1,4 +1,4 @@
-"""The shared domain enums every slice may use. Terms follow GLOSSARY.md at the repo root.
+"""The shared domain enums every slice may use, and which Quantities belong to each Property. Terms follow GLOSSARY.md at the repo root.
 
 This package imports nothing from the project, so any slice can depend on it without
 depending on another slice (docs/adr/0003).
@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from enum import Enum
 
-__all__ = ["AnalysisMethod", "Property", "Quantity", "Rendition"]
+__all__ = ["PROPERTY_QUANTITIES", "AnalysisMethod", "Property", "Quantity", "Rendition"]
 
 
 class Property(str, Enum):
@@ -41,3 +41,18 @@ class Quantity(str, Enum):
     CYCLES = "cycles"
     PERFORMANCE_LOSS_PCT = "performance_loss_pct"
     CATALYST_LOSS_PCT = "catalyst_loss_pct"
+
+
+# Which Quantities are reported for each Property.
+PROPERTY_QUANTITIES: dict[Property, tuple[Quantity, ...]] = {
+    Property.OVERPOTENTIAL: (Quantity.OVERPOTENTIAL_MV,),
+    Property.ACTIVATION_ENERGY: (Quantity.ACTIVATION_ENERGY_KJ_MOL,),
+    Property.STABILITY: (
+        Quantity.DURATION_H,
+        Quantity.CYCLES,
+        Quantity.PERFORMANCE_LOSS_PCT,
+        Quantity.CATALYST_LOSS_PCT,
+    ),
+    # Reported as a qualitative statement, never as a number.
+    Property.ECONOMIC_VIABILITY: (),
+}

@@ -12,10 +12,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Protocol
 
-from core.property_analysis import AnalysisRun, AnalysisRunRequest, FindingOutcome
 from infra.background_operations import Launch, OperationInterface
 from infra.errors import upstream
 
+from .models import AnalysisRun, AnalysisRunRequest, FindingOutcome
 from .runs import AnalysisRunService
 
 KIND = "analysis"

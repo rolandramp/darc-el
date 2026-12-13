@@ -5,13 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from core.property_analysis import (
-    Evidence,
-    PropertyAnswer,
-    PropertyFinding,
-    PropertyValue,
-    Statement,
-)
 from corpus import Page, RenditionDocument, RenditionStore
 from indexing import RetrievedChunk
 from pydantic import BaseModel, Field
@@ -19,6 +12,13 @@ from vocabulary import Property, Rendition
 
 from .asker import AskError, PropertyAsker
 from .evidence import EvidenceChecker
+from .models import (
+    Evidence,
+    PropertyAnswer,
+    PropertyFinding,
+    PropertyValue,
+    Statement,
+)
 from .prompt_sets import PromptSet
 from .units import normalize_value
 

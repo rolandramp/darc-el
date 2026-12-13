@@ -1,7 +1,15 @@
 import unittest
 
-from analysis import AskError, PromptedMethod, PropertyAsker, load_prompt_sets, merge_findings
-from core.property_analysis import Evidence, PropertyFinding, PropertyValue
+from analysis import (
+    AskError,
+    Evidence,
+    PromptedMethod,
+    PropertyAsker,
+    PropertyFinding,
+    PropertyValue,
+    load_prompt_sets,
+    merge_findings,
+)
 from corpus import Page, RenditionDocument
 from vocabulary import Property, Quantity, Rendition
 

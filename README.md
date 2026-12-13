@@ -121,6 +121,15 @@ flowchart TD
 	STATUS --> CFG[GET /health, /upload/status, /llm/status]
 ```
 
+Inside the backend, the code is split by glossary concept.
+There is one package, or slice, per concept: Corpus, Text Extraction, Indexing, Analysis,
+Ground Truth, Benchmark, Corpus Analysis and Pipeline. Each slice holds its routes, its
+Background Operation, its models and its storage, with both the Neo4j and the in-memory
+implementation. Below the slices sit `infra`, technical code that names no domain concept,
+and `vocabulary`, the shared enums. The Workspace builds and wires the slices for the server
+and both CLIs. A test enforces the import rules. See
+[`darc-el-backend/README.md`](darc-el-backend/README.md#layout).
+
 Backend API endpoint details and upload internals are maintained in `darc-el-backend/README.md`.
 UI runtime and integration behavior are maintained in `darc-el-ui/README.md`.
 
