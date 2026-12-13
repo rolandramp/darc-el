@@ -5,51 +5,44 @@ from unittest.mock import patch
 
 import yaml
 from infra.llm import LLMRegistryFileConfig, OpenAIClientService
+from infra.neo4j import Neo4jConnection
 from pydantic import ValidationError
-from service.document_service import DocumentService, chunk_text
-from service.neo4j_document_service import Neo4jDocumentService
+from service.chunking import chunk_text
+from service.pdf_pages import DEFAULT_PDF_ZLIB_MAX_OUTPUT_LENGTH, pdf_zlib_max_output_length
 
 import main
 
 
-class DocumentServiceTests(unittest.TestCase):
+class ChunkAndPdfSettingsTests(unittest.TestCase):
     def test_chunk_text_cuts_overlapping_windows(self):
         chunks = chunk_text("a" * 2500, chunk_size=1000, overlap=100)
 
         self.assertGreaterEqual(len(chunks), 3)
         self.assertTrue(all(len(chunk) <= 1000 for chunk in chunks))
 
-    def test_document_ingestion_service_uses_default_pdf_zlib_limit(self):
-        service = DocumentService()
-
+    def test_pdf_page_reading_uses_default_pdf_zlib_limit(self):
         with patch.dict("os.environ", {}, clear=True):
-            limit = service._pdf_zlib_max_output_length()
+            limit = pdf_zlib_max_output_length()
 
-        self.assertEqual(limit, service.default_pdf_zlib_max_output_length)
+        self.assertEqual(limit, DEFAULT_PDF_ZLIB_MAX_OUTPUT_LENGTH)
 
-    def test_document_ingestion_service_uses_configured_pdf_zlib_limit(self):
-        service = DocumentService()
-
+    def test_pdf_page_reading_uses_configured_pdf_zlib_limit(self):
         with patch.dict("os.environ", {"PDF_ZLIB_MAX_OUTPUT_LENGTH": "250000000"}, clear=True):
-            limit = service._pdf_zlib_max_output_length()
+            limit = pdf_zlib_max_output_length()
 
         self.assertEqual(limit, 250000000)
 
-    def test_document_ingestion_service_clamps_negative_pdf_zlib_limit(self):
-        service = DocumentService()
-
+    def test_pdf_page_reading_clamps_negative_pdf_zlib_limit(self):
         with patch.dict("os.environ", {"PDF_ZLIB_MAX_OUTPUT_LENGTH": "-1"}, clear=True):
-            limit = service._pdf_zlib_max_output_length()
+            limit = pdf_zlib_max_output_length()
 
         self.assertEqual(limit, 0)
 
-    def test_document_ingestion_service_falls_back_for_invalid_pdf_zlib_limit(self):
-        service = DocumentService()
-
+    def test_pdf_page_reading_falls_back_for_invalid_pdf_zlib_limit(self):
         with patch.dict("os.environ", {"PDF_ZLIB_MAX_OUTPUT_LENGTH": "invalid"}, clear=True):
-            limit = service._pdf_zlib_max_output_length()
+            limit = pdf_zlib_max_output_length()
 
-        self.assertEqual(limit, service.default_pdf_zlib_max_output_length)
+        self.assertEqual(limit, DEFAULT_PDF_ZLIB_MAX_OUTPUT_LENGTH)
 
 
 class PydanticValidationTests(unittest.TestCase):
@@ -95,7 +88,7 @@ class PydanticValidationTests(unittest.TestCase):
             },
             clear=True,
         ):
-            service = Neo4jDocumentService()
+            service = Neo4jConnection()
 
         self.assertEqual(service.uri, "bolt://example:7687")
         self.assertEqual(service.user, "neo4j-user")
@@ -111,7 +104,7 @@ class PydanticValidationTests(unittest.TestCase):
             clear=True,
         ):
             with self.assertRaises(ValidationError) as exc:
-                Neo4jDocumentService()
+                Neo4jConnection()
 
         self.assertIn("Missing Neo4j password", str(exc.exception))
 

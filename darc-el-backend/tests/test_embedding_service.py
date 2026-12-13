@@ -4,9 +4,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 embedding_module = importlib.import_module("service.embedding_service")
-neo4j_module = importlib.import_module("service.neo4j_document_service")
+chunk_store_module = importlib.import_module("service.neo4j_chunk_store")
 EmbeddingService = embedding_module.EmbeddingService
-Neo4jDocumentService = neo4j_module.Neo4jDocumentService
+vector_index_statement = chunk_store_module.vector_index_statement
 
 NOMIC = "nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0"
 
@@ -84,7 +84,7 @@ class EmbeddingServiceTests(unittest.TestCase):
 
 class Neo4jVectorHelpersTests(unittest.TestCase):
     def test_vector_index_statement(self):
-        statement = Neo4jDocumentService._vector_index_statement(768)
+        statement = vector_index_statement(768)
         self.assertIn("IF NOT EXISTS", statement)
         self.assertIn("`vector.dimensions`: 768", statement)
         self.assertIn("'cosine'", statement)

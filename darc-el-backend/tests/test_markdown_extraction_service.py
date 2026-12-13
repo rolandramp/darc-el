@@ -12,12 +12,11 @@ if str(SRC_ROOT) not in sys.path:
 
 extraction = importlib.import_module("core.extraction")
 ocr_request = importlib.import_module("core.ocr_request")
-document_service_module = importlib.import_module("service.document_service")
+pdf_pages = importlib.import_module("service.pdf_pages")
 markdown_module = importlib.import_module("service.markdown_extraction_service")
 
 ExtractionMethod = extraction.ExtractionMethod
 MarkdownExtractionService = markdown_module.MarkdownExtractionService
-DocumentService = document_service_module.DocumentService
 
 
 def build_pdf(page_texts: list[str]) -> bytes:
@@ -81,9 +80,7 @@ def fake_ocr_service(page_texts: list[str]) -> MagicMock:
 class ExtractPdfPagesTests(unittest.TestCase):
     def test_returns_text_per_page(self):
         data = build_pdf(["Overpotential page", "Stability page"])
-        service = DocumentService()
-
-        metadata, pages = service.extract_pdf_pages(data)
+        metadata, pages = pdf_pages.read_pdf_pages(data)
 
         self.assertEqual(metadata["page_count"], 2)
         self.assertEqual([page.strip() for page in pages], ["Overpotential page", "Stability page"])

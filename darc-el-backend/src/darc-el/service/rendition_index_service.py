@@ -14,7 +14,7 @@ from typing import Any, Literal
 from infra.doi import normalize_doi
 from pydantic import BaseModel
 from service.chunk_store import ChunkStore, RenditionChunk
-from service.document_service import chunk_text
+from service.chunking import chunk_text
 from service.rendition_store import RenditionDocument, RenditionStore, fingerprint
 from vocabulary import Rendition
 

@@ -16,7 +16,7 @@ from core.extraction import (
 )
 from core.ocr_request import OcrMode
 from pydantic import BaseModel, ConfigDict, Field
-from service.document_service import DocumentService
+from service.pdf_pages import read_pdf_pages
 
 ProgressCallback = Callable[[FileOutcome, int, int], None]
 REPORT_FILE_NAME = "_report.json"
@@ -91,7 +91,6 @@ class MarkdownExtractionService(BaseModel):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    document_service: DocumentService = Field(default_factory=DocumentService)
     ocr_service: Any | None = Field(
         default=None,
         description="OcrService (or a fake with the same ocr_document signature). Needed for 'ocr'.",
@@ -105,7 +104,7 @@ class MarkdownExtractionService(BaseModel):
         data = pdf_path.read_bytes()
 
         if method == ExtractionMethod.PYPDF:
-            metadata, page_texts = self.document_service.extract_pdf_pages(data)
+            metadata, page_texts = read_pdf_pages(data)
             pages = [
                 ExtractedPage(number=index, text=_clean_text(text))
                 for index, text in enumerate(page_texts, start=1)

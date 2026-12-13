@@ -7,7 +7,7 @@ from core.extraction import ExtractionMethod
 from service.analysis_store import InMemoryAnalysisStore
 from service.chunk_store import InMemoryChunkStore
 from vocabulary import AnalysisMethod
-from workspace import LlmModels, MemoryStorage, Workspace
+from workspace import LlmModels, MemoryStorage, Neo4jStorage, Workspace
 
 from tests.fakes import FakeChatClient, FakeModels, markdown
 from tests.test_analysis_run_service import GROUND_TRUTH, reply
@@ -49,15 +49,14 @@ class WorkspaceFixture(unittest.TestCase):
         self.chunks = ClosingChunks()
 
     def workspace(self, embedder=None, ground_truth=GROUND_TRUTH, **changes):
+        inputs = {"doi_overrides": {}, "storage": MemoryStorage(self.store, self.chunks)}
         return Workspace(
             source_root=self.source,
             extracted_root=self.extracted,
             prompts_dir=self.root / "prompts",
             ground_truth=ground_truth,
-            doi_overrides={},
             models=FakeModels(FakeChatClient(reply), embedder=embedder),
-            storage=MemoryStorage(self.store, self.chunks),
-            **changes,
+            **(inputs | changes),
         )
 
 
@@ -118,6 +117,21 @@ class WorkspaceTest(WorkspaceFixture):
             self.assertEqual(pipeline.source_dir, self.source)
             self.assertIs(pipeline.ground_truth, GROUND_TRUTH)
         self.assertEqual((self.store.closed, self.chunks.closed), (1, 1))
+
+    def test_neo4j_connection_gets_the_workspace_doi_overrides(self):
+        given = []
+
+        def connection(doi_overrides):
+            given.append(doi_overrides)
+            return object()
+
+        workspace = self.workspace(
+            doi_overrides={"odd_name": "10.1000/odd"}, storage=Neo4jStorage(connection)
+        )
+        workspace.chunk_store()
+        workspace.analysis_store()
+
+        self.assertEqual(given, [{"odd_name": "10.1000/odd"}] * 2)
 
     def test_close_without_use_opens_nothing(self):
         workspace = self.workspace()

@@ -69,10 +69,10 @@ class FakeModels:
 class BrokenStorage:
     """Storage whose stores cannot be set up, like Neo4j being down."""
 
-    def analysis_store(self) -> Any:
+    def analysis_store(self, doi_overrides: Any) -> Any:
         raise RuntimeError("neo4j down")
 
-    def chunk_store(self) -> Any:
+    def chunk_store(self, doi_overrides: Any) -> Any:
         raise RuntimeError("neo4j down")
 
 

@@ -7,11 +7,11 @@ from unittest.mock import patch
 import api
 from core.property_analysis import AnalysisRunRequest
 from fastapi.testclient import TestClient
+from infra.neo4j import Neo4jConnection, doi_for_file_name, ensure_schema, reset_applied
 from service.analysis_methods import PROMPTED_SETTINGS, MethodBuilder
 from service.analysis_run_service import AnalysisRunService
 from service.analysis_store import InMemoryAnalysisStore
 from service.chunk_store import InMemoryChunkStore, RenditionChunk
-from service.neo4j_schema import doi_for_file_name, ensure_schema, reset_applied
 from service.prompt_set_service import load_prompt_sets
 from service.prompt_trial_service import PromptTrialRequest, PromptTrialService, format_trial
 from service.property_asker import PropertyAsker
@@ -337,6 +337,15 @@ class SchemaTest(unittest.TestCase):
         count = len(session.statements)
         ensure_schema(session, "bolt://test")
         self.assertEqual(len(session.statements), count)
+
+    def test_connection_migrates_with_its_doi_overrides(self):
+        session = FakeSession([{"id": "a", "file_name": "odd_name.pdf"}])
+        connection = Neo4jConnection(
+            uri="bolt://test", password="x", doi_overrides={"odd_name": "10.1000/ODD"}
+        )
+        connection.ensure_schema(session)
+        doi_updates = [p for s, p in session.statements if "SET d.doi = $doi" in s]
+        self.assertEqual(doi_updates, [{"id": "a", "doi": "10.1000/odd"}])
 
 
 if __name__ == "__main__":

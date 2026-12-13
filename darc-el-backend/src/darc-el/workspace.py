@@ -9,9 +9,9 @@ Workspace opens it also closes: use it as a context manager, or call `close`.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from core.extraction import ExtractionMethod
 from infra.doi import load_doi_overrides, resolve_doi_overrides_path
@@ -35,6 +35,9 @@ from service.prompt_trial_service import PromptTrialService
 from service.property_asker import PropertyAsker
 from service.rendition_index_service import RenditionIndexService
 from service.rendition_store import RenditionStore
+
+if TYPE_CHECKING:
+    from infra.neo4j import Neo4jConnection
 
 EXTRACTION_SOURCE_ROOT_ENV = "EXTRACTION_SOURCE_ROOT"
 EXTRACTION_OUTPUT_ROOT_ENV = "EXTRACTION_OUTPUT_ROOT"
@@ -129,36 +132,43 @@ def _url_client(url: str) -> Any:
 
 
 class Storage(Protocol):
-    """Where Analysis Runs, Property Findings and Chunks are kept."""
+    """Where Analysis Runs, Property Findings and Chunks are kept. Each store is given the
+    Workspace's DOI overrides."""
 
-    def analysis_store(self) -> AnalysisStore: ...
+    def analysis_store(self, doi_overrides: Mapping[str, str]) -> AnalysisStore: ...
 
-    def chunk_store(self) -> ChunkStore: ...
+    def chunk_store(self, doi_overrides: Mapping[str, str]) -> ChunkStore: ...
 
 
 class Neo4jStorage:
-    """Neo4j; `connection` gives the connection settings (it raises ValueError without a password)."""
+    """Neo4j. `connection` builds the connection from the Workspace's DOI overrides; it
+    raises ValueError without a password."""
 
-    def __init__(self, connection: Callable[[], Any] | None = None) -> None:
+    def __init__(
+        self, connection: Callable[[dict[str, str]], Neo4jConnection] | None = None
+    ) -> None:
         self._connection = connection
 
-    def _settings(self) -> Any:
-        from service.neo4j_document_service import Neo4jDocumentService
+    def _connect(self, doi_overrides: Mapping[str, str]) -> Neo4jConnection:
+        from infra.neo4j import Neo4jConnection
 
+        overrides = dict(doi_overrides)
         try:
-            return self._connection() if self._connection is not None else Neo4jDocumentService()
+            if self._connection is not None:
+                return self._connection(overrides)
+            return Neo4jConnection(doi_overrides=overrides)
         except ValueError as exc:  # no password: Neo4j is not set up for this server
             raise NotConfigured(str(exc)) from exc
 
-    def analysis_store(self) -> AnalysisStore:
+    def analysis_store(self, doi_overrides: Mapping[str, str]) -> AnalysisStore:
         from service.neo4j_analysis_store import Neo4jAnalysisStore
 
-        return Neo4jAnalysisStore(self._settings())
+        return Neo4jAnalysisStore(self._connect(doi_overrides))
 
-    def chunk_store(self) -> ChunkStore:
+    def chunk_store(self, doi_overrides: Mapping[str, str]) -> ChunkStore:
         from service.neo4j_chunk_store import Neo4jChunkStore
 
-        return Neo4jChunkStore(self._settings())
+        return Neo4jChunkStore(self._connect(doi_overrides))
 
 
 class MemoryStorage:
@@ -172,10 +182,10 @@ class MemoryStorage:
         self._analysis = analysis if analysis is not None else InMemoryAnalysisStore()
         self._chunks = chunks if chunks is not None else InMemoryChunkStore()
 
-    def analysis_store(self) -> AnalysisStore:
+    def analysis_store(self, doi_overrides: Mapping[str, str]) -> AnalysisStore:
         return self._analysis
 
-    def chunk_store(self) -> ChunkStore:
+    def chunk_store(self, doi_overrides: Mapping[str, str]) -> ChunkStore:
         return self._chunks
 
 
@@ -299,12 +309,12 @@ class Workspace:
 
     def analysis_store(self) -> AnalysisStore:
         if self._analysis_store is None:
-            self._analysis_store = self.storage.analysis_store()
+            self._analysis_store = self.storage.analysis_store(self.doi_overrides)
         return self._analysis_store
 
     def chunk_store(self) -> ChunkStore:
         if self._chunk_store is None:
-            self._chunk_store = self.storage.chunk_store()
+            self._chunk_store = self.storage.chunk_store(self.doi_overrides)
         return self._chunk_store
 
     # -- Analysis

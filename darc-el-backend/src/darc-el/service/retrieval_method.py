@@ -23,7 +23,7 @@ DEFAULT_TOP_K = 8
 
 def retrieval_settings(embedding_model: str, top_k: int = DEFAULT_TOP_K) -> str:
     """Everything besides model and Prompt Set that changes what Retrieval finds."""
-    from service.document_service import CHUNK_OVERLAP, CHUNK_SIZE
+    from service.chunking import CHUNK_OVERLAP, CHUNK_SIZE
 
     return f"top_k={top_k};chunks={CHUNK_SIZE}/{CHUNK_OVERLAP};embedding={embedding_model}"
 

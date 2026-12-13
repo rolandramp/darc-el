@@ -5,14 +5,30 @@ from __future__ import annotations
 
 from typing import Literal
 
+from infra.neo4j import Neo4jConnection
 from service.chunk_store import IndexRecord, RenditionChunk, RetrievedChunk
-from service.neo4j_document_service import Neo4jDocumentService
 from vocabulary import Rendition
+
+CHUNK_VECTOR_INDEX = "document_chunk_embedding"
+
+
+def vector_index_statement(dimensions: int) -> str:
+    # Index names and options cannot be parameters in Cypher; both values
+    # here are a module constant and an int, so interpolation is safe.
+    # IF NOT EXISTS keeps the first index: switching to a model with other
+    # dimensions requires dropping the index and re-embedding every chunk.
+    return (
+        f"CREATE VECTOR INDEX {CHUNK_VECTOR_INDEX} IF NOT EXISTS "
+        "FOR (c:DocumentChunk) ON c.embedding "
+        "OPTIONS {indexConfig: {"
+        f"`vector.dimensions`: {int(dimensions)}, "
+        "`vector.similarity_function`: 'cosine'}}"
+    )
 
 
 class Neo4jChunkStore:
-    def __init__(self, connection: Neo4jDocumentService | None = None) -> None:
-        self.connection = connection or Neo4jDocumentService()
+    def __init__(self, connection: Neo4jConnection) -> None:
+        self.connection = connection
         self._driver = None
         self._schema_ready = False
 
@@ -23,7 +39,7 @@ class Neo4jChunkStore:
 
     def _session(self):
         if self._driver is None:
-            self._driver = self.connection._create_driver()
+            self._driver = self.connection.create_driver()
         session = self._driver.session()
         if not self._schema_ready:
             self.connection.ensure_schema(session)
@@ -53,9 +69,7 @@ class Neo4jChunkStore:
             raise ValueError(f"Chunks carry embeddings of mixed sizes: {sorted(dimensions)}")
         with self._session() as session:
             if dimensions:
-                session.run(
-                    Neo4jDocumentService._vector_index_statement(dimensions.pop())
-                ).consume()
+                session.run(vector_index_statement(dimensions.pop())).consume()
             session.execute_write(
                 lambda tx: tx.run(
                     """

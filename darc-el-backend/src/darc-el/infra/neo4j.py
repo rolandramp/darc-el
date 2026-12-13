@@ -1,5 +1,6 @@
-"""Neo4j schema for Documents keyed by DOI (docs/adr/0001), applied idempotently.
+"""The Neo4j connection: its settings, driver creation and schema setup.
 
+The schema follows docs/adr/0001 and is applied idempotently:
 - every Document that has a DOI is unique by it;
 - every DocumentChunk says which Rendition it was cut from;
 - Documents written before this schema get their DOI from their file name;
@@ -10,12 +11,62 @@
 
 from __future__ import annotations
 
+import os
 import threading
 from collections.abc import Mapping
 from pathlib import PurePath
 from typing import Any
 
 from infra.doi import doi_from_file_stem
+from pydantic import BaseModel, Field, model_validator
+
+DEFAULT_URI = "bolt://darc-el-neo4j-kg:7687"
+DEFAULT_USER = "neo4j"
+
+
+class Neo4jConnection(BaseModel):
+    """Connection settings, from arguments or else NEO4J_URI, NEO4J_USER and NEO4J_PASS.
+
+    `doi_overrides` are the Workspace's, used when the schema setup gives legacy Documents
+    their DOI. Raises a ValueError (pydantic's ValidationError) without a password.
+    """
+
+    uri: str = DEFAULT_URI
+    user: str = DEFAULT_USER
+    password: str = ""
+    doi_overrides: dict[str, str] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def apply_defaults_from_env(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        uri = str(data.get("uri") or os.getenv("NEO4J_URI", DEFAULT_URI)).strip() or DEFAULT_URI
+        user = str(data.get("user") or os.getenv("NEO4J_USER", DEFAULT_USER)).strip()
+        password = str(data.get("password") or os.getenv("NEO4J_PASS", "")).strip()
+        return {
+            **data,
+            "uri": uri,
+            "user": user or DEFAULT_USER,
+            "password": password,
+        }
+
+    @model_validator(mode="after")
+    def validate_password(self) -> Neo4jConnection:
+        if not self.password:
+            raise ValueError("Missing Neo4j password")
+        return self
+
+    def create_driver(self) -> Any:
+        from neo4j import GraphDatabase
+
+        return GraphDatabase.driver(self.uri, auth=(self.user, self.password))
+
+    def ensure_schema(self, session: Any) -> None:
+        ensure_schema(session, self.uri, self.doi_overrides)
+
+
+# -- schema ---------------------------------------------------------------------------------------
 
 UPLOAD_RENDITION = "upload"
 

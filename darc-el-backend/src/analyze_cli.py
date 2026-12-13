@@ -232,12 +232,12 @@ def workspace_from_args(args: argparse.Namespace):
 
         return OpenAIClientService(registry_config=load_llm_registry_config(config_path))
 
-    def neo4j():
+    def neo4j(doi_overrides: dict[str, str]):
         from dotenv import load_dotenv
-        from service.neo4j_document_service import Neo4jDocumentService
+        from infra.neo4j import Neo4jConnection
 
         load_dotenv(REPO_ROOT / ".env", override=False)
-        return Neo4jDocumentService(uri=args.neo4j_uri)
+        return Neo4jConnection(uri=args.neo4j_uri, doi_overrides=doi_overrides)
 
     return Workspace(
         source_root=Path(getattr(args, "source", REPO_ROOT / "data")),

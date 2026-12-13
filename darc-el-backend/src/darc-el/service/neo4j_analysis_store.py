@@ -12,7 +12,7 @@ import json
 from typing import Any
 
 from core.property_analysis import AnalysisRun, StoredFinding
-from service.neo4j_document_service import Neo4jDocumentService
+from infra.neo4j import Neo4jConnection
 
 # PropertyFinding fields stored as plain node properties; the rest go in as JSON.
 _FINDING_SCALARS = (
@@ -97,9 +97,8 @@ def node_to_run(node: dict[str, Any]) -> AnalysisRun:
 
 
 class Neo4jAnalysisStore:
-    def __init__(self, connection: Neo4jDocumentService | None = None) -> None:
-        # Reuses the document service's connection settings (NEO4J_URI/USER/PASS).
-        self.connection = connection or Neo4jDocumentService()
+    def __init__(self, connection: Neo4jConnection) -> None:
+        self.connection = connection
         self._driver = None
         self._schema_ready = False
 
@@ -110,7 +109,7 @@ class Neo4jAnalysisStore:
 
     def _session(self):
         if self._driver is None:
-            self._driver = self.connection._create_driver()
+            self._driver = self.connection.create_driver()
         session = self._driver.session()
         if not self._schema_ready:
             self.connection.ensure_schema(session)
