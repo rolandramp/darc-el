@@ -24,22 +24,17 @@ from analysis import (
     load_prompt_sets,
     resolve_prompts_dir,
 )
+from benchmark import BenchmarkService
 from corpus import (
     EXTRACTION_OUTPUT_ROOT_ENV,
     EXTRACTION_SOURCE_ROOT_ENV,
     CorpusService,
     RenditionStore,
 )
+from ground_truth import GroundTruth, GroundTruthFile, load_ground_truth, resolve_ground_truth_path
 from indexing import ChunkStore, InMemoryChunkStore, RenditionIndexService
 from infra.doi import load_doi_overrides, resolve_doi_overrides_path
 from infra.errors import NotConfigured
-from service.benchmark_service import BenchmarkService
-from service.ground_truth_service import (
-    GroundTruth,
-    GroundTruthFile,
-    load_ground_truth,
-    resolve_ground_truth_path,
-)
 from service.pipeline_service import PipelineService
 from text_extraction import ExtractionMethod, MarkdownExtractionService, TextExtractionOutcomes
 

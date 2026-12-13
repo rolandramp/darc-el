@@ -22,8 +22,8 @@ from core.property_analysis import (
     finding_key,
 )
 from corpus import RenditionStore
+from ground_truth import GroundTruth
 from infra.doi import normalize_doi
-from service.ground_truth_service import GroundTruth
 from vocabulary import Property, Rendition
 
 from .asker import AskError, PropertyAsker

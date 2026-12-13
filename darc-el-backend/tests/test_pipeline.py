@@ -10,8 +10,8 @@ import api
 from analysis import AnalysisRunService, InMemoryAnalysisStore, MethodBuilder, PropertyAsker
 from corpus import RenditionStore
 from fastapi.testclient import TestClient
+from ground_truth import parse_ground_truth_rows
 from indexing import InMemoryChunkStore
-from service.ground_truth_service import parse_ground_truth_rows
 from service.pipeline_service import PipelineEvents, PipelineRequest, PipelineService
 from text_extraction import MarkdownExtractionService
 from vocabulary import AnalysisMethod, Property

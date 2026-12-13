@@ -13,11 +13,11 @@ from pathlib import Path
 from typing import Any, Literal
 
 from analysis import AnalysisRunService, excluded_dois, load_prompt_sets
+from benchmark import BenchmarkReport, BenchmarkService
 from core.property_analysis import AnalysisRun, AnalysisRunRequest, FindingOutcome, RunScope
+from ground_truth import GroundTruth
 from infra.doi import doi_from_file_stem, normalize_doi
 from pydantic import BaseModel, Field
-from service.benchmark_service import BenchmarkReport, BenchmarkService
-from service.ground_truth_service import GroundTruth
 from text_extraction import ExtractionMethod, FileOutcome, describe_ocr_unavailable
 from vocabulary import AnalysisMethod, Property, Rendition
 

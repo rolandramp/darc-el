@@ -6,14 +6,14 @@ from unittest.mock import patch
 
 import api
 from fastapi.testclient import TestClient
-from infra.errors import NotFound
-from openpyxl import Workbook
-from service.ground_truth_service import (
+from ground_truth import (
     MAX_UPLOAD_BYTES,
     GroundTruthFile,
     load_ground_truth,
     parse_ground_truth_rows,
 )
+from infra.errors import NotFound
+from openpyxl import Workbook
 from vocabulary import Property, Quantity
 
 import main

@@ -11,10 +11,10 @@ from pathlib import Path
 
 from core.property_analysis import PropertyFinding
 from corpus import RenditionStore
+from ground_truth import ExpectedFinding, GroundTruth
 from indexing import RetrievedChunk
 from infra.doi import normalize_doi
 from pydantic import BaseModel, Field
-from service.ground_truth_service import ExpectedFinding, GroundTruth
 from vocabulary import AnalysisMethod, Property, Rendition
 
 from .asker import PropertyAsker

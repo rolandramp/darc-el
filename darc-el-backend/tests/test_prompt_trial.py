@@ -12,7 +12,7 @@ from analysis import (
 )
 from corpus import RenditionStore
 from fastapi.testclient import TestClient
-from service.ground_truth_service import parse_ground_truth_rows
+from ground_truth import parse_ground_truth_rows
 from vocabulary import AnalysisMethod, Property, Rendition
 from workspace import MemoryStorage, Workspace
 

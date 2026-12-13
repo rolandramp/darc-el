@@ -6,21 +6,17 @@ Layout rules (agreed with the author):
   belong to the same Document;
 - a blank cell means the Document does not report that value.
 
-The workbook lives at one fixed path (`GROUND_TRUTH_PATH`). `GroundTruthFile` replaces,
-restores and deletes it there, keeping the version it replaced as `<name>.previous.xlsx`.
+The workbook lives at one fixed path (`GROUND_TRUTH_PATH`); the file and its previous version are in `workbook_file`.
 """
 
 from __future__ import annotations
 
 import os
-import threading
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from core.property_analysis import PROPERTY_QUANTITIES
 from infra.doi import normalize_doi
-from infra.errors import NotFound
 from pydantic import BaseModel, Field
 from vocabulary import Property, Quantity
 
@@ -195,123 +191,3 @@ def load_ground_truth(path: str | Path, sheet: str | None = None) -> GroundTruth
     finally:
         workbook.close()
     return parse_ground_truth_rows(rows, source=str(path))
-
-
-# -- the workbook file --------------------------------------------------------------------------
-
-MAX_UPLOAD_BYTES = 10 * 1024 * 1024
-XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-_ZIP_MAGIC = b"PK\x03\x04"  # an .xlsx is a zip archive
-
-
-class GroundTruthVersion(BaseModel):
-    uploaded_at: str = Field(description="When this version was stored (file modification time).")
-    size_bytes: int
-
-
-class GroundTruthStatus(BaseModel):
-    path: str = Field(description="Where the backend reads the Ground Truth.")
-    present: bool
-    current: GroundTruthVersion | None = None
-    previous: GroundTruthVersion | None = Field(
-        default=None, description="The version the last upload replaced; restore swaps it back."
-    )
-    error: str | None = Field(default=None, description="Why the current workbook cannot be read.")
-    paper_count: int = 0
-    row_count: int = Field(default=0, description="Material rows over all papers.")
-    covered_properties: list[Property] = Field(default_factory=list)
-    orphan_rows: list[int] = Field(default_factory=list)
-    unparsed_cell_count: int = Field(default=0, description="Non-blank cells that are not numbers.")
-
-
-def _version(path: Path) -> GroundTruthVersion | None:
-    if not path.is_file():
-        return None
-    stat = path.stat()
-    uploaded = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
-    return GroundTruthVersion(uploaded_at=uploaded, size_bytes=stat.st_size)
-
-
-class GroundTruthFile:
-    """The Ground Truth workbook at its fixed path, and the one version before it.
-
-    A new version is read in full before it replaces anything, and is swapped in with a
-    rename, so the path never holds a half-written or unreadable upload.
-    """
-
-    # One server process, many request threads: changes to the files go one at a time.
-    _lock = threading.Lock()
-
-    def __init__(self, path: str | Path) -> None:
-        self.path = Path(path)
-        self.previous_path = self.path.with_name(f"{self.path.stem}.previous{self.path.suffix}")
-        self._upload_path = self.path.with_name(f".{self.path.stem}.upload{self.path.suffix}")
-        self._swap_path = self.path.with_name(f".{self.path.stem}.swap{self.path.suffix}")
-
-    def status(self) -> GroundTruthStatus:
-        status = GroundTruthStatus(
-            path=str(self.path),
-            present=self.path.is_file(),
-            current=_version(self.path),
-            previous=_version(self.previous_path),
-        )
-        if not status.present:
-            return status
-        try:
-            truth = load_ground_truth(self.path)
-        except Exception as exc:  # report it; the Documents page must still load
-            status.error = str(exc) or type(exc).__name__
-            return status
-        rows = [row for material_rows in truth.papers.values() for row in material_rows]
-        status.paper_count = len(truth.papers)
-        status.row_count = len(rows)
-        status.covered_properties = sorted(truth.covered_properties, key=lambda p: p.value)
-        status.orphan_rows = truth.orphan_rows
-        status.unparsed_cell_count = sum(len(row.unparsed) for row in rows)
-        return status
-
-    def replace(self, file_name: str, data: bytes) -> GroundTruthStatus:
-        """Store `data` as the Ground Truth; the current version becomes the previous one.
-
-        ValueError, and nothing changes, when it is not a readable .xlsx Ground Truth."""
-        if Path(file_name).suffix.lower() != ".xlsx":
-            raise ValueError(f"{file_name}: the Ground Truth must be an .xlsx workbook")
-        if len(data) > MAX_UPLOAD_BYTES:
-            raise ValueError(f"{file_name}: larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
-        if not data.startswith(_ZIP_MAGIC):
-            raise ValueError(f"{file_name}: not an .xlsx workbook")
-        with self._lock:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            self._upload_path.write_bytes(data)
-            try:
-                load_ground_truth(self._upload_path)
-            except Exception as exc:
-                self._upload_path.unlink(missing_ok=True)
-                raise ValueError(f"{file_name}: not a readable Ground Truth: {exc}") from exc
-            if self.path.is_file():
-                os.replace(self.path, self.previous_path)
-            os.replace(self._upload_path, self.path)
-        return self.status()
-
-    def restore(self) -> GroundTruthStatus:
-        """Swap the current and the previous version, so a restore can itself be undone."""
-        with self._lock:
-            if not self.previous_path.is_file():
-                raise NotFound("There is no previous Ground Truth to restore")
-            if self.path.is_file():
-                os.replace(self.path, self._swap_path)
-                os.replace(self.previous_path, self.path)
-                os.replace(self._swap_path, self.previous_path)
-            else:
-                os.replace(self.previous_path, self.path)
-        return self.status()
-
-    def delete(self) -> list[str]:
-        """Remove the current and the previous version; the names of the files removed."""
-        with self._lock:
-            removed = [p for p in (self.path, self.previous_path) if p.is_file()]
-            if not removed:
-                raise NotFound(f"No Ground Truth at {self.path}")
-            for path in removed:
-                path.unlink()
-        return [path.name for path in removed]

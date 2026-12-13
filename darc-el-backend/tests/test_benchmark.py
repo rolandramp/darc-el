@@ -5,16 +5,16 @@ from unittest.mock import patch
 
 import api
 from analysis import InMemoryAnalysisStore
-from core.property_analysis import AnalysisRun, Evidence, PropertyValue, Statement, StoredFinding
-from fastapi.testclient import TestClient
-from service.benchmark_service import (
+from benchmark import (
     BenchmarkService,
     documents_to_csv,
     format_report,
     rows_to_csv,
     value_matches,
 )
-from service.ground_truth_service import parse_ground_truth_rows
+from core.property_analysis import AnalysisRun, Evidence, PropertyValue, Statement, StoredFinding
+from fastapi.testclient import TestClient
+from ground_truth import parse_ground_truth_rows
 from vocabulary import AnalysisMethod, Property, Quantity, Rendition
 from workspace import MemoryStorage, Workspace
 

@@ -8,18 +8,13 @@ from typing import Any
 from analysis import run_payload
 from core.property_analysis import AnalysisRun
 from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse
 from infra.background_operations import (
     BackgroundOperations,
     Launch,
     Operation,
 )
-from infra.errors import NotFound, upstream
+from infra.errors import upstream
 from pydantic import BaseModel, Field
-from service.benchmark_service import (
-    documents_to_csv,
-    rows_to_csv,
-)
 from service.corpus_analysis import (
     combined_findings_csv,
     latest_corpus_run_ids,
@@ -28,7 +23,6 @@ from service.corpus_analysis import (
     readiness,
     reporting_matrix,
 )
-from service.ground_truth_service import MAX_UPLOAD_BYTES, XLSX_MEDIA_TYPE
 from service.pipeline_service import (
     PipelineEvents,
     PipelineReport,
@@ -54,92 +48,6 @@ def _now_iso() -> str:
 def _workspace(request: Request) -> Workspace:
     """A fresh Workspace for this request; whoever takes it closes it."""
     return request.app.state.workspace()
-
-
-@router.get(
-    "/ground-truth",
-    summary="Ground Truth status",
-    description=(
-        "Whether the Ground Truth workbook is there (GROUND_TRUTH_PATH), when it and the "
-        "previous version were uploaded, and what it holds: papers, material rows, the "
-        "Properties it has columns for, and rows or cells it cannot use. `error` says why an "
-        "unreadable workbook cannot be read."
-    ),
-    response_description="The Ground Truth status.",
-)
-def ground_truth_status(request: Request) -> dict[str, Any]:
-    with _workspace(request) as workspace:
-        return workspace.ground_truth_file().status().model_dump(mode="json")
-
-
-@router.get(
-    "/ground-truth/file",
-    summary="Download the Ground Truth",
-    description="The workbook the backend uses as the Ground Truth, byte for byte.",
-    response_class=FileResponse,
-    responses={404: {"description": "There is no Ground Truth."}},
-)
-def download_ground_truth(request: Request) -> FileResponse:
-    with _workspace(request) as workspace:
-        path = workspace.ground_truth_file().path
-    if not path.is_file():
-        raise NotFound(f"No Ground Truth at {path}")
-    return FileResponse(path, media_type=XLSX_MEDIA_TYPE, filename=path.name)
-
-
-@router.put(
-    "/ground-truth",
-    summary="Upload or replace the Ground Truth",
-    description=(
-        "Stores the .xlsx workbook (at most 10 MB) as the Ground Truth, under its fixed name "
-        "whatever the file is called. It is read in full first: a file that is not a readable "
-        "Ground Truth is rejected and the current one stays. The version it replaces is kept "
-        "as the previous one (POST /ground-truth/restore). Runs already going on keep the "
-        "version they loaded."
-    ),
-    response_description="The Ground Truth status after the upload.",
-    responses={400: {"description": "Not an .xlsx, too large, or not a readable Ground Truth."}},
-)
-async def upload_ground_truth(
-    request: Request,
-    file: UploadFile = File(..., description="The Ground Truth workbook (.xlsx)."),
-) -> dict[str, Any]:
-    data = await file.read(MAX_UPLOAD_BYTES + 1)
-    with _workspace(request) as workspace:
-        store = workspace.ground_truth_file()
-    status = await run_in_threadpool(store.replace, file.filename or "upload", data)
-    return status.model_dump(mode="json")
-
-
-@router.post(
-    "/ground-truth/restore",
-    summary="Restore the previous Ground Truth",
-    description=(
-        "Swaps the current and the previous version, so restoring can itself be undone. "
-        "Without a current version the previous one becomes current."
-    ),
-    response_description="The Ground Truth status after the swap.",
-    responses={404: {"description": "There is no previous version."}},
-)
-def restore_ground_truth(request: Request) -> dict[str, Any]:
-    with _workspace(request) as workspace:
-        return workspace.ground_truth_file().restore().model_dump(mode="json")
-
-
-@router.delete(
-    "/ground-truth",
-    summary="Delete the Ground Truth",
-    description=(
-        "Removes the Ground Truth and its previous version. Benchmarks are then unavailable "
-        "and runs without DOIs cover the whole Corpus; Property Findings are kept."
-    ),
-    response_description="The files removed.",
-    responses={404: {"description": "There is no Ground Truth."}},
-)
-def delete_ground_truth(request: Request) -> dict[str, Any]:
-    with _workspace(request) as workspace:
-        removed = workspace.ground_truth_file().delete()
-    return {"removed": removed}
 
 
 @router.post(
@@ -253,49 +161,6 @@ async def _launch(
 ) -> dict[str, Any]:
     """Start a Background Operation that works with its own Workspace."""
     return await _operations(request).launch(kind, request.app.state.workspace, setup)
-
-
-class BenchmarkRequest(BaseModel):
-    run_ids: list[str] | None = Field(
-        default=None,
-        description="Runs to score; empty = the newest completed run per method x Rendition x model.",
-    )
-
-
-@router.post(
-    "/benchmark",
-    summary="Benchmark Analysis Runs against the Ground Truth",
-    description=(
-        "Scores each run x Property: Reported precision/recall/F1/accuracy, value precision and "
-        "recall within ±5 % (Overpotential, Stability), and the unverified-evidence rate. "
-        "Few-shot example Documents are left out. `?format=csv` returns the metrics table, "
-        "`?format=documents.csv` the per-Document scores."
-    ),
-    responses={
-        400: {"description": "Unknown run or nothing to benchmark."},
-        404: {"description": "No Ground Truth file."},
-        502: {"description": "Neo4j failed."},
-    },
-)
-def benchmark_runs(request: Request, payload: BenchmarkRequest, format: str = "json") -> Any:
-    if format not in {"json", "csv", "documents.csv"}:
-        raise ValueError("format must be json, csv or documents.csv")
-
-    with _workspace(request) as workspace:
-        with upstream("Analysis store"):
-            workspace.analysis_store()  # first, so a store that cannot be set up is a 502
-        with upstream("Benchmark", invalid_request=True):
-            service = workspace.benchmark_service()
-            report = service.benchmark(payload.run_ids or service.latest_run_ids())
-    if format == "json":
-        return report.model_dump(mode="json")
-    content = rows_to_csv(report) if format == "csv" else documents_to_csv(report)
-    name = "benchmark.csv" if format == "csv" else "benchmark_documents.csv"
-    return Response(
-        content=content,
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{name}"'},
-    )
 
 
 @router.post(

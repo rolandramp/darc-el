@@ -403,7 +403,7 @@ def cmd_index(args: argparse.Namespace, workspace) -> int:
 
 
 def cmd_benchmark(args: argparse.Namespace, workspace) -> int:
-    from service.benchmark_service import documents_to_csv, format_report, rows_to_csv
+    from benchmark import documents_to_csv, format_report, rows_to_csv
 
     if workspace.ground_truth is None:
         return 2
@@ -430,7 +430,7 @@ def cmd_benchmark(args: argparse.Namespace, workspace) -> int:
 
 def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
     from analysis import findings_to_csv
-    from service.benchmark_service import documents_to_csv, format_report, rows_to_csv
+    from benchmark import documents_to_csv, format_report, rows_to_csv
     from service.pipeline_service import PipelineEvents, PipelineRequest
     from vocabulary import AnalysisMethod, Property, Rendition
 

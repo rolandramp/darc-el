@@ -17,7 +17,7 @@ from analysis import (
 )
 from core.property_analysis import AnalysisRunRequest
 from corpus import RenditionStore
-from service.ground_truth_service import parse_ground_truth_rows
+from ground_truth import parse_ground_truth_rows
 from vocabulary import AnalysisMethod, Property, Rendition
 
 from tests.fakes import FakeChatClient, last_passage, markdown

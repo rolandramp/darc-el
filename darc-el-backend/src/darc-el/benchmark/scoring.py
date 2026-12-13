@@ -14,14 +14,12 @@ not as "not reported". A Property without a Ground Truth column only gets a foun
 
 from __future__ import annotations
 
-import csv
-import io
 from datetime import datetime, timezone
 
 from analysis import AnalysisStore
 from core.property_analysis import VALUE_SCORED_PROPERTIES, AnalysisRun, StoredFinding
+from ground_truth import ExpectedFinding, GroundTruth
 from pydantic import BaseModel, Field
-from service.ground_truth_service import ExpectedFinding, GroundTruth
 from vocabulary import Property, Quantity
 
 VALUE_TOLERANCE = 0.05
@@ -247,50 +245,3 @@ class BenchmarkService:
             rows=rows,
             documents=documents,
         )
-
-
-def _csv(models: list[BaseModel], columns: list[str]) -> str:
-    buffer = io.StringIO()
-    writer = csv.DictWriter(buffer, fieldnames=columns, lineterminator="\n")
-    writer.writeheader()
-    for item in models:
-        data = item.model_dump(mode="json")
-        writer.writerow({c: "" if data.get(c) is None else data[c] for c in columns})
-    return buffer.getvalue()
-
-
-def rows_to_csv(report: BenchmarkReport) -> str:
-    return _csv(report.rows, list(BenchmarkRow.model_fields))
-
-
-def documents_to_csv(report: BenchmarkReport) -> str:
-    return _csv(report.documents, list(DocumentScore.model_fields))
-
-
-def _cell(value: float | None) -> str:
-    return "-" if value is None else f"{value:.2f}"
-
-
-def format_report(report: BenchmarkReport) -> str:
-    """A compact table for the CLI."""
-    header = (
-        f"{'method/rendition':18} {'property':19} {'docs':>4} {'miss':>4} "
-        f"{'P':>5} {'R':>5} {'F1':>5} {'acc':>5} {'found':>5} "
-        f"{'valP':>5} {'valR':>5} {'unver':>5}"
-    )
-    lines = [header, "-" * len(header)]
-    for row in report.rows:
-        lines.append(
-            f"{row.method + '/' + row.rendition:18} {row.property.value:19} "
-            f"{row.documents:>4} {row.missing:>4} "
-            f"{_cell(row.precision):>5} {_cell(row.recall):>5} {_cell(row.f1):>5} "
-            f"{_cell(row.accuracy):>5} {_cell(row.found_rate):>5} "
-            f"{_cell(row.value_precision):>5} {_cell(row.value_recall):>5} "
-            f"{_cell(row.unverified_rate):>5}"
-        )
-    models = sorted({row.model for row in report.rows})
-    lines.append("")
-    lines.append(f"model: {', '.join(models)} · value tolerance ±{report.tolerance:.0%}")
-    if report.excluded_dois:
-        lines.append(f"excluded (few-shot sources): {', '.join(report.excluded_dois)}")
-    return "\n".join(lines)
