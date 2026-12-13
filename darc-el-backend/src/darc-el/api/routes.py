@@ -5,24 +5,14 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
-from analysis import run_payload
 from core.property_analysis import AnalysisRun
-from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from infra.background_operations import (
     BackgroundOperations,
     Launch,
     Operation,
 )
 from infra.errors import upstream
-from pydantic import BaseModel, Field
-from service.corpus_analysis import (
-    combined_findings_csv,
-    latest_corpus_run_ids,
-    matrix_to_csv,
-    not_covered,
-    readiness,
-    reporting_matrix,
-)
 from service.pipeline_service import (
     PipelineEvents,
     PipelineReport,
@@ -285,100 +275,3 @@ def cancel_pipeline(request: Request) -> dict[str, Any]:
         "status": "cancelling",
         "pipeline_id": _operations(request).status("pipeline").get("pipeline_id"),
     }
-
-
-# -- Corpus Analysis ------------------------------------------------------------
-
-
-@router.get(
-    "/corpus",
-    summary="Corpus Analysis overview",
-    description=(
-        "How many Documents the Corpus holds and how many are extracted and indexed per "
-        "Rendition, every Document whose Text Extraction or Indexing failed (or is Stale), and "
-        "the Corpus runs (scope corpus) with the Documents each does not cover. Start a Corpus "
-        "Analysis with POST /pipeline and scope corpus."
-    ),
-)
-def corpus_overview(request: Request) -> dict[str, Any]:
-    with _workspace(request) as workspace:
-        listing = workspace.corpus().list_documents()
-        with upstream("Analysis store"):
-            all_runs = workspace.analysis_store().list_runs()
-    documents, index_error = listing.documents, listing.index_error
-    counts, problems = readiness(documents)
-    corpus_dois = [document.doi for document in documents]
-    runs = [run for run in all_runs if run.scope == "corpus"]
-    payloads = []
-    for run in runs:
-        payload = run_payload(run, with_outcomes=False)
-        payload["not_covered"] = not_covered(run, corpus_dois)
-        payloads.append(payload)
-    return {
-        "documents": len(documents),
-        "readiness": {name: ready.model_dump() for name, ready in counts.items()},
-        "problems": [problem.model_dump() for problem in problems],
-        "index_error": index_error,
-        "runs": payloads,
-        "latest_run_ids": latest_corpus_run_ids(runs),
-    }
-
-
-class CorpusExportRequest(BaseModel):
-    run_ids: list[str] | None = Field(
-        default=None,
-        description=(
-            "Runs to export; empty = the newest completed Corpus run per method x Rendition x model."
-        ),
-    )
-
-
-@router.post(
-    "/corpus/export",
-    summary="Export a Corpus Analysis",
-    description=(
-        "`?format=findings.csv`: the Property Findings of all chosen runs, one row per value, "
-        "with in_ground_truth and few_shot_example flags. `?format=matrix.csv` (or `matrix` for "
-        "JSON): the Reporting Matrix, one row per Document and one column per Property x run, "
-        "each cell yes, unverified (Reported, evidence not Verified), no, failed, or empty (not "
-        "analysed)."
-    ),
-    responses={
-        400: {"description": "Unknown run, nothing to export, or invalid Prompt Set."},
-        502: {"description": "Neo4j failed."},
-    },
-)
-def corpus_export(
-    request: Request, payload: CorpusExportRequest, format: str = "findings.csv"
-) -> Any:
-    if format not in {"findings.csv", "matrix.csv", "matrix"}:
-        raise ValueError("format must be findings.csv, matrix.csv or matrix")
-
-    with _workspace(request) as workspace:
-        with upstream("Analysis store"):
-            store = workspace.analysis_store()
-            run_ids = payload.run_ids or latest_corpus_run_ids(store.list_runs())
-            found = {run_id: store.get_run(run_id) for run_id in run_ids}
-        if not run_ids:
-            raise ValueError("no completed Corpus runs to export")
-        # Runs named in the body, not the path: an unknown one makes the request invalid.
-        unknown = [run_id for run_id, run in found.items() if run is None]
-        if unknown:
-            raise ValueError(f"No Analysis Run with id {', '.join(unknown)}")
-        with upstream("Analysis store"):
-            runs = [(run, store.run_findings(run_id)) for run_id, run in found.items()]
-        few_shot = workspace.few_shot_dois()
-        corpus = workspace.corpus()
-    ground_truth = corpus.ground_truth_dois
-    if format == "findings.csv":
-        content, name = combined_findings_csv(runs, ground_truth, few_shot), "corpus_findings.csv"
-    else:
-        matrix = reporting_matrix(runs, corpus.pdfs(), ground_truth, few_shot)
-        if format == "matrix":
-            return matrix.model_dump(mode="json")
-        content, name = matrix_to_csv(matrix), "reporting_matrix.csv"
-    return Response(
-        content=content,
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{name}"'},
-    )

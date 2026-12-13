@@ -38,6 +38,9 @@ def routers() -> list[APIRouter]:
     from api.routes import router as old_routes  # type: ignore[import-not-found]
     from benchmark.routes import router as benchmark_routes  # type: ignore[import-not-found]
     from corpus.routes import router as corpus_routes  # type: ignore[import-not-found]
+    from corpus_analysis.routes import (  # type: ignore[import-not-found]
+        router as corpus_analysis_routes,
+    )
     from ground_truth.routes import router as ground_truth_routes  # type: ignore[import-not-found]
     from indexing.routes import router as indexing_routes  # type: ignore[import-not-found]
     from infra.routes import router as infra_routes  # type: ignore[import-not-found]
@@ -53,6 +56,7 @@ def routers() -> list[APIRouter]:
         analysis_routes,
         ground_truth_routes,
         benchmark_routes,
+        corpus_analysis_routes,
         old_routes,
     ]
 

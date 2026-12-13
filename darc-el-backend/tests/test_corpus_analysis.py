@@ -23,9 +23,7 @@ from corpus import (
     RenditionStatus,
     fingerprint,
 )
-from fastapi.testclient import TestClient
-from indexing import InMemoryChunkStore, RenditionChunk
-from service.corpus_analysis import (
+from corpus_analysis import (
     combined_findings_csv,
     latest_corpus_run_ids,
     matrix_to_csv,
@@ -33,6 +31,8 @@ from service.corpus_analysis import (
     readiness,
     reporting_matrix,
 )
+from fastapi.testclient import TestClient
+from indexing import InMemoryChunkStore, RenditionChunk
 from service.pipeline_service import PipelineRequest
 from vocabulary import AnalysisMethod, Property, Quantity, Rendition
 from workspace import MemoryStorage, Workspace

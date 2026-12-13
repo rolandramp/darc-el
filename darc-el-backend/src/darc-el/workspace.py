@@ -276,6 +276,15 @@ class Workspace:
             )
         return self._doi_overrides
 
+    def ground_truth_dois(self) -> set[str]:
+        """The Documents with Ground Truth; none when there is none or it can't be read, so an
+        unreadable workbook doesn't hide the Documents."""
+        try:
+            truth = self.ground_truth
+        except Exception:
+            return set()
+        return set(truth.dois()) if truth else set()
+
     def few_shot_dois(self) -> set[str]:
         """Documents used as few-shot examples, left out of Benchmarks. ValueError: bad Prompt Set."""
         return excluded_dois(load_prompt_sets(self.prompts_dir).values())
@@ -283,15 +292,11 @@ class Workspace:
     # -- Documents and text
 
     def corpus(self) -> CorpusService:
-        try:
-            truth = self.ground_truth
-        except Exception:  # an unreadable workbook must not hide the Documents
-            truth = None
         return CorpusService(
             source_root=self.source_root,
             extracted_root=self.extracted_root,
             doi_overrides=self.doi_overrides,
-            ground_truth_dois=truth.dois() if truth else None,
+            ground_truth_dois=self.ground_truth_dois(),
             outcomes=self.text_extraction_outcomes(),
             chunk_records=self.chunk_store,
         )

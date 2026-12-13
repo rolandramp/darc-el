@@ -189,7 +189,15 @@ class ImportRuleTests(unittest.TestCase):
     def test_the_slices_that_exist_are_walked(self) -> None:
         walked = {_top(module) for module in project_imports()} & SLICES
         self.assertLessEqual(
-            {"corpus", "text_extraction", "indexing", "analysis", "ground_truth", "benchmark"},
+            {
+                "corpus",
+                "text_extraction",
+                "indexing",
+                "analysis",
+                "ground_truth",
+                "benchmark",
+                "corpus_analysis",
+            },
             walked,
         )
 

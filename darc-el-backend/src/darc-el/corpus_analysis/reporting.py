@@ -1,8 +1,9 @@
 """Corpus Analysis: Analysis Runs over the whole Corpus, described rather than scored.
 
-Gives the combined Property Findings of several runs as one CSV, and the Reporting
+Gives the readiness of the Corpus per Rendition, the Corpus runs with the Documents each does
+not cover, the combined Property Findings of several runs as one CSV, and the Reporting
 Matrix: per Document, whether each Property is Reported, per Analysis Method.
-Neither needs the Ground Truth; it only flags which Documents have one.
+None of it needs the Ground Truth; it only flags which Documents have one.
 """
 
 from __future__ import annotations
@@ -10,11 +11,11 @@ from __future__ import annotations
 import csv
 import io
 from collections.abc import Iterable
-from typing import Literal
+from typing import Any, Literal
 
-from analysis import CSV_COLUMNS, finding_rows
+from analysis import CSV_COLUMNS, finding_rows, run_payload
 from core.property_analysis import AnalysisRun, StoredFinding
-from corpus import CorpusDocument
+from corpus import CorpusDocument, DocumentList
 from pydantic import BaseModel, Field
 from vocabulary import Property
 
@@ -194,6 +195,27 @@ def readiness(
                     )
                 )
     return counts, problems
+
+
+def overview(listing: DocumentList, runs: Iterable[AnalysisRun]) -> dict[str, Any]:
+    """The Corpus Analysis overview: readiness, problems and the Corpus runs among `runs`."""
+    documents = listing.documents
+    counts, problems = readiness(documents)
+    corpus_dois = [document.doi for document in documents]
+    corpus_runs = [run for run in runs if run.scope == "corpus"]
+    payloads = []
+    for run in corpus_runs:
+        payload = run_payload(run, with_outcomes=False)
+        payload["not_covered"] = not_covered(run, corpus_dois)
+        payloads.append(payload)
+    return {
+        "documents": len(documents),
+        "readiness": {name: ready.model_dump() for name, ready in counts.items()},
+        "problems": [problem.model_dump() for problem in problems],
+        "index_error": listing.index_error,
+        "runs": payloads,
+        "latest_run_ids": latest_corpus_run_ids(corpus_runs),
+    }
 
 
 def _cell(value: object) -> object:
