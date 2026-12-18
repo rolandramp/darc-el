@@ -25,6 +25,7 @@ from django.shortcuts import redirect, render
 
 from webapp.analysis_views import _call, _error_detail, _url
 from webapp.health import ServiceHealth, check_all, configured_checks
+from webapp.readiness import EXTRACTION_BADGES, INDEXING_BADGES, INDEXING_LABELS
 
 RENDITIONS = [("pypdf", "pypdf"), ("ocr", "OCR")]
 RENDITION_LABELS = dict(RENDITIONS)
@@ -40,21 +41,6 @@ JOBS = [
 # Seconds between automatic reloads while a job is running.
 REFRESH_SECONDS = 5
 
-EXTRACTION_BADGES = {"exists": "status-ok", "missing": "status-warn", "failed": "status-fail"}
-INDEXING_BADGES = {
-    "indexed": "status-ok",
-    "not_indexed": "status-warn",
-    "stale": "status-warn",
-    "failed": "status-fail",
-    "unknown": "status-warn",
-}
-INDEXING_LABELS = {
-    "indexed": "indexed",
-    "not_indexed": "not indexed",
-    "stale": "stale",
-    "failed": "failed",
-    "unknown": "unknown",
-}
 # Indexing states that "Index all that need it" works on.
 NEEDS_INDEXING = {"not_indexed", "failed", "stale"}
 # Indexing states that keep a Document out of Analysis Runs until fixed.

@@ -1,0 +1,58 @@
+<script>
+    // The Selected Documents picker of the start form. Without this script the picker is a plain
+    // table of checkboxes that still posts; the server rejects Selected Documents with none ticked.
+    (function () {
+        const picker = document.getElementById("document-picker");
+        const start = document.getElementById("start-pipeline");
+        if (!picker || !start) return;
+        const form = picker.closest("form");
+        const busy = start.disabled; // Something is already running: never enable Start.
+        const rows = Array.from(picker.querySelectorAll("tbody tr[data-doi]"));
+        const filter = document.getElementById("picker-filter");
+        const count = document.getElementById("picker-count");
+        const controls = document.getElementById("picker-controls");
+        if (controls) controls.hidden = false;
+
+        const checkbox = (row) => row.querySelector('input[name="dois"]');
+        const shown = () => rows.filter((row) => !row.hidden);
+        const customScope = () => form.querySelector('input[name="scope"]:checked')?.value === "custom";
+
+        function update() {
+            const ticked = rows.filter((row) => checkbox(row).checked).length;
+            picker.hidden = !customScope();
+            if (count) count.textContent = ticked + " selected";
+            if (!busy) {
+                start.disabled = customScope() && ticked === 0;
+                start.title = start.disabled ? "Tick at least one Document" : "";
+            }
+        }
+
+        // Each quick-select sets the boxes of the rows the filter shows; hidden rows keep theirs.
+        const picks = {
+            all: () => true,
+            none: () => false,
+            ground_truth: (row) => row.dataset.groundTruth === "1",
+            not_analysed: (row) => row.dataset.analysed === "0",
+        };
+        picker.querySelectorAll("button[data-pick]").forEach((button) => {
+            button.addEventListener("click", () => {
+                const wanted = picks[button.dataset.pick];
+                shown().forEach((row) => { checkbox(row).checked = wanted(row); });
+                update();
+            });
+        });
+
+        if (filter) {
+            filter.addEventListener("input", () => {
+                const text = filter.value.trim().toLowerCase();
+                rows.forEach((row) => { row.hidden = !row.dataset.doi.toLowerCase().includes(text); });
+            });
+            // Enter in the filter must not submit the start form.
+            filter.addEventListener("keydown", (event) => {
+                if (event.key === "Enter") event.preventDefault();
+            });
+        }
+        form.addEventListener("change", update);
+        update();
+    })();
+</script>

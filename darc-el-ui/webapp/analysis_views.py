@@ -19,6 +19,8 @@ from django.contrib import messages
 from django.http import HttpResponse
 from django.shortcuts import redirect, render
 
+from webapp.readiness import rendition_badges
+
 PROPERTIES = [
     ("overpotential", "Overpotential"),
     ("activation_energy", "Activation Energy"),
@@ -140,6 +142,34 @@ def pipeline_payload(post) -> dict[str, Any]:
     return payload
 
 
+def picker_rows(
+    documents: list[dict[str, Any]], runs: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """One row per Document for the Selected Documents picker.
+
+    A Document counts as analysed when any completed Analysis Run covers it; one only in
+    running or failed runs is "not yet analysed". Each Rendition shows its readiness badges.
+    """
+    analysed = {
+        doi for run in runs if run.get("state") == "completed" for doi in run.get("dois") or []
+    }
+    rows = []
+    for document in documents:
+        statuses = document.get("renditions") or {}
+        rows.append(
+            {
+                "doi": document["doi"],
+                "in_ground_truth": bool(document.get("in_ground_truth")),
+                "analysed": document["doi"] in analysed,
+                "renditions": [
+                    {"key": key, "label": label, **rendition_badges(statuses.get(key) or {})}
+                    for key, label in RENDITIONS
+                ],
+            }
+        )
+    return rows
+
+
 def delete_runs(request, run_ids: list[str]) -> int:
     """Delete each Analysis Run in the backend, report how it went as messages, and return
     how many were deleted."""
@@ -215,10 +245,12 @@ def analysis_page(request):
     pipeline_status, context["pipeline_status_error"] = _call("GET", "/pipeline/status")
     analysis_status, context["analysis_status_error"] = _call("GET", "/analysis/status")
     runs, context["runs_error"] = _call("GET", "/analysis/runs")
+    documents, context["documents_error"] = _call("GET", "/documents")
     context["chat_models"] = chat_model_choices()
     context["pipeline_status"] = pipeline_status
     context["analysis_status"] = analysis_status
     context["runs"] = (runs or {}).get("runs", [])
+    context["picker"] = picker_rows((documents or {}).get("documents", []), context["runs"])
     running = any(
         (status or {}).get("state") == "running" for status in (pipeline_status, analysis_status)
     )

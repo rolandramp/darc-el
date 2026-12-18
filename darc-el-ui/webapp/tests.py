@@ -862,6 +862,86 @@ class AnalysisExportTest(SimpleTestCase):
         )
 
 
+class DocumentPickerTest(SimpleTestCase):
+    """The Selected Documents picker on the Analysis page."""
+
+    def page(self, documents, runs=()):
+        routes = {
+            ("GET", "/documents"): (200, {"documents": documents, "count": len(documents)}),
+            ("GET", "/analysis/runs"): (200, {"runs": list(runs), "count": len(runs)}),
+        }
+        target = patch.object(analysis_views.httpx, "Client", FakeBackend(routes, []))
+        target.start()
+        self.addCleanup(target.stop)
+        return self.client.get(reverse("analysis"))
+
+    def test_one_checkbox_row_per_document_with_a_ground_truth_marker(self):
+        outside = {**corpus_document(DOI_B), "in_ground_truth": False}
+        response = self.page([corpus_document(DOI_A), outside])
+        self.assertContains(
+            response, f'<input type="checkbox" name="dois" value="{DOI_A}"', html=False
+        )
+        self.assertContains(
+            response, f'<input type="checkbox" name="dois" value="{DOI_B}"', html=False
+        )
+        self.assertContains(response, f'data-doi="{DOI_A}" data-ground-truth="1"', html=False)
+        self.assertContains(response, f'data-doi="{DOI_B}" data-ground-truth="0"', html=False)
+        self.assertContains(
+            response, '<input type="radio" name="scope" value="custom">', html=False
+        )
+
+    def test_only_documents_in_a_completed_run_count_as_analysed(self):
+        doi_c = "10.1/c"
+        runs = [
+            {**RUN, "id": "done", "state": "completed", "dois": [DOI_A]},
+            {**RUN, "id": "busy", "state": "running", "dois": [DOI_B]},
+            {**RUN, "id": "broken", "state": "failed", "dois": [doi_c]},
+        ]
+        documents = [corpus_document(DOI_A), corpus_document(DOI_B), corpus_document(doi_c)]
+        response = self.page(documents, runs)
+        for doi, analysed in [(DOI_A, "1"), (DOI_B, "0"), (doi_c, "0")]:
+            self.assertContains(
+                response,
+                f'data-doi="{doi}" data-ground-truth="1" data-analysed="{analysed}"',
+                html=False,
+            )
+
+    def test_not_yet_analysed_is_offered_only_when_the_runs_are_known(self):
+        response = self.page([corpus_document(DOI_A)])
+        self.assertContains(response, '<button class="btn" type="button" data-pick="not_analysed">')
+        routes = {
+            ("GET", "/documents"): (200, {"documents": [corpus_document(DOI_A)], "count": 1}),
+            ("GET", "/analysis/runs"): (502, {"detail": "Neo4j down"}),
+        }
+        with patch.object(analysis_views.httpx, "Client", FakeBackend(routes, [])):
+            response = self.client.get(reverse("analysis"))
+        self.assertContains(
+            response, 'data-pick="not_analysed" disabled title="The Analysis Runs could not be read"'
+        )
+
+    def test_rows_show_readiness_per_rendition(self):
+        document = corpus_document(DOI_A, pypdf=("exists", "indexed"), ocr=("exists", "stale"))
+        response = self.page([document, corpus_document(DOI_B, ocr=("failed", "not_indexed"))])
+        self.assertContains(
+            response,
+            '<td data-rendition="pypdf"><span class="status-badge status-ok">extracted</span>'
+            '<span class="status-badge status-ok">indexed</span></td>',
+            html=True,
+        )
+        self.assertContains(
+            response,
+            '<td data-rendition="ocr"><span class="status-badge status-ok">extracted</span>'
+            '<span class="status-badge status-warn">stale</span></td>',
+            html=True,
+        )
+        self.assertContains(
+            response,
+            '<td data-rendition="ocr"><span class="status-badge status-fail">extraction failed</span>'
+            '<span class="status-badge status-warn">not indexed</span></td>',
+            html=True,
+        )
+
+
 class AnalysisRunScopeTest(SimpleTestCase):
     def test_analysis_page_shows_run_scope(self):
         routes = {("GET", "/analysis/runs"): (200, {"runs": [CORPUS_RUN], "count": 1})}

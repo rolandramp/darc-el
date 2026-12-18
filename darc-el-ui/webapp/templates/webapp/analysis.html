@@ -51,7 +51,7 @@
                 <legend>Documents</legend>
                 <label><input type="radio" name="scope" value="ground_truth" checked> Ground Truth Documents</label>
                 <label><input type="radio" name="scope" value="corpus"> Whole Corpus</label>
-                <label title="Needs the Document picker"><input type="radio" name="scope" value="custom" disabled> Selected Documents</label>
+                <label><input type="radio" name="scope" value="custom"> Selected Documents</label>
             </fieldset>
             <fieldset class="check-group">
                 <legend>Methods</legend>
@@ -79,10 +79,51 @@
                 <label><input type="checkbox" name="overwrite_findings"> Ask again (ignore stored Findings)</label>
             </fieldset>
         </div>
+        <fieldset class="check-group" id="document-picker">
+            <legend>Selected Documents</legend>
+            {% if documents_error %}
+            <p class="error">{{ documents_error }}</p>
+            {% elif not picker %}
+            <p>No Documents yet.</p>
+            {% else %}
+            <p class="form-actions" id="picker-controls" hidden>
+                <input type="search" id="picker-filter" placeholder="Filter by DOI" aria-label="Filter Documents by DOI">
+                <button class="btn" type="button" data-pick="all">All</button>
+                <button class="btn" type="button" data-pick="none">None</button>
+                <button class="btn" type="button" data-pick="ground_truth">Ground Truth</button>
+                <button class="btn" type="button" data-pick="not_analysed"{% if runs_error %} disabled title="The Analysis Runs could not be read"{% endif %}>Not yet analysed</button>
+                <span class="note" id="picker-count" aria-live="polite">0 selected</span>
+            </p>
+            <div class="table-wrap">
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th><span class="sr-only">Select</span></th>
+                            <th>Document</th>
+                            <th>Ground Truth</th>
+                            {% for key, label in renditions %}<th>{{ label }}</th>{% endfor %}
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in picker %}
+                        <tr data-doi="{{ row.doi }}" data-ground-truth="{{ row.in_ground_truth|yesno:'1,0' }}" data-analysed="{{ row.analysed|yesno:'1,0' }}">
+                            <td><input type="checkbox" name="dois" value="{{ row.doi }}" aria-label="Select {{ row.doi }}"></td>
+                            <td class="wrap">{{ row.doi }}</td>
+                            <td>{% if row.in_ground_truth %}<span class="pill">Ground Truth</span>{% endif %}</td>
+                            {% for rendition in row.renditions %}
+                            <td data-rendition="{{ rendition.key }}"><span class="status-badge {{ rendition.extraction.badge }}">{{ rendition.extraction.label }}</span><span class="status-badge {{ rendition.indexing.badge }}">{{ rendition.indexing.label }}</span></td>
+                            {% endfor %}
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+            {% endif %}
+        </fieldset>
         <p>
             {% include "webapp/_chat_model_select.html" %}
         </p>
-        <button class="btn" type="submit" {% if running %}disabled title="Something is already running"{% endif %}>Start pipeline</button>
+        <button class="btn" type="submit" id="start-pipeline" {% if running %}disabled title="Something is already running"{% endif %}>Start pipeline</button>
     </form>
 </section>
 
@@ -155,4 +196,5 @@
 </section>
 {% endif %}
 {% include "webapp/_confirm_run_delete.html" %}
+{% include "webapp/_document_picker.html" %}
 {% endblock %}

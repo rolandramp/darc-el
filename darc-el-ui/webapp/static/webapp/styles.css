@@ -9,6 +9,11 @@
     --border: #d9e2df;
 }
 
+/* The hidden attribute wins over the display rules below (the Document picker toggles it). */
+[hidden] {
+    display: none !important;
+}
+
 body {
     margin: 0;
     font-family: "Segoe UI", "Calibri", sans-serif;
@@ -326,6 +331,15 @@ pre {
     padding: 0.5rem 0.75rem 0.65rem;
     display: grid;
     gap: 0.3rem;
+}
+
+#document-picker {
+    margin-top: 0.8rem;
+}
+
+#document-picker .table-wrap {
+    max-height: 24rem;
+    overflow-y: auto;
 }
 
 .check-group legend {
