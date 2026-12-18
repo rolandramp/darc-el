@@ -1,3 +1,4 @@
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,7 +9,12 @@ from indexing import chunk_text
 from infra.llm import LLMRegistryFileConfig, OpenAIClientService
 from infra.neo4j import Neo4jConnection
 from pydantic import ValidationError
-from text_extraction import DEFAULT_PDF_ZLIB_MAX_OUTPUT_LENGTH, pdf_zlib_max_output_length
+from text_extraction import (
+    DEFAULT_PDF_STREAM_PARSING_MAX_TOKENS,
+    DEFAULT_PDF_ZLIB_MAX_OUTPUT_LENGTH,
+    pdf_stream_parsing_max_tokens,
+    pdf_zlib_max_output_length,
+)
 
 import main
 
@@ -43,6 +49,24 @@ class ChunkAndPdfSettingsTests(unittest.TestCase):
             limit = pdf_zlib_max_output_length()
 
         self.assertEqual(limit, DEFAULT_PDF_ZLIB_MAX_OUTPUT_LENGTH)
+
+    def test_pdf_page_reading_uses_default_stream_parsing_budget(self):
+        with patch.dict("os.environ", {}, clear=True):
+            limit = pdf_stream_parsing_max_tokens()
+
+        self.assertEqual(limit, DEFAULT_PDF_STREAM_PARSING_MAX_TOKENS)
+
+    def test_pdf_page_reading_uses_configured_stream_parsing_budget(self):
+        with patch.dict("os.environ", {"PDF_STREAM_PARSING_MAX_TOKENS": "100000000"}, clear=True):
+            limit = pdf_stream_parsing_max_tokens()
+
+        self.assertEqual(limit, 100000000)
+
+    def test_zero_stream_parsing_budget_means_no_limit(self):
+        with patch.dict("os.environ", {"PDF_STREAM_PARSING_MAX_TOKENS": "0"}, clear=True):
+            limit = pdf_stream_parsing_max_tokens()
+
+        self.assertEqual(limit, sys.maxsize)
 
 
 class PydanticValidationTests(unittest.TestCase):

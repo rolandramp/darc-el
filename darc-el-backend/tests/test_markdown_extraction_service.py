@@ -4,7 +4,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_ROOT) not in sys.path:
@@ -84,6 +84,19 @@ class ExtractPdfPagesTests(unittest.TestCase):
 
         self.assertEqual(metadata["page_count"], 2)
         self.assertEqual([page.strip() for page in pages], ["Overpotential page", "Stability page"])
+
+    def test_page_over_a_pypdf_limit_reads_as_empty_and_keeps_the_others(self):
+        data = build_pdf(["Overpotential page", "Stability page"])
+        # A budget of 1 token is too small for any page's content stream.
+        with (
+            patch.dict("os.environ", {"PDF_STREAM_PARSING_MAX_TOKENS": "1"}),
+            self.assertLogs("text_extraction.pdf_pages", level="WARNING") as logs,
+        ):
+            metadata, pages = pdf_pages.read_pdf_pages(data)
+
+        self.assertEqual(metadata["page_count"], 2)
+        self.assertEqual(pages, ["", ""])
+        self.assertIn("page 1", logs.output[0])
 
 
 class MarkdownExtractionServiceTests(unittest.TestCase):

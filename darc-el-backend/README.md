@@ -128,8 +128,12 @@ says which Documents exist.
 Only one job runs at a time: Text Extraction, Indexing, a pipeline or an Analysis Run.
 Starting another, or deleting a Document meanwhile, answers 409.
 
-For PDFs with large compressed content streams, the pypdf decompression limit is
-configurable through `PDF_ZLIB_MAX_OUTPUT_LENGTH` (default: `200000000` bytes).
+For PDFs with large content streams (huge vector figures), two pypdf limits are
+configurable: `PDF_ZLIB_MAX_OUTPUT_LENGTH`, the decompressed bytes of one stream (default:
+`200000000`), and `PDF_STREAM_PARSING_MAX_TOKENS`, the tokens parsed in one content stream
+(default: `2000000`, pypdf's own). `0` disables either limit. A page over a limit is extracted
+as empty text with a warning in the log; the other pages are kept. Raising the limits costs
+time and memory: a 234 MB stream of 58M tokens takes about two minutes to read.
 
 The current Neo4j connection used by the app inside Docker is `bolt://darc-el-neo4j-kg:7687`, with credentials controlled by `NEO4J_USER` and `NEO4J_PASS`.
 

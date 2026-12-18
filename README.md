@@ -195,6 +195,7 @@ NEO4J_USER=neo4j
 NEO4J_PASS=your_neo4j_password
 NEO4J_URI=bolt://darc-el-neo4j-kg:7687
 PDF_ZLIB_MAX_OUTPUT_LENGTH=200000000
+PDF_STREAM_PARSING_MAX_TOKENS=2000000
 
 Optional provider keys:
 
