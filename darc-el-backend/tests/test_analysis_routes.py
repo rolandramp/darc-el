@@ -48,7 +48,9 @@ class AnalysisRouteTest(RunFixture):
 
     def test_run_lifecycle(self):
         with self.http:
-            response = self.http.post("/analysis/runs", json={"properties": ["overpotential"]})
+            response = self.http.post(
+                "/analysis/runs", json={"properties": ["overpotential"], "temperature": 0.3}
+            )
             self.assertEqual(response.status_code, 200, response.text)
             run_id = response.json()["run"]["id"]
             status = self.wait_until_done()
@@ -59,12 +61,15 @@ class AnalysisRouteTest(RunFixture):
         runs = self.http.get("/analysis/runs").json()
         self.assertEqual(runs["count"], 1)
         self.assertNotIn("outcomes", runs["runs"][0])
+        listed = runs["runs"][0]
+        self.assertEqual((listed["temperature"], listed["max_tokens"]), (0.3, 2048))
 
         run = self.http.get(f"/analysis/runs/{run_id}").json()
         self.assertEqual(len(run["outcomes"]), 2)
 
         findings = self.http.get(f"/analysis/runs/{run_id}/findings").json()
         self.assertEqual(findings["count"], 2)
+        self.assertEqual(findings["findings"][0]["temperature"], 0.3)
 
         csv = self.http.get(f"/analysis/runs/{run_id}/findings.csv")
         self.assertEqual(csv.status_code, 200)
@@ -76,6 +81,7 @@ class AnalysisRouteTest(RunFixture):
         self.assertEqual(
             self.http.post("/analysis/runs", json={"properties": ["activity"]}).status_code, 422
         )
+        self.assertEqual(self.http.post("/analysis/runs", json={"temperature": 3}).status_code, 422)
         self.assertEqual(self.http.get("/analysis/runs/nope").status_code, 404)
         self.assertEqual(self.http.get("/analysis/runs/nope/findings.csv").status_code, 404)
         self.assertEqual(self.http.post("/analysis/runs/cancel").status_code, 409)

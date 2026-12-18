@@ -148,12 +148,27 @@ def finding_key(
     model: str,
     prompt_version: str,
     settings: str = "",
+    *,
+    temperature: float,
+    max_tokens: int,
 ) -> str:
-    """Identity of a stored Finding: the same inputs give the same answer (temperature 0),
-    so an Analysis Run reuses a stored Finding with this key instead of asking again.
-    `settings` holds the method's own inputs, e.g. top_k and embedding model for Retrieval."""
+    """Identity of a stored Finding: the same inputs give the same answer, so an Analysis Run
+    reuses a stored Finding with this key instead of asking again.
+    `settings` holds the method's own inputs, e.g. top_k and embedding model for Retrieval.
+    `temperature` and `max_tokens` are the requested Model Parameters; a raised retry budget
+    does not change them."""
     raw = "|".join(
-        [doi, prop.value, method.value, rendition.value, model, prompt_version, settings]
+        [
+            doi,
+            prop.value,
+            method.value,
+            rendition.value,
+            model,
+            prompt_version,
+            settings,
+            repr(float(temperature)),
+            str(max_tokens),
+        ]
     )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
@@ -168,6 +183,16 @@ class StoredFinding(PropertyFinding):
     model: str
     prompt_version: str
     settings: str = ""
+    temperature: float | None = Field(
+        default=None, description="None for Findings stored before temperature was recorded."
+    )
+    max_tokens: int | None = Field(
+        default=None,
+        description=(
+            "The requested token budget, not a raised retry budget; None for Findings stored "
+            "before max_tokens was recorded."
+        ),
+    )
     pages_asked: int = Field(default=0, description="Model calls made for this Finding.")
     pages_failed: int = 0
     duration_s: float = 0.0
@@ -183,6 +208,12 @@ class AnalysisRunRequest(BaseModel):
     method: AnalysisMethod = AnalysisMethod.PROMPTED
     rendition: Rendition = Rendition.OCR
     model: str | None = Field(default=None, description="Chat model; empty = the default model.")
+    temperature: float | None = Field(
+        default=None, ge=0.0, le=2.0, description="Empty = the chat model's registry value."
+    )
+    max_tokens: int | None = Field(
+        default=None, ge=1, description="Empty = the chat model's registry value."
+    )
     properties: list[Property] = Field(default_factory=lambda: list(Property), min_length=1)
     dois: list[str] | None = Field(
         default=None,
@@ -223,6 +254,12 @@ class AnalysisRun(BaseModel):
     rendition: Rendition
     model: str
     settings: str = ""
+    temperature: float | None = Field(
+        default=None, description="None for runs stored before temperature was recorded."
+    )
+    max_tokens: int | None = Field(
+        default=None, description="None for runs stored before max_tokens was recorded."
+    )
     properties: list[Property]
     prompt_versions: dict[Property, str]
     dois: list[str]

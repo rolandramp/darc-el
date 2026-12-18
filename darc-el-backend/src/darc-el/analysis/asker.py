@@ -155,6 +155,19 @@ class PropertyAsker:
         self.use_json_schema = use_json_schema
         self.retries = retries
 
+    def with_overrides(
+        self, temperature: float | None = None, max_tokens: int | None = None
+    ) -> "PropertyAsker":
+        """A new asker with the run's overrides; a value not given keeps this asker's."""
+        return PropertyAsker(
+            self.client,
+            self.model,
+            temperature=self.temperature if temperature is None else temperature,
+            max_tokens=self.max_tokens if max_tokens is None else max_tokens,
+            use_json_schema=self.use_json_schema,
+            retries=self.retries,
+        )
+
     def ask(self, prompt_set: PromptSet, text: str) -> PropertyAnswer:
         messages = build_messages(prompt_set, text)
         max_tokens = self.max_tokens

@@ -86,13 +86,18 @@ class AnalysisRunService:
             raise ValueError(
                 f"no Documents to analyse: none has a {request.rendition.value} Rendition"
             )
-        asker = self.asker_factory(request.model)
+        # The effective Model Parameters: the override if given, else the registry value.
+        asker = self.asker_factory(request.model).with_overrides(
+            request.temperature, request.max_tokens
+        )
         run = AnalysisRun(
             id=uuid.uuid4().hex[:12],
             method=request.method,
             rendition=request.rendition,
             model=asker.model,
             settings=self.methods.settings(request.method),
+            temperature=asker.temperature,
+            max_tokens=asker.max_tokens,
             properties=properties,
             prompt_versions={prop: prompt_sets[prop].version_tag() for prop in properties},
             dois=dois,
@@ -167,6 +172,8 @@ class AnalysisRunService:
         overwrite: bool,
     ) -> FindingOutcome:
         prop = prompt_set.property
+        if run.temperature is None or run.max_tokens is None:
+            raise RuntimeError("the run has no recorded temperature and max_tokens")
         key = finding_key(
             doi,
             prop,
@@ -175,6 +182,8 @@ class AnalysisRunService:
             run.model,
             run.prompt_versions[prop],
             run.settings,
+            temperature=run.temperature,
+            max_tokens=run.max_tokens,
         )
         stored = None if overwrite else self.store.get_finding(key)
         if stored is not None:
@@ -209,6 +218,8 @@ class AnalysisRunService:
             model=run.model,
             prompt_version=run.prompt_versions[prop],
             settings=run.settings,
+            temperature=run.temperature,
+            max_tokens=run.max_tokens,
             pages_asked=result.calls,
             pages_failed=result.failed_calls,
             duration_s=duration,

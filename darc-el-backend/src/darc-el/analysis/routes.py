@@ -165,7 +165,9 @@ def save_prompt_set(prop: Property, payload: PromptSetSave) -> dict[str, Any]:
     description=(
         "Runs one Analysis Method over Documents x Properties in the background and stores the "
         "Property Findings in Neo4j. Findings already stored for the same Document, Property, "
-        "method, Rendition, model and Prompt Set version are reused unless `overwrite` is true. "
+        "method, Rendition, model, Prompt Set version, temperature and max_tokens are reused "
+        "unless `overwrite` is true. `temperature` and `max_tokens` default to the chat "
+        "model's registry values. "
         "Poll GET /analysis/status for progress."
     ),
     response_description="The planned run.",

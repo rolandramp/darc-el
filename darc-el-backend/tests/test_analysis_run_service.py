@@ -6,6 +6,7 @@ from pathlib import Path
 import yaml
 from analysis import (
     CSV_COLUMNS,
+    AnalysisRun,
     AnalysisRunRequest,
     AnalysisRunService,
     InMemoryAnalysisStore,
@@ -61,6 +62,12 @@ def reply(messages, _):
             "statement_evidence": "noble-metal-free",
         }
     return {"reported": False, "values": [], "statement": None, "statement_evidence": None}
+
+
+def first_csv_row(run, findings):
+    """The first data row of the run's Findings CSV, by column."""
+    header, first, *_ = findings_to_csv(run, findings).splitlines()
+    return dict(zip(header.split(","), first.split(","), strict=True))
 
 
 class RunFixture(unittest.TestCase):
@@ -133,6 +140,33 @@ class AnalysisRunServiceTest(RunFixture):
         self.assertEqual(len(self.client.calls), calls)
         self.assertEqual(len(self.store.run_findings(second.id)), 2)
 
+    def test_a_different_temperature_asks_again_instead_of_reusing(self):
+        request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL])
+        self.service().run(request)
+        warmer = self.service().run(request.model_copy(update={"temperature": 0.5}))
+        self.assertEqual(warmer.summary()["analysed"], 2)
+        again = self.service().run(request.model_copy(update={"temperature": 0.5}))
+        self.assertEqual(again.summary()["reused"], 2)
+
+    def test_a_different_max_tokens_asks_again_but_a_raised_retry_budget_does_not(self):
+        replies = iter([("", "length")])  # the first call uses up its budget
+
+        def cut_off_once(messages, n):
+            return next(replies, None) or reply(messages, n)
+
+        self.client = FakeChatClient(cut_off_once)
+        request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL], dois=[B])
+        service = self.service()
+        service.asker_factory = lambda model: PropertyAsker(
+            self.client, "m", **CHAT_PARAMETERS, retries=1
+        )
+        first = service.run(request)
+        self.assertEqual([call["max_tokens"] for call in self.client.calls], [2048, 8192])
+        self.assertEqual(self.store.run_findings(first.id)[0].max_tokens, 2048)
+        self.assertEqual(service.run(request).summary()["reused"], 1)
+        bigger = service.run(request.model_copy(update={"max_tokens": 4096}))
+        self.assertEqual(bigger.summary()["analysed"], 1)
+
     def test_overwrite_asks_again(self):
         request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL])
         self.service().run(request)
@@ -168,6 +202,29 @@ class AnalysisRunServiceTest(RunFixture):
         self.assertEqual(statuses, ["analysed", "failed", "failed"])
         self.assertIn("gave a usable answer", run.outcomes[1].error)
         self.assertIn("no ocr Rendition", run.outcomes[2].error)
+
+    def test_a_run_records_the_registry_parameters_unless_overridden(self):
+        request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL], dois=[A])
+        run = self.service().run(request)
+        self.assertEqual((run.temperature, run.max_tokens), (0.0, 2048))
+        self.assertEqual(self.client.calls[-1]["temperature"], 0.0)
+
+        overridden = self.service().run(request.model_copy(update={"temperature": 0.7}))
+        self.assertEqual((overridden.temperature, overridden.max_tokens), (0.7, 2048))
+        self.assertEqual(self.client.calls[-1]["temperature"], 0.7)
+        self.assertEqual(self.client.calls[-1]["max_tokens"], 2048)
+        finding = self.store.run_findings(overridden.id)[0]
+        self.assertEqual((finding.temperature, finding.max_tokens), (0.7, 2048))
+
+        limited = self.service().run(request.model_copy(update={"max_tokens": 512}))
+        self.assertEqual((limited.temperature, limited.max_tokens), (0.0, 512))
+        self.assertEqual(self.client.calls[-1]["max_tokens"], 512)
+
+    def test_overrides_have_the_registry_bounds(self):
+        for bad in ({"temperature": -0.1}, {"temperature": 2.1}, {"max_tokens": 0}):
+            with self.assertRaises(ValueError):
+                AnalysisRunRequest(**bad)
+        AnalysisRunRequest(temperature=2, max_tokens=1)
 
     def test_a_model_without_chat_parameters_is_refused_when_the_run_starts(self):
         from workspace import LlmModels
@@ -224,6 +281,27 @@ class ExportAndNodesTest(RunFixture):
             node = finding_to_node(finding)
             self.assertTrue(all(not isinstance(v, (dict, list)) for v in node.values()))
             self.assertEqual(node_to_finding(node), finding)
+
+    def test_records_stored_before_parameters_load_as_not_recorded(self):
+        old_run = run_to_node(self.run_)
+        del old_run["temperature"], old_run["max_tokens"]
+        self.assertEqual(
+            (node_to_run(old_run).temperature, node_to_run(old_run).max_tokens), (None, None)
+        )
+        old_finding = finding_to_node(self.findings[0])
+        del old_finding["temperature"], old_finding["max_tokens"]
+        finding = node_to_finding(old_finding)
+        self.assertEqual((finding.temperature, finding.max_tokens), (None, None))
+        # Kept as JSON, as the CLI writes a run (and the in-memory store copies it).
+        dumped = self.run_.model_dump(mode="json")
+        del dumped["temperature"], dumped["max_tokens"]
+        self.assertIsNone(AnalysisRun.model_validate(dumped).temperature)
+        cells = first_csv_row(node_to_run(old_run), [finding])
+        self.assertEqual((cells["temperature"], cells["max_tokens"]), ("", ""))
+
+    def test_csv_carries_the_parameters(self):
+        cells = first_csv_row(self.run_, self.findings)
+        self.assertEqual((cells["temperature"], cells["max_tokens"]), ("0.0", "2048"))
 
     def test_run_node_round_trip(self):
         node = run_to_node(self.run_)

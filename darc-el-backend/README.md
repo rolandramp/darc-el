@@ -120,6 +120,9 @@ naming the model and the missing keys; an embedding model takes none. A model wi
 is usable for chat only if it declares chat parameters. With `--llm-base-url` or
 `--ocr-base-url` the parameters still come from the registry entry of the model recorded
 (ADR 0006).
+An Analysis Run can override the chat `temperature` and `max_tokens` (`POST /analysis/runs`
+with `"temperature"` and `"max_tokens"`, same bounds). The effective values are stored on the
+run and on each Finding; runs and Findings stored before this are shown with them empty.
 
 A Provider's `api_key` is empty or a `${VAR}` reference to an environment variable; a key
 itself is refused there. Keys entered on the UI's Models page are kept in
@@ -422,7 +425,8 @@ Options that matter:
   pipeline) is used, with all four Properties.
 - `--model` picks a chat model from the registry; it is part of every Finding.
 - **Reuse:** a Finding is stored under a key made of DOI, Property, method, Rendition,
-  model, Prompt Set version and the method's settings. A run reuses a stored Finding
+  model, Prompt Set version, the method's settings, `temperature` and `max_tokens` (the
+  requested budget, not the raised one of a length retry). A run reuses a stored Finding
   with the same key, so an interrupted run continues where it stopped, and two runs
   that share Findings both point to them. `--overwrite` (pipeline:
   `--overwrite-findings`, `--overwrite-index`, `--overwrite-extraction`) asks again.
