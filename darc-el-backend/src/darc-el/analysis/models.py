@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import hashlib
-from typing import Literal
+from typing import Any, Literal, TypeGuard
 
+from infra.llm import ReasoningEffort
 from pydantic import BaseModel, Field, computed_field, model_validator
 from vocabulary import PROPERTY_QUANTITIES, AnalysisMethod, Property, Quantity, Rendition
 
@@ -149,28 +150,46 @@ def finding_key(
     prompt_version: str,
     settings: str = "",
     *,
-    temperature: float,
+    temperature: float | None,
     max_tokens: int,
+    top_p: float | None = None,
+    reasoning_effort: ReasoningEffort | None = None,
 ) -> str:
     """Identity of a stored Finding: the same inputs give the same answer, so an Analysis Run
     reuses a stored Finding with this key instead of asking again.
     `settings` holds the method's own inputs, e.g. top_k and embedding model for Retrieval.
-    `temperature` and `max_tokens` are the requested Model Parameters; a raised retry budget
-    does not change them."""
-    raw = "|".join(
-        [
-            doi,
-            prop.value,
-            method.value,
-            rendition.value,
-            model,
-            prompt_version,
-            settings,
-            repr(float(temperature)),
-            str(max_tokens),
-        ]
-    )
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+    `temperature`, `max_tokens`, `top_p` and `reasoning_effort` are the requested Model
+    Parameters; a raised retry budget does not change them. A nullable parameter is hashed only
+    when it is sent (not None), so the keys of Findings stored before it existed stay valid
+    (ADR 0007)."""
+    parts = [doi, prop.value, method.value, rendition.value, model, prompt_version, settings]
+    if temperature is not None:
+        parts.append(repr(float(temperature)))
+    parts.append(str(max_tokens))
+    if top_p is not None:
+        parts.append(f"top_p={float(top_p)!r}")
+    if reasoning_effort is not None:
+        parts.append(f"reasoning_effort={reasoning_effort}")
+    return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:24]
+
+
+NOT_SENT = "–"
+
+
+def parameters_recorded(max_tokens: int | None) -> TypeGuard[int]:
+    """Whether a stored run, Finding or Benchmark group recorded its Model Parameters.
+    Records stored before Model Parameters were recorded have `max_tokens` None: all their
+    parameters are "not recorded". Otherwise a None `temperature`, `top_p` or `reasoning_effort`
+    means "not sent" (ADR 0007)."""
+    return max_tokens is not None
+
+
+def parameter_display(value: object, *, max_tokens: int | None, not_recorded: str) -> object:
+    """A Model Parameter for display: `not_recorded` when the record has no recorded
+    parameters, NOT_SENT for a None that was not sent, otherwise the value."""
+    if not parameters_recorded(max_tokens):
+        return not_recorded
+    return NOT_SENT if value is None else value
 
 
 class StoredFinding(PropertyFinding):
@@ -184,7 +203,11 @@ class StoredFinding(PropertyFinding):
     prompt_version: str
     settings: str = ""
     temperature: float | None = Field(
-        default=None, description="None for Findings stored before temperature was recorded."
+        default=None,
+        description=(
+            "None when not sent, or for Findings stored before temperature was recorded "
+            "(max_tokens None)."
+        ),
     )
     max_tokens: int | None = Field(
         default=None,
@@ -192,6 +215,13 @@ class StoredFinding(PropertyFinding):
             "The requested token budget, not a raised retry budget; None for Findings stored "
             "before max_tokens was recorded."
         ),
+    )
+    top_p: float | None = Field(
+        default=None, description="None when not sent, or for Findings stored before top_p."
+    )
+    reasoning_effort: ReasoningEffort | None = Field(
+        default=None,
+        description="None when not sent, or for Findings stored before reasoning_effort.",
     )
     pages_asked: int = Field(default=0, description="Model calls made for this Finding.")
     pages_failed: int = 0
@@ -204,15 +234,31 @@ class StoredFinding(PropertyFinding):
 RunScope = Literal["corpus", "ground_truth", "custom"]
 
 
+# The Model Parameters that may be None, "not sent" (ADR 0007).
+NULLABLE_PARAMETERS = ("temperature", "top_p", "reasoning_effort")
+
+
 class AnalysisRunRequest(BaseModel):
     method: AnalysisMethod = AnalysisMethod.PROMPTED
     rendition: Rendition = Rendition.OCR
     model: str | None = Field(default=None, description="Chat model; empty = the default model.")
     temperature: float | None = Field(
-        default=None, ge=0.0, le=2.0, description="Empty = the chat model's registry value."
+        default=None,
+        ge=0.0,
+        le=2.0,
+        description="Missing = the chat model's registry value; null = not sent.",
     )
     max_tokens: int | None = Field(
-        default=None, ge=1, description="Empty = the chat model's registry value."
+        default=None, ge=1, description="Missing or null = the chat model's registry value."
+    )
+    top_p: float | None = Field(
+        default=None,
+        gt=0.0,
+        le=1.0,
+        description="Missing = the chat model's registry value; null = not sent.",
+    )
+    reasoning_effort: ReasoningEffort | None = Field(
+        default=None, description="Missing = the chat model's registry value; null = not sent."
     )
     properties: list[Property] = Field(default_factory=lambda: list(Property), min_length=1)
     dois: list[str] | None = Field(
@@ -231,6 +277,15 @@ class AnalysisRunRequest(BaseModel):
     overwrite: bool = Field(
         default=False, description="Ask the model again even when a matching Finding is stored."
     )
+
+    def nullable_overrides(self) -> dict[str, Any]:
+        """The `temperature`, `top_p` and `reasoning_effort` overrides given: a field present
+        as null is an override to "not sent", a missing field is no override (ADR 0007)."""
+        return {
+            name: getattr(self, name)
+            for name in NULLABLE_PARAMETERS
+            if name in self.model_fields_set
+        }
 
 
 FindingStatus = Literal["analysed", "reused", "failed"]
@@ -255,10 +310,20 @@ class AnalysisRun(BaseModel):
     model: str
     settings: str = ""
     temperature: float | None = Field(
-        default=None, description="None for runs stored before temperature was recorded."
+        default=None,
+        description=(
+            "None when not sent, or for runs stored before temperature was recorded "
+            "(max_tokens None)."
+        ),
     )
     max_tokens: int | None = Field(
         default=None, description="None for runs stored before max_tokens was recorded."
+    )
+    top_p: float | None = Field(
+        default=None, description="None when not sent, or for runs stored before top_p."
+    )
+    reasoning_effort: ReasoningEffort | None = Field(
+        default=None, description="None when not sent, or for runs stored before reasoning_effort."
     )
     properties: list[Property]
     prompt_versions: dict[Property, str]

@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 
-from .models import AnalysisRun, StoredFinding
+from .models import AnalysisRun, StoredFinding, parameter_display
 
 CSV_COLUMNS = (
     "run_id",
@@ -18,6 +18,8 @@ CSV_COLUMNS = (
     "prompt_version",
     "temperature",
     "max_tokens",
+    "top_p",
+    "reasoning_effort",
     "reported",
     "finding_verified",
     "quantity",
@@ -36,6 +38,10 @@ CSV_COLUMNS = (
 
 
 def finding_rows(run_id: str, finding: StoredFinding) -> list[dict[str, object]]:
+    def parameter(value: object) -> object:
+        # "Not sent" is written as a dash, "not recorded" as an empty cell.
+        return parameter_display(value, max_tokens=finding.max_tokens, not_recorded="")
+
     base = {
         "run_id": run_id,
         "doi": finding.doi,
@@ -45,8 +51,10 @@ def finding_rows(run_id: str, finding: StoredFinding) -> list[dict[str, object]]
         "rendition": finding.rendition.value,
         "model": finding.model,
         "prompt_version": finding.prompt_version,
-        "temperature": finding.temperature,
+        "temperature": parameter(finding.temperature),
         "max_tokens": finding.max_tokens,
+        "top_p": parameter(finding.top_p),
+        "reasoning_effort": parameter(finding.reasoning_effort),
         "reported": finding.reported,
         "finding_verified": finding.verified,
         "pages_asked": finding.pages_asked,

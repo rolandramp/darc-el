@@ -11,6 +11,7 @@ from analysis import (
     AnalysisRunService,
     InMemoryAnalysisStore,
     PropertyAsker,
+    finding_key,
     finding_to_node,
     findings_to_csv,
     node_to_finding,
@@ -260,6 +261,118 @@ class AnalysisRunServiceTest(RunFixture):
         self.assertEqual(len(run.outcomes), 1)
 
 
+# A registry entry that sends every nullable parameter, so "no override" and "not sent" differ.
+SENDING_EVERYTHING = {
+    **CHAT_PARAMETERS,
+    "temperature": 0.2,
+    "top_p": 0.9,
+    "reasoning_effort": "high",
+}
+NULLABLE = {"temperature": 0.7, "top_p": 0.5, "reasoning_effort": "low"}
+
+
+class NullableOverridesTest(RunFixture):
+    def service(self):
+        service = super().service()
+        service.asker_factory = lambda model: PropertyAsker(
+            self.client, "m", **SENDING_EVERYTHING, retries=0
+        )
+        return service
+
+    def run_with(self, **overrides):
+        request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL], dois=[A], **overrides)
+        run = self.service().run(request)
+        self.assertEqual(run.state, "completed")
+        return run, self.client.calls[-1], self.store.run_findings(run.id)[0]
+
+    def test_a_missing_field_keeps_the_registry_value(self):
+        run, call, finding = self.run_with()
+        for name in NULLABLE:
+            with self.subTest(name):
+                self.assertEqual(call[name], SENDING_EVERYTHING[name])
+                self.assertEqual(getattr(run, name), SENDING_EVERYTHING[name])
+                self.assertEqual(getattr(finding, name), SENDING_EVERYTHING[name])
+
+    def test_an_explicit_null_overrides_to_not_sent(self):
+        for name in NULLABLE:
+            with self.subTest(name):
+                run, call, finding = self.run_with(**{name: None})
+                self.assertNotIn(name, call)
+                self.assertIsNone(getattr(run, name))
+                self.assertIsNone(getattr(finding, name))
+                others = [other for other in NULLABLE if other != name]
+                self.assertEqual(
+                    [call[other] for other in others],
+                    [SENDING_EVERYTHING[other] for other in others],
+                )
+
+    def test_a_value_overrides(self):
+        for name, value in NULLABLE.items():
+            with self.subTest(name):
+                run, call, finding = self.run_with(**{name: value})
+                self.assertEqual(call[name], value)
+                self.assertEqual(getattr(run, name), value)
+                self.assertEqual(getattr(finding, name), value)
+
+    def test_an_override_set_by_model_copy_counts_as_given(self):
+        request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL], dois=[A])
+        run = self.service().run(request.model_copy(update={"top_p": None}))
+        self.assertIsNone(run.top_p)
+
+    def test_a_null_max_tokens_is_no_override(self):
+        run, call, _ = self.run_with(max_tokens=None)
+        self.assertEqual((run.max_tokens, call["max_tokens"]), (2048, 2048))
+
+    def test_a_run_that_sends_no_temperature_reuses_its_findings(self):
+        self.run_with(temperature=None)
+        calls = len(self.client.calls)
+        again = self.service().run(
+            AnalysisRunRequest(properties=[Property.OVERPOTENTIAL], dois=[A], temperature=None)
+        )
+        self.assertEqual(again.summary()["reused"], 1)
+        self.assertEqual(len(self.client.calls), calls)
+
+    def test_a_different_top_p_or_effort_asks_again(self):
+        self.run_with()
+        for update in ({"top_p": 0.5}, {"top_p": None}, {"reasoning_effort": "low"}):
+            with self.subTest(update):
+                calls = len(self.client.calls)
+                run, _, _ = self.run_with(**update)
+                self.assertEqual(run.summary()["analysed"], 1)
+                self.assertGreater(len(self.client.calls), calls)
+
+    def test_overrides_have_the_registry_bounds(self):
+        for bad in ({"top_p": 0}, {"top_p": 1.1}, {"reasoning_effort": "extreme"}):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                AnalysisRunRequest(**bad)
+        AnalysisRunRequest(top_p=1, reasoning_effort="max")
+
+
+class FindingKeyTest(unittest.TestCase):
+    INPUTS = (A, Property.OVERPOTENTIAL, AnalysisMethod.PROMPTED, Rendition.OCR, "m", "v1", "")
+
+    def key(self, **parameters):
+        return finding_key(*self.INPUTS, **{"temperature": 0.0, "max_tokens": 2048, **parameters})
+
+    def test_a_finding_that_sends_no_top_p_or_effort_keeps_its_old_key(self):
+        # Pinned before top_p and reasoning_effort existed: stored Findings must stay valid.
+        self.assertEqual(self.key(), "582f679294cde465c878efee")
+        self.assertEqual(self.key(temperature=1), "24737227de19cc3ed803bb0d")
+        self.assertEqual(self.key(top_p=None, reasoning_effort=None), self.key())
+
+    def test_each_parameter_value_gives_its_own_key(self):
+        keys = {
+            self.key(),
+            self.key(temperature=None),
+            self.key(top_p=0.9),
+            self.key(top_p=0.5),
+            self.key(reasoning_effort="high"),
+            self.key(reasoning_effort="low"),
+            self.key(top_p=0.9, reasoning_effort="high"),
+        }
+        self.assertEqual(len(keys), 7)
+
+
 class ExportAndNodesTest(RunFixture):
     def setUp(self):
         super().setUp()
@@ -299,9 +412,43 @@ class ExportAndNodesTest(RunFixture):
         cells = first_csv_row(node_to_run(old_run), [finding])
         self.assertEqual((cells["temperature"], cells["max_tokens"]), ("", ""))
 
+    def test_records_stored_before_top_p_and_effort_load_them_as_null(self):
+        old_run = run_to_node(self.run_)
+        del old_run["top_p"], old_run["reasoning_effort"]
+        run = node_to_run(old_run)
+        self.assertEqual((run.top_p, run.reasoning_effort), (None, None))
+        old_finding = finding_to_node(self.findings[0])
+        del old_finding["top_p"], old_finding["reasoning_effort"]
+        finding = node_to_finding(old_finding)
+        self.assertEqual((finding.top_p, finding.reasoning_effort), (None, None))
+
     def test_csv_carries_the_parameters(self):
         cells = first_csv_row(self.run_, self.findings)
         self.assertEqual((cells["temperature"], cells["max_tokens"]), ("0.0", "2048"))
+        self.assertIn("top_p", CSV_COLUMNS)
+        self.assertIn("reasoning_effort", CSV_COLUMNS)
+
+    def test_csv_writes_not_sent_as_a_dash_and_not_recorded_as_empty(self):
+        sent = self.findings[0].model_copy(update={"top_p": 0.9, "reasoning_effort": "high"})
+        cells = first_csv_row(self.run_, [sent])
+        self.assertEqual((cells["top_p"], cells["reasoning_effort"]), ("0.9", "high"))
+        not_sent = self.findings[0].model_copy(update={"temperature": None})
+        cells = first_csv_row(self.run_, [not_sent])
+        self.assertEqual(
+            (cells["temperature"], cells["top_p"], cells["reasoning_effort"]), ("–", "–", "–")
+        )
+        not_recorded = not_sent.model_copy(update={"max_tokens": None})
+        cells = first_csv_row(self.run_, [not_recorded])
+        self.assertEqual(
+            (cells["temperature"], cells["max_tokens"], cells["top_p"], cells["reasoning_effort"]),
+            ("", "", "", ""),
+        )
+
+    def test_top_p_and_effort_round_trip_through_nodes(self):
+        finding = self.findings[0].model_copy(update={"top_p": 0.9, "reasoning_effort": "high"})
+        self.assertEqual(node_to_finding(finding_to_node(finding)), finding)
+        run = self.run_.model_copy(update={"top_p": 0.9, "reasoning_effort": "high"})
+        self.assertEqual(node_to_run(run_to_node(run)), run)
 
     def test_run_node_round_trip(self):
         node = run_to_node(self.run_)

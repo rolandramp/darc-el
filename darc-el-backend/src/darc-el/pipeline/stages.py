@@ -305,16 +305,20 @@ class Pipeline:
                     )
                     state = "partial"
                     continue
+                # The pipeline's empty temperature is no override, never "not sent".
+                overrides = (
+                    {} if request.temperature is None else {"temperature": request.temperature}
+                )
                 run_request = AnalysisRunRequest(
                     method=method,
                     rendition=rendition,
                     model=request.model,
-                    temperature=request.temperature,
                     max_tokens=request.max_tokens,
                     properties=request.properties,
                     dois=dois,
                     scope=report.scope,
                     overwrite=request.overwrite_findings,
+                    **overrides,
                 )
                 run, prompt_sets, asker = self.analysis_runs.plan(run_request)
                 events.on_run_start(run)

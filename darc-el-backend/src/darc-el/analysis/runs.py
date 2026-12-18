@@ -18,7 +18,7 @@ from ground_truth import GroundTruth
 from infra.doi import normalize_doi
 from vocabulary import AnalysisMethod, Property, Rendition
 
-from .asker import NOT_GIVEN, AskError, PropertyAsker
+from .asker import AskError, PropertyAsker
 from .methods import MethodBuilder
 from .models import (
     AnalysisRun,
@@ -27,6 +27,7 @@ from .models import (
     RunScope,
     StoredFinding,
     finding_key,
+    parameters_recorded,
 )
 from .prompt_sets import PromptSet, load_prompt_sets
 from .prompted import PromptedMethod
@@ -86,10 +87,10 @@ class AnalysisRunService:
             raise ValueError(
                 f"no Documents to analyse: none has a {request.rendition.value} Rendition"
             )
-        # The effective Model Parameters: the override if given, else the registry value.
+        # The effective Model Parameters: the override if given, else the registry value. A
+        # nullable parameter given as None is an override to "not sent".
         asker = self.asker_factory(request.model).with_overrides(
-            temperature=NOT_GIVEN if request.temperature is None else request.temperature,
-            max_tokens=request.max_tokens,
+            max_tokens=request.max_tokens, **request.nullable_overrides()
         )
         run = AnalysisRun(
             id=uuid.uuid4().hex[:12],
@@ -99,6 +100,8 @@ class AnalysisRunService:
             settings=self.methods.settings(request.method),
             temperature=asker.temperature,
             max_tokens=asker.max_tokens,
+            top_p=asker.top_p,
+            reasoning_effort=asker.reasoning_effort,
             properties=properties,
             prompt_versions={prop: prompt_sets[prop].version_tag() for prop in properties},
             dois=dois,
@@ -173,8 +176,9 @@ class AnalysisRunService:
         overwrite: bool,
     ) -> FindingOutcome:
         prop = prompt_set.property
-        if run.temperature is None or run.max_tokens is None:
-            raise RuntimeError("the run has no recorded temperature and max_tokens")
+        max_tokens = run.max_tokens
+        if not parameters_recorded(max_tokens):
+            raise RuntimeError("the run has no recorded Model Parameters")
         key = finding_key(
             doi,
             prop,
@@ -184,7 +188,9 @@ class AnalysisRunService:
             run.prompt_versions[prop],
             run.settings,
             temperature=run.temperature,
-            max_tokens=run.max_tokens,
+            max_tokens=max_tokens,
+            top_p=run.top_p,
+            reasoning_effort=run.reasoning_effort,
         )
         stored = None if overwrite else self.store.get_finding(key)
         if stored is not None:
@@ -221,6 +227,8 @@ class AnalysisRunService:
             settings=run.settings,
             temperature=run.temperature,
             max_tokens=run.max_tokens,
+            top_p=run.top_p,
+            reasoning_effort=run.reasoning_effort,
             pages_asked=result.calls,
             pages_failed=result.failed_calls,
             duration_s=duration,
