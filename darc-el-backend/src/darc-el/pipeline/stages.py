@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from analysis import AnalysisRun, AnalysisRunRequest, AnalysisRunService, FindingOutcome, RunScope
-from benchmark import BenchmarkReport, BenchmarkService
+from benchmark import BenchmarkReport, BenchmarkService, NoGroundTruthInScope
 from corpus import CorpusService
 from ground_truth import GroundTruth
 from indexing import IndexOutcome, RenditionIndexService
@@ -346,7 +346,10 @@ class Pipeline:
             return StageReport(name="benchmark", state="skipped", message="No Ground Truth.")
         if not report.run_ids:
             return StageReport(name="benchmark", state="skipped", message="No runs to score.")
-        report.benchmark = self.benchmark().benchmark(report.run_ids)
+        try:
+            report.benchmark = self.benchmark().benchmark(report.run_ids)
+        except NoGroundTruthInScope as exc:
+            return StageReport(name="benchmark", state="skipped", message=f"{exc}.")
         return StageReport(
             name="benchmark",
             state="completed",

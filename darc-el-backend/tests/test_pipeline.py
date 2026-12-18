@@ -164,6 +164,19 @@ class PipelineServiceTest(PipelineFixture):
         self.assertEqual(sorted(report.dois), sorted([A, B]))
         self.assertEqual(stages(report)["benchmark"].state, "skipped")
 
+    def test_runs_without_ground_truth_documents_skip_benchmark(self):
+        ground_truth = parse_ground_truth_rows(
+            [("doi", "Material", "Overpotential (mV)"), (NO_PDF, "X", 1)]
+        )
+        report = self.service(ground_truth=ground_truth).run(
+            PipelineRequest(methods=[AnalysisMethod.PROMPTED], properties=PROPERTIES, dois=[A])
+        )
+        self.assertEqual(report.state, "completed", report.model_dump_json(indent=2))
+        benchmark = stages(report)["benchmark"]
+        self.assertEqual(benchmark.state, "skipped")
+        self.assertEqual(benchmark.message, "No Ground Truth Documents in scope.")
+        self.assertIsNone(report.benchmark)
+
     def test_no_documents_fails_at_scope(self):
         report = self.service().run(PipelineRequest(dois=[NO_PDF]))
         self.assertEqual(report.state, "failed")

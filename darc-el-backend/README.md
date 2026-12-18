@@ -445,7 +445,9 @@ embedding container and Neo4j. Without them, a request for it gets 400 and only
 ### Benchmark metrics
 
 Per run x Property, over the Documents that are in the run and in the Ground Truth,
-minus the `source_doi` of the few-shot examples:
+minus the `source_doi` of the few-shot examples. A run with none of these gets no rows; when
+none of the chosen runs has any, `POST /benchmark` answers 400 "No Ground Truth Documents in
+scope" and the pipeline's Benchmark stage is `skipped` with that message:
 
 | Column | Meaning |
 | --- | --- |

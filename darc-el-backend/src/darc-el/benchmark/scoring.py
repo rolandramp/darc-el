@@ -10,6 +10,8 @@ minus few-shot example sources):
 - the share of evidence quotes not found verbatim in the text (unverified rate).
 A Document x Property without a Finding in the run (it failed) counts as missing,
 not as "not reported". A Property without a Ground Truth column only gets a found rate.
+A run with no scored Documents gets no rows; when none of the runs has any, there is nothing
+to benchmark (`NoGroundTruthInScope`).
 """
 
 from __future__ import annotations
@@ -26,6 +28,13 @@ from vocabulary import Property, Quantity
 VALUE_SCORED_PROPERTIES = frozenset({Property.OVERPOTENTIAL, Property.STABILITY})
 
 VALUE_TOLERANCE = 0.05
+
+
+class NoGroundTruthInScope(ValueError):
+    """None of the runs to benchmark covers a Ground Truth Document that is scored."""
+
+    def __init__(self) -> None:
+        super().__init__("No Ground Truth Documents in scope")
 
 
 def value_matches(found: float, expected: float, tolerance: float = VALUE_TOLERANCE) -> bool:
@@ -216,6 +225,7 @@ class BenchmarkService:
             raise ValueError("no Analysis Runs to benchmark")
         rows: list[BenchmarkRow] = []
         documents: list[DocumentScore] = []
+        in_scope = False
         for run_id in run_ids:
             run = self.store.get_run(run_id)
             if run is None:
@@ -226,6 +236,9 @@ class BenchmarkService:
                 for doi in run.dois
                 if doi in self.ground_truth.papers and doi not in self.excluded_dois
             ]
+            if not scored:
+                continue
+            in_scope = True
             for prop in run.properties:
                 known = prop in self.ground_truth.covered_properties
                 scores = [
@@ -240,6 +253,8 @@ class BenchmarkService:
                 ]
                 documents.extend(scores)
                 rows.append(summarize(run, prop, scores, known))
+        if not in_scope:
+            raise NoGroundTruthInScope()
         return BenchmarkReport(
             created_at=datetime.now(timezone.utc).isoformat(),
             ground_truth=self.ground_truth.source,

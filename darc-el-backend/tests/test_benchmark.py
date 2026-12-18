@@ -13,6 +13,7 @@ from analysis import (
 )
 from benchmark import (
     BenchmarkService,
+    NoGroundTruthInScope,
     documents_to_csv,
     format_report,
     rows_to_csv,
@@ -184,6 +185,26 @@ class BenchmarkServiceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.service.benchmark([])
 
+    def test_runs_without_ground_truth_documents_are_not_benchmarked(self):
+        store = populated_store()
+        custom = make_run("custom", "2026-12-08T11:00:00")
+        custom.dois = ["10.1000/not-in-ground-truth", X]  # X is a few-shot example
+        store.save_run(custom)
+        service = BenchmarkService(store, GROUND_TRUTH, excluded_dois={X})
+        with self.assertRaisesRegex(NoGroundTruthInScope, "No Ground Truth Documents in scope"):
+            service.benchmark(["custom"])
+
+    def test_mixed_runs_score_only_the_runs_with_ground_truth_documents(self):
+        store = populated_store()
+        custom = make_run("custom", "2026-12-08T11:00:00")
+        custom.dois = ["10.1000/not-in-ground-truth"]
+        store.save_run(custom)
+        report = BenchmarkService(store, GROUND_TRUTH, excluded_dois={X}).benchmark(
+            ["r1", "custom"]
+        )
+        self.assertEqual({row.run_id for row in report.rows}, {"r1"})
+        self.assertEqual({s.doi for s in report.documents}, {A, B, C})
+
     def test_latest_picks_newest_completed_per_group(self):
         store = InMemoryAnalysisStore()
         for run in (
@@ -212,6 +233,10 @@ class BenchmarkRouteTest(unittest.TestCase):
             main.app, main.load_llm_registry_config(str(REPO_ROOT / "config" / "llm_models.yaml"))
         )
         store = populated_store()
+        # Older than r1, so the "latest" default still picks r1.
+        custom = make_run("custom", "2026-12-07T10:00:00")
+        custom.dois = ["10.1000/not-in-ground-truth"]
+        store.save_run(custom)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -245,6 +270,11 @@ class BenchmarkRouteTest(unittest.TestCase):
     def test_errors(self):
         self.assertEqual(self.http.post("/benchmark?format=xml", json={}).status_code, 400)
         self.assertEqual(self.http.post("/benchmark", json={"run_ids": ["nope"]}).status_code, 400)
+
+    def test_runs_without_ground_truth_documents_answer_400_with_a_notice(self):
+        response = self.http.post("/benchmark", json={"run_ids": ["custom"]})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json(), {"detail": "No Ground Truth Documents in scope"})
 
 
 class BenchmarkCliTest(unittest.TestCase):

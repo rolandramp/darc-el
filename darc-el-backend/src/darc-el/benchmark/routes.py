@@ -34,11 +34,19 @@ class BenchmarkRequest(BaseModel):
     description=(
         "Scores each run x Property: Reported precision/recall/F1/accuracy, value precision and "
         "recall within ±5 % (Overpotential, Stability), and the unverified-evidence rate. "
-        "Few-shot example Documents are left out. `?format=csv` returns the metrics table, "
+        "Only the runs' Ground Truth Documents are scored, few-shot example Documents left out; "
+        "a run with none of them gets no rows, and when no run has any the answer is a 400 "
+        "with the detail `No Ground Truth Documents in scope`. "
+        "`?format=csv` returns the metrics table, "
         "`?format=documents.csv` the per-Document scores."
     ),
     responses={
-        400: {"description": "Unknown run or nothing to benchmark."},
+        400: {
+            "description": (
+                "Unknown run, or nothing to benchmark: no runs, or "
+                "`No Ground Truth Documents in scope`."
+            )
+        },
         404: {"description": "No Ground Truth file."},
         502: {"description": "Neo4j failed."},
     },
