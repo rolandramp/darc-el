@@ -8,6 +8,7 @@ browser to the backend; the page shows where a key comes from, never the key.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable
 from typing import Any
@@ -25,6 +26,18 @@ DEFAULT_FIELDS = [
     ("default_ocr_model", "ocr", "OCR model"),
 ]
 ENV_VAR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# The Model Parameters each role declares (spec decision 2); a role-less model may declare the
+# chat ones, all or none. Bounds as in the backend's ChatParameters / OcrParameters.
+ROLE_PARAMETERS = {
+    "chat": ("temperature", "max_tokens", "use_json_schema"),
+    "": ("temperature", "max_tokens", "use_json_schema"),
+    "ocr": ("temperature", "max_tokens", "request_timeout"),
+    "embedding": (),
+}
+NUMBER_PARAMETERS = ("temperature", "max_tokens", "request_timeout")
+# The add form's checkbox starts ticked; this is a form convenience, not a fallback: what is
+# saved is what the form sends.
+NEW_PARAMETERS = {"use_json_schema": True}
 STATE_BADGES = {"available": "status-ok", "not configured": "status-warn"}
 # Probing calls every Provider with a 5 s timeout, in parallel.
 STATUS_TIMEOUT = 30.0
@@ -35,12 +48,25 @@ class ChangeRefused(ValueError):
 
 
 def _context(**extra: Any) -> dict[str, Any]:
-    return {"active_page": "models", "roles": ROLES, **extra}
+    return {
+        "active_page": "models",
+        "roles": ROLES,
+        "new_parameters": NEW_PARAMETERS,
+        **extra,
+    }
 
 
 def _env_var_of(api_key: str) -> str:
     match = re.match(r"^\$\{(.+)\}$", api_key or "")
     return match.group(1) if match else ""
+
+
+def _shown_parameters(parameters: dict[str, Any] | None) -> dict[str, Any]:
+    """The values as the inputs show them: numbers as text, so 0.0 is shown and not blank."""
+    shown: dict[str, Any] = {}
+    for key, value in (parameters or {}).items():
+        shown[key] = bool(value) if key == "use_json_schema" else str(value)
+    return shown
 
 
 def _provider_cards(registry: dict[str, Any], keys: dict[str, Any], status: dict[str, Any]):
@@ -55,6 +81,7 @@ def _provider_cards(registry: dict[str, Any], keys: dict[str, Any], status: dict
             {
                 "name": model_name,
                 "role": model.get("role") or "",
+                "parameters": _shown_parameters(model.get("parameters")),
                 "listed": live_models.get(model_name, {}).get("listed"),
                 "is_default": model_name in defaults,
             }
@@ -153,6 +180,64 @@ def _form_provider(post) -> dict[str, Any]:
     return entry
 
 
+def _number(post, key: str) -> float | int | None:
+    """One numeric Model Parameter from the form, None when left blank."""
+    text = str(post.get(key, "")).strip()
+    if not text:
+        return None
+    try:
+        value = float(text)
+    except ValueError:
+        raise ChangeRefused(f"{key} must be a number, not {text!r}.") from None
+    if not math.isfinite(value):
+        raise ChangeRefused(f"{key} must be a number, not {text!r}.")
+    if key == "temperature" and not 0 <= value <= 2:
+        raise ChangeRefused("temperature must be from 0 to 2.")
+    if key == "max_tokens":
+        if not value.is_integer() or value < 1:
+            raise ChangeRefused("max_tokens must be a whole number of at least 1.")
+        return int(value)
+    if key == "request_timeout" and value <= 0:
+        raise ChangeRefused("request_timeout must be more than 0 seconds.")
+    return value
+
+
+def _form_parameters(post, role: str) -> dict[str, Any] | None:
+    """The Model Parameters of `role` from the form; fields of other roles are ignored.
+
+    A blank field is left out, so a save that lacks a parameter gets the backend's error naming
+    it; with every number blank the model gets no `parameters` at all.
+    """
+    keys = ROLE_PARAMETERS.get(role, ())
+    parameters: dict[str, Any] = {}
+    for key in keys:
+        if key == "use_json_schema":
+            parameters[key] = bool(post.get(key))
+        else:
+            value = _number(post, key)
+            if value is not None:
+                parameters[key] = value
+    if not any(key in parameters for key in NUMBER_PARAMETERS):
+        return None
+    return parameters
+
+
+def _form_role_and_parameters(post) -> tuple[str, dict[str, Any] | None]:
+    role = str(post.get("role", "")).strip()
+    if role and role not in ROLE_KEYS:
+        raise ChangeRefused(f"Unknown role {role}.")
+    return role, _form_parameters(post, role)
+
+
+def _model_entry(provider: str, role: str, parameters: dict[str, Any] | None) -> dict[str, Any]:
+    entry: dict[str, Any] = {"provider": provider}
+    if role:
+        entry["role"] = role
+    if parameters is not None:
+        entry["parameters"] = parameters
+    return entry
+
+
 def _add_provider(post) -> Callable[[dict[str, Any]], str]:
     name = str(post.get("name", "")).strip().lower()
     entry = _form_provider(post)
@@ -199,42 +284,40 @@ def _delete_provider(post) -> Callable[[dict[str, Any]], str]:
 
 def _add_models(post) -> Callable[[dict[str, Any]], str]:
     provider = str(post.get("provider", ""))
-    role = str(post.get("role", "")).strip()
     picked = [str(name).strip() for name in post.getlist("listed")]
     typed = re.split(r"[\n,]", str(post.get("manual", "")))
     names = list(dict.fromkeys(name.strip() for name in [*picked, *typed] if name.strip()))
+    role, parameters = _form_role_and_parameters(post)
 
     def change(registry: dict[str, Any]) -> str:
         if provider not in registry["providers"]:
             raise ChangeRefused(f"No Provider named {provider}.")
         if not names:
             raise ChangeRefused("Tick a listed model or type a model name.")
-        if role and role not in ROLE_KEYS:
-            raise ChangeRefused(f"Unknown role {role}.")
         for name in names:
             owner = registry["models"].get(name, {}).get("provider")
             if owner and owner != provider:
                 raise ChangeRefused(f"The model {name} is already registered under {owner}.")
-            registry["models"][name] = {"provider": provider} | ({"role": role} if role else {})
+            # each model gets its own copy of the parameters
+            copy = dict(parameters) if parameters is not None else None
+            registry["models"][name] = _model_entry(provider, role, copy)
         return f"Added to {provider}: {', '.join(names)}."
 
     return change
 
 
-def _set_role(post) -> Callable[[dict[str, Any]], str]:
+def _save_model(post) -> Callable[[dict[str, Any]], str]:
+    """A model's role and the Model Parameters of that role, saved together, so a new role
+    comes with its own parameters."""
     name = str(post.get("model", ""))
-    role = str(post.get("role", "")).strip()
+    role, parameters = _form_role_and_parameters(post)
 
     def change(registry: dict[str, Any]) -> str:
         model = registry["models"].get(name)
         if model is None:
             raise ChangeRefused(f"No model named {name}.")
-        if role and role not in ROLE_KEYS:
-            raise ChangeRefused(f"Unknown role {role}.")
-        model.pop("role", None)
-        if role:
-            model["role"] = role
-        return f"{name}: role {role or 'any'}."
+        registry["models"][name] = _model_entry(model["provider"], role, parameters)
+        return f"Saved {name}: role {role or 'any'}."
 
     return change
 
@@ -273,7 +356,7 @@ REGISTRY_CHANGES: dict[str, Callable[[Any], Callable[[dict[str, Any]], str]]] = 
     "update_provider": _update_provider,
     "delete_provider": _delete_provider,
     "add_models": _add_models,
-    "set_role": _set_role,
+    "save_model": _save_model,
     "delete_model": _delete_model,
     "save_defaults": _save_defaults,
 }

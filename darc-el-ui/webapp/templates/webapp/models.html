@@ -111,24 +111,30 @@
     </div>
 
     <h3 class="section-title">Models ({{ provider.models|length }})</h3>
+    <p class="note">
+        Chat and OCR models declare all of their Model Parameters; embedding models have none,
+        and a model with role <em>any</em> declares the chat ones or none. A new role asks for
+        the parameters of that role.
+    </p>
     <div class="table-wrap">
         <table class="data-table">
-            <thead><tr><th>Model</th><th>Role</th><th>Listed by the endpoint</th><th></th></tr></thead>
+            <thead><tr><th>Model</th><th>Role and Model Parameters</th><th>Listed by the endpoint</th><th></th></tr></thead>
             <tbody>
                 {% for model in provider.models %}
                 <tr>
                     <td>{{ model.name }}{% if model.is_default %} <span class="pill">default</span>{% endif %}</td>
                     <td>
-                        <form method="post" action="{% url 'models' %}#provider-{{ provider.name }}" class="inline-form">
+                        <form method="post" action="{% url 'models' %}#provider-{{ provider.name }}" class="inline-form parameter-form" data-parameters>
                             {% csrf_token %}
-                            <input type="hidden" name="action" value="set_role">
+                            <input type="hidden" name="action" value="save_model">
                             <input type="hidden" name="base_revision" value="{{ revision }}">
                             <input type="hidden" name="model" value="{{ model.name }}">
-                            <select name="role" class="input" aria-label="Role of {{ model.name }}" onchange="this.form.submit()">
+                            <select name="role" class="input" aria-label="Role of {{ model.name }}">
                                 <option value="" {% if not model.role %}selected{% endif %}>any</option>
                                 {% for key, label in roles %}<option value="{{ key }}" {% if model.role == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
                             </select>
-                            <noscript><button class="btn btn-small" type="submit">Set</button></noscript>
+                            {% include "webapp/_model_parameters.html" with role=model.role parameters=model.parameters %}
+                            <button class="btn btn-small" type="submit">Save</button>
                         </form>
                     </td>
                     <td>
@@ -157,7 +163,7 @@
         </table>
     </div>
 
-    <form method="post" action="{% url 'models' %}#provider-{{ provider.name }}">
+    <form method="post" action="{% url 'models' %}#provider-{{ provider.name }}" data-parameters>
         {% csrf_token %}
         <input type="hidden" name="action" value="add_models">
         <input type="hidden" name="base_revision" value="{{ revision }}">
@@ -181,6 +187,7 @@
                 </select>
             </label></p>
         </div>
+        <p class="parameter-form">{% include "webapp/_model_parameters.html" with role="" parameters=new_parameters %}</p>
         <p class="form-actions"><button class="btn" type="submit">Add models</button></p>
     </form>
 
@@ -235,5 +242,22 @@
         </p>
     </form>
 </section>
+<script>
+// Show only the Model Parameters of the role picked in each model form; hidden fields are
+// disabled, so they are not sent.
+document.querySelectorAll("form[data-parameters]").forEach((form) => {
+    const select = form.querySelector('select[name="role"]');
+    const update = () => {
+        const role = select.value || "any";
+        form.querySelectorAll(".param").forEach((field) => {
+            const shown = field.dataset.roles.split(" ").includes(role);
+            field.hidden = !shown;
+            field.querySelectorAll("input").forEach((input) => { input.disabled = !shown; });
+        });
+    };
+    select.addEventListener("change", update);
+    update();  // the browser may restore a changed role when the page is reloaded
+});
+</script>
 {% endif %}
 {% endblock %}

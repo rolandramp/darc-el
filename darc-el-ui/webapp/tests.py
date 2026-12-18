@@ -1144,6 +1144,8 @@ class RunsTableTest(SimpleTestCase):
         )
 
 
+CHAT_PARAMETERS = {"temperature": 0.0, "max_tokens": 2048, "use_json_schema": True}
+OCR_PARAMETERS = {"temperature": 0.0, "max_tokens": 16384, "request_timeout": 600.0}
 REGISTRY = {
     "default_model": "local-chat",
     "default_embedding_model": "local-embed",
@@ -1152,9 +1154,10 @@ REGISTRY = {
         "cloud": {"base_url": "https://cloud/v1", "api_key": "${CLOUD_KEY}", "requires_key": True},
     },
     "models": {
-        "local-chat": {"provider": "local", "role": "chat"},
+        "local-chat": {"provider": "local", "role": "chat", "parameters": CHAT_PARAMETERS},
         "local-embed": {"provider": "local", "role": "embedding"},
-        "cloud-chat": {"provider": "cloud", "role": "chat"},
+        "cloud-chat": {"provider": "cloud", "role": "chat", "parameters": CHAT_PARAMETERS},
+        "local-ocr": {"provider": "local", "role": "ocr", "parameters": OCR_PARAMETERS},
     },
 }
 REGISTRY_PAYLOAD = {
@@ -1262,10 +1265,115 @@ class ModelsPageTest(SimpleTestCase):
 
     def test_add_listed_and_typed_models_with_a_role(self):
         self.backend()
-        self.post(action="add_models", provider="local", listed=["fresh-model"], manual="typed-one, typed-two", role="chat")
+        self.post(
+            action="add_models", provider="local", listed=["fresh-model"], manual="typed-one, typed-two",
+            role="chat", temperature="0", max_tokens="2048", use_json_schema="on",
+        )
         models = self.saved_registry()["models"]
         for name in ("fresh-model", "typed-one", "typed-two"):
-            self.assertEqual(models[name], {"provider": "local", "role": "chat"})
+            self.assertEqual(models[name], {"provider": "local", "role": "chat", "parameters": CHAT_PARAMETERS})
+
+    def test_each_model_shows_the_parameters_of_its_role(self):
+        self.backend()
+        response = self.client.get(reverse("models"))
+        self.assertContains(response, 'name="max_tokens" value="2048"')
+        self.assertContains(response, 'name="max_tokens" value="16384"')
+        self.assertContains(response, 'name="request_timeout" value="600.0"')
+        self.assertContains(response, 'name="use_json_schema" checked')
+        # local-embed's form sends no parameters: its fields are hidden and disabled
+        embed_form = response.content.decode().split('name="model" value="local-embed"')[1].split("</form>")[0]
+        self.assertRegex(embed_form, r'<input[^>]*name="temperature"[^>]*min="0" max="2" step="any" disabled>')
+        self.assertNotIn('name="temperature" value', embed_form)
+
+    def test_edit_a_chat_models_parameters(self):
+        self.backend()
+        response = self.post(
+            action="save_model", model="cloud-chat", role="chat",
+            temperature="0.7", max_tokens="8192", request_timeout="99",
+        )
+        self.assertEqual(
+            self.saved_registry()["models"]["cloud-chat"],
+            {"provider": "cloud", "role": "chat",
+             "parameters": {"temperature": 0.7, "max_tokens": 8192, "use_json_schema": False}},
+        )
+        self.assertContains(response, "Saved cloud-chat")
+
+    def test_changing_the_role_takes_the_parameters_of_the_new_role(self):
+        self.backend()
+        self.post(
+            action="save_model", model="cloud-chat", role="ocr",
+            temperature="0", max_tokens="16384", request_timeout="300", use_json_schema="on",
+        )
+        self.assertEqual(
+            self.saved_registry()["models"]["cloud-chat"]["parameters"],
+            {"temperature": 0.0, "max_tokens": 16384, "request_timeout": 300.0},
+        )
+
+    def test_a_role_change_without_the_new_parameters_shows_the_backends_error(self):
+        detail = "model 'cloud-chat' lacks the parameters request_timeout (declare them under its `parameters:`)"
+        self.backend({("PUT", "/llm/registry"): (400, {"detail": detail})})
+        response = self.post(action="save_model", model="cloud-chat", role="ocr", temperature="0", max_tokens="16384")
+        saved = self.saved_registry()["models"]["cloud-chat"]
+        self.assertEqual(saved["parameters"], {"temperature": 0.0, "max_tokens": 16384})
+        self.assertContains(response, "Not saved")
+        self.assertContains(response, "lacks the parameters request_timeout")
+
+    def test_an_embedding_model_takes_no_parameters(self):
+        self.backend()
+        self.post(action="save_model", model="cloud-chat", role="embedding", temperature="0", max_tokens="5")
+        self.assertEqual(self.saved_registry()["models"]["cloud-chat"], {"provider": "cloud", "role": "embedding"})
+
+    def test_a_role_less_model_has_chat_parameters_or_none(self):
+        self.backend()
+        self.post(action="save_model", model="cloud-chat", role="", temperature="", max_tokens="")
+        self.assertEqual(self.saved_registry()["models"]["cloud-chat"], {"provider": "cloud"})
+        self.calls.clear()
+        self.post(action="save_model", model="cloud-chat", role="", temperature="0.2", max_tokens="100", use_json_schema="on")
+        self.assertEqual(
+            self.saved_registry()["models"]["cloud-chat"]["parameters"],
+            {"temperature": 0.2, "max_tokens": 100, "use_json_schema": True},
+        )
+
+    def test_out_of_bounds_parameters_are_refused_before_sending(self):
+        self.backend()
+        for bad in (
+            {"temperature": "2.5", "max_tokens": "10"},
+            {"temperature": "-0.1", "max_tokens": "10"},
+            {"temperature": "0", "max_tokens": "0"},
+            {"temperature": "0", "max_tokens": "1.5"},
+            {"temperature": "warm", "max_tokens": "10"},
+        ):
+            response = self.post(action="save_model", model="cloud-chat", role="chat", **bad)
+            self.assertContains(response, "Not saved")
+        response = self.post(action="save_model", model="local-ocr", role="ocr", temperature="0", max_tokens="10", request_timeout="0")
+        self.assertContains(response, "request_timeout must be more than 0")
+        self.assertFalse(any(method == "PUT" for method, _, _ in self.calls))
+
+    def test_inputs_carry_the_bounds(self):
+        self.backend()
+        response = self.client.get(reverse("models"))
+        self.assertContains(response, 'name="temperature"')
+        self.assertContains(response, 'min="0" max="2"')
+        self.assertContains(response, 'name="max_tokens" min="1" step="1"')
+
+    def test_add_models_with_the_parameters_of_their_role(self):
+        self.backend()
+        self.post(
+            action="add_models", provider="local", manual="reader", role="ocr",
+            temperature="0", max_tokens="16384", request_timeout="600",
+        )
+        self.assertEqual(
+            self.saved_registry()["models"]["reader"],
+            {"provider": "local", "role": "ocr",
+             "parameters": {"temperature": 0.0, "max_tokens": 16384, "request_timeout": 600.0}},
+        )
+
+    def test_add_models_without_parameters_shows_the_backends_error(self):
+        detail = "model 'reader' lacks the parameters temperature, max_tokens, request_timeout"
+        self.backend({("PUT", "/llm/registry"): (400, {"detail": detail})})
+        response = self.post(action="add_models", provider="local", manual="reader", role="ocr")
+        self.assertEqual(self.saved_registry()["models"]["reader"], {"provider": "local", "role": "ocr"})
+        self.assertContains(response, "lacks the parameters temperature")
 
     def test_set_and_clear_key(self):
         self.backend()

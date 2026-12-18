@@ -199,6 +199,29 @@ pre {
     margin: 0;
 }
 
+.parameter-form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 0.5rem;
+}
+
+.parameter-form .param[hidden] {
+    display: none;
+}
+
+.parameter-form .param label {
+    display: flex;
+    flex-direction: column;
+    font-size: 0.85rem;
+}
+
+.parameter-form select.input,
+.parameter-form .input-narrow {
+    width: auto;
+    max-width: 9rem;
+}
+
 .input {
     width: 100%;
     box-sizing: border-box;
