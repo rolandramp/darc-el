@@ -77,8 +77,7 @@
             <textarea id="dois" class="input" name="dois" rows="3" placeholder="10.1039/D3MH02090H"></textarea>
         </p>
         <p>
-            <label for="model">Chat model (optional; empty = the default model)</label>
-            <input id="model" class="input" type="text" name="model">
+            {% include "webapp/_chat_model_select.html" %}
         </p>
         <button class="btn" type="submit" {% if running %}disabled title="Something is already running"{% endif %}>Start pipeline</button>
     </form>

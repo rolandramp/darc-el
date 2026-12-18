@@ -227,6 +227,13 @@ class OcrServiceTests(unittest.TestCase):
         self.assertEqual(service._resolve_client(), "sentinel-client")
         registry.get_client.assert_called_once_with(model_name="ATH-MaaS/OvisOCR3-GGUF:Q4_K_M")
 
+    def test_the_registry_default_ocr_model_is_used_unless_one_is_named(self) -> None:
+        registry = MagicMock()
+        registry.ocr_model = "other/ocr-model"
+        self.assertEqual(OcrService(llm_client_service=registry).model_name, "other/ocr-model")
+        named = OcrService(llm_client_service=registry, model_name="explicit")
+        self.assertEqual(named.model_name, "explicit")
+
     def test_render_scale_shrinks_towards_the_token_budget(self) -> None:
         # A4 in PDF points, rendered at 200 DPI would be ~3820 image tokens.
         service = OcrService(client=MagicMock(), max_image_tokens=1000, dpi=200)

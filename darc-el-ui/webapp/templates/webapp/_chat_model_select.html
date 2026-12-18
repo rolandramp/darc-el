@@ -1,0 +1,14 @@
+{# The chat model for a pipeline: a registered chat model, or empty for the default. #}
+<label for="model">Chat model</label>
+<select id="model" class="input" name="model">
+    <option value="">Default{% if chat_models.default %} ({{ chat_models.default }}){% endif %}</option>
+    {% for option in chat_models.options %}
+    {% if option.name != chat_models.default %}
+    <option value="{{ option.name }}" {% if option.disabled %}disabled{% endif %}>{{ option.name }} · {{ option.provider }}{% if option.disabled %} (not configured: no API key){% endif %}</option>
+    {% endif %}
+    {% endfor %}
+</select>
+{% if chat_models.error %}
+<span class="error">Registered models unavailable: {{ chat_models.error }}</span>
+{% endif %}
+<span class="note">Models are registered on the <a href="{% url 'models' %}">Models page</a>.</span>

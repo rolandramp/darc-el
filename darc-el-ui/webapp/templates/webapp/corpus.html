@@ -83,8 +83,7 @@
             </fieldset>
         </div>
         <p>
-            <label for="model">Chat model (optional; empty = the default model)</label>
-            <input id="model" class="input" type="text" name="model">
+            {% include "webapp/_chat_model_select.html" %}
         </p>
         <button class="btn" type="submit" {% if running %}disabled title="Something is already running"{% endif %}>Start Corpus Analysis</button>
     </form>

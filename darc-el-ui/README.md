@@ -47,11 +47,12 @@ docker compose up -d --build --force-recreate darc-el-ui
 
 ## Pages and Navigation
 
-- Monitor page: `/monitor` (health of every compose service, probed directly by the UI, plus the backend LLM registry)
+- Monitor page: `/monitor` (health of every compose service, probed directly by the UI, plus the Provider Status of the Model Registry)
+- Models page: `/models` (add, edit and remove Providers, store their API keys, register models from what each endpoint lists or by name, and choose the default chat, embedding and OCR models; saved by the backend and live at once)
 - Document page: `/document`
 - Analysis page: `/analysis` (Property Analysis), with one page per run at `/analysis/runs/<id>/`
 
-The UI includes a top menu with `Monitor`, `Document`, `Analysis`, `Corpus` and `Prompts` items.
+The UI includes a top menu with `Monitor`, `Document`, `Analysis`, `Corpus`, `Prompts` and `Models` items.
 The document page shows the corpus from `GET /documents`: one row per Document (a PDF in the
 backend's data folder named after its DOI), whether it is in the Ground Truth, and per Rendition
 (pypdf, OCR) the Text Extraction state (exists, missing, failed) and the Indexing state (indexed,

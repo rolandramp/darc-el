@@ -226,11 +226,9 @@ def workspace_from_args(args: argparse.Namespace):
     config_path = getattr(args, "llm_config_path", str(REPO_ROOT / "config" / "llm_models.yaml"))
 
     def registry():
-        from infra.llm import OpenAIClientService
+        from infra.llm_registry import LlmRegistryFile
 
-        from main import load_llm_registry_config
-
-        return OpenAIClientService(registry_config=load_llm_registry_config(config_path))
+        return LlmRegistryFile(config_path).client_service()
 
     def neo4j(doi_overrides: dict[str, str]):
         from dotenv import load_dotenv

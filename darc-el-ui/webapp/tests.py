@@ -789,3 +789,214 @@ class CorpusPageTest(SimpleTestCase):
         self.backend({("GET", "/analysis/runs"): (200, {"runs": [CORPUS_RUN], "count": 1})})
         response = self.client.get(reverse("analysis"))
         self.assertContains(response, "<td>corpus</td>", html=False)
+
+
+REGISTRY = {
+    "default_model": "local-chat",
+    "default_embedding_model": "local-embed",
+    "providers": {
+        "local": {"base_url": "http://local:8080", "profile": "gpu"},
+        "cloud": {"base_url": "https://cloud/v1", "api_key": "${CLOUD_KEY}", "requires_key": True},
+    },
+    "models": {
+        "local-chat": {"provider": "local", "role": "chat"},
+        "local-embed": {"provider": "local", "role": "embedding"},
+        "cloud-chat": {"provider": "cloud", "role": "chat"},
+    },
+}
+REGISTRY_PAYLOAD = {
+    "revision": "rev1",
+    "registry": REGISTRY,
+    "keys": {
+        "local": {"source": "none", "env_var": None, "masked": None},
+        "cloud": {"source": "none", "env_var": "CLOUD_KEY", "masked": None},
+    },
+}
+LLM_STATUS = {
+    "chat_model": "local-chat",
+    "embedding_model": "local-embed",
+    "ocr_model": None,
+    "providers": {
+        "local": {
+            "state": "available",
+            "detail": "",
+            "base_url": "http://local:8080/v1",
+            "profile": "gpu",
+            "models": ["local-chat", "local-embed"],
+            "listed_models": ["local-chat", "fresh-model"],
+        },
+        "cloud": {
+            "state": "not configured",
+            "detail": "needs an API key: enter it on the Models page or set CLOUD_KEY",
+            "base_url": "https://cloud/v1",
+            "models": ["cloud-chat"],
+            "listed_models": [],
+        },
+    },
+    "models": {
+        "local-chat": {"provider": "local", "role": "chat", "state": "available", "listed": True},
+        "local-embed": {"provider": "local", "role": "embedding", "state": "available", "listed": False},
+        "cloud-chat": {"provider": "cloud", "role": "chat", "state": "not configured", "listed": None},
+    },
+}
+
+
+class ModelsPageTest(SimpleTestCase):
+    def backend(self, overrides=None):
+        routes = {
+            ("GET", "/llm/registry"): (200, json.loads(json.dumps(REGISTRY_PAYLOAD))),
+            ("GET", "/llm/status"): (200, LLM_STATUS),
+            ("PUT", "/llm/registry"): (200, REGISTRY_PAYLOAD),
+            ("PUT", "/llm/providers/cloud/secret"): (200, REGISTRY_PAYLOAD),
+            ("DELETE", "/llm/providers/cloud/secret"): (200, REGISTRY_PAYLOAD),
+        }
+        routes.update(overrides or {})
+        self.calls = []
+        target = patch.object(analysis_views.httpx, "Client", FakeBackend(routes, self.calls))
+        target.start()
+        self.addCleanup(target.stop)
+
+    def saved_registry(self):
+        puts = [body for method, path, body in self.calls if (method, path) == ("PUT", "/llm/registry")]
+        self.assertEqual(len(puts), 1)
+        self.assertEqual(puts[0]["base_revision"], "rev1")
+        return puts[0]["registry"]
+
+    def post(self, **data):
+        return self.client.post(reverse("models"), {"base_revision": "rev1", **data}, follow=True)
+
+    def test_page_shows_honest_statuses_and_suggestions(self):
+        self.backend()
+        response = self.client.get(reverse("models"))
+        self.assertContains(response, "not configured")
+        self.assertContains(response, "set CLOUD_KEY")
+        self.assertContains(response, 'value="fresh-model"')  # listed, not registered
+        self.assertNotContains(response, 'name="listed" value="local-chat"')
+        self.assertContains(response, "profile: gpu")
+        self.assertContains(response, reverse("models"))
+
+    def test_save_defaults_sends_the_whole_registry_with_the_revision(self):
+        self.backend()
+        self.post(action="save_defaults", default_model="cloud-chat", default_embedding_model="local-embed")
+        saved = self.saved_registry()
+        self.assertEqual(saved["default_model"], "cloud-chat")
+        self.assertNotIn("default_ocr_model", saved)
+
+    def test_add_provider_never_puts_the_key_in_the_registry(self):
+        self.backend({("PUT", "/llm/providers/mistral/secret"): (200, REGISTRY_PAYLOAD)})
+        response = self.post(
+            action="add_provider", name="Mistral", base_url="https://api.mistral.ai/v1",
+            api_key="sk-secret-1234", requires_key="on",
+        )
+        saved = self.saved_registry()
+        self.assertEqual(saved["providers"]["mistral"], {"base_url": "https://api.mistral.ai/v1", "requires_key": True})
+        self.assertNotIn("sk-secret-1234", json.dumps(saved))
+        self.assertIn(("PUT", "/llm/providers/mistral/secret", {"api_key": "sk-secret-1234"}), self.calls)
+        self.assertContains(response, "Added the Provider mistral.")
+
+    def test_a_key_in_the_env_var_field_is_refused_before_sending(self):
+        self.backend()
+        response = self.post(action="add_provider", name="x", base_url="http://x", env_var="sk-123 456")
+        self.assertContains(response, "must be a name like OPENAI_API_KEY")
+        self.assertFalse(any(method == "PUT" for method, _, _ in self.calls))
+
+    def test_delete_provider_removes_its_models(self):
+        self.backend()
+        self.post(action="delete_provider", name="cloud")
+        saved = self.saved_registry()
+        self.assertNotIn("cloud", saved["providers"])
+        self.assertNotIn("cloud-chat", saved["models"])
+
+    def test_add_listed_and_typed_models_with_a_role(self):
+        self.backend()
+        self.post(action="add_models", provider="local", listed=["fresh-model"], manual="typed-one, typed-two", role="chat")
+        models = self.saved_registry()["models"]
+        for name in ("fresh-model", "typed-one", "typed-two"):
+            self.assertEqual(models[name], {"provider": "local", "role": "chat"})
+
+    def test_set_and_clear_key(self):
+        self.backend()
+        response = self.post(action="set_key", name="cloud", api_key="k-123")
+        self.assertIn(("PUT", "/llm/providers/cloud/secret", {"api_key": "k-123"}), self.calls)
+        self.assertNotContains(response, "k-123")
+        self.post(action="clear_key", name="cloud")
+        self.assertIn(("DELETE", "/llm/providers/cloud/secret", None), self.calls)
+
+    def test_backend_refusals_are_shown(self):
+        self.backend({("PUT", "/llm/registry"): (400, {"detail": "the default chat model 'local-chat' is not a registered model"})})
+        response = self.post(action="delete_model", model="local-chat")
+        self.assertContains(response, "Not saved")
+        self.assertContains(response, "is not a registered model")
+
+    def test_a_stale_revision_is_explained(self):
+        self.backend({("PUT", "/llm/registry"): (409, {"detail": "llm_models.yaml changed"})})
+        response = self.post(action="delete_model", model="cloud-chat")
+        self.assertContains(response, "shows the current registry")
+
+    def test_test_new_probes_without_saving(self):
+        self.backend({("POST", "/llm/providers/mistral/probe"): (200, {"state": "available", "detail": "", "listed_models": ["m-large"]})})
+        response = self.post(action="test_new", name="mistral", base_url="https://api.mistral.ai/v1", api_key="k")
+        self.assertContains(response, "m-large")
+        self.assertContains(response, 'value="https://api.mistral.ai/v1"')
+        self.assertFalse(any(method == "PUT" for method, _, _ in self.calls))
+
+
+class MonitorModelRegistryTest(SimpleTestCase):
+    transport = ServiceHealthTest.transport
+
+    def test_monitor_shows_provider_status_and_links_to_models(self):
+        def handler(request):
+            if request.url.path == "/llm/status":
+                return httpx.Response(200, json=LLM_STATUS)
+            return httpx.Response(200, json={"status": "ok"})
+
+        self.transport(handler)
+        with patch.object(views.httpx, "Client", health.httpx.Client):
+            response = self.client.get(reverse("monitor"))
+        self.assertContains(response, "not configured")
+        self.assertContains(response, "set CLOUD_KEY")
+        self.assertContains(response, reverse("models"))
+
+
+class ChatModelPickerTest(SimpleTestCase):
+    def backend(self):
+        routes = {
+            ("GET", "/llm/registry"): (200, REGISTRY_PAYLOAD),
+            ("GET", "/pipeline/status"): (200, {"state": "idle"}),
+            ("GET", "/analysis/status"): (200, {"state": "idle"}),
+            ("GET", "/analysis/runs"): (200, {"runs": [], "count": 0}),
+            ("GET", "/corpus"): (200, CORPUS),
+            ("POST", "/pipeline"): (202, {"pipeline_id": "p1", "dois": ["a"], "missing_pdfs": []}),
+        }
+        self.calls = []
+        target = patch.object(analysis_views.httpx, "Client", FakeBackend(routes, self.calls))
+        target.start()
+        self.addCleanup(target.stop)
+
+    def test_both_pipeline_pages_offer_registered_chat_models_only(self):
+        self.backend()
+        for page in ("analysis", "corpus"):
+            response = self.client.get(reverse(page))
+            self.assertContains(response, '<select id="model"')
+            self.assertContains(response, "Default (local-chat)")
+            self.assertContains(response, '<option value="cloud-chat" disabled>')
+            self.assertContains(response, "not configured: no API key")
+            self.assertNotContains(response, 'value="local-embed"')
+            self.assertNotContains(response, '<input id="model"')
+        # The registry is read without probing any Provider.
+        self.assertNotIn(("GET", "/llm/status", None), self.calls)
+
+    def test_the_picked_model_is_sent_with_the_pipeline(self):
+        self.backend()
+        self.client.post(reverse("analysis"), {"action": "start_pipeline", "model": "cloud-chat"})
+        body = next(json for method, path, json in self.calls if (method, path) == ("POST", "/pipeline"))
+        self.assertEqual(body["model"], "cloud-chat")
+
+    def test_without_the_registry_the_default_is_still_offered(self):
+        routes = {("GET", "/llm/registry"): (502, {"detail": "down"})}
+        target = patch.object(analysis_views.httpx, "Client", FakeBackend(routes, []))
+        target.start()
+        self.addCleanup(target.stop)
+        response = self.client.get(reverse("analysis"))
+        self.assertContains(response, '<option value="">Default</option>')
+        self.assertContains(response, "Registered models unavailable")

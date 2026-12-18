@@ -37,7 +37,8 @@ def home(request):
 def monitor(request):
     services = check_all()
     backend = next((s for s in services if s.url == settings.SERVICE_HEALTH_URLS["backend"]), None)
-    with httpx.Client(timeout=8.0) as client:
+    # /llm/status probes every Provider (5 s timeout each, in parallel).
+    with httpx.Client(timeout=15.0) as client:
         llm_payload, llm_error = _fetch_json(client, "/llm/status")
 
     context = _base_context(active_page="monitor")

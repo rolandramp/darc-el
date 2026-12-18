@@ -14,6 +14,7 @@ from webapp.analysis_views import (
     _call,
     _context,
     _csv_download,
+    chat_model_choices,
     pipeline_payload,
 )
 
@@ -65,6 +66,7 @@ def corpus_page(request):
     context["readiness"] = sorted(((overview or {}).get("readiness") or {}).items())
     context["pipeline_status"] = pipeline_status
     context["analysis_status"] = analysis_status
+    context["chat_models"] = chat_model_choices()
     running = any(
         (status or {}).get("state") == "running" for status in (pipeline_status, analysis_status)
     )

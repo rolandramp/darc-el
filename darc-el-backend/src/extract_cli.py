@@ -56,11 +56,9 @@ def workspace_from_args(args: argparse.Namespace):
     from workspace import LlmModels, MemoryStorage, Workspace
 
     def registry():
-        from infra.llm import OpenAIClientService
+        from infra.llm_registry import LlmRegistryFile
 
-        from main import load_llm_registry_config
-
-        return OpenAIClientService(registry_config=load_llm_registry_config(args.llm_config_path))
+        return LlmRegistryFile(args.llm_config_path).client_service()
 
     return Workspace(
         source_root=Path(args.source).resolve(),

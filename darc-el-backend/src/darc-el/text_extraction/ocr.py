@@ -15,7 +15,7 @@ import re
 from typing import Any, ClassVar
 
 from infra.completion_text import extract_completion_text, extract_finish_reason
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .ocr_prompts import prompt_for_mode
 from .ocr_request import OcrDocumentResult, OcrMode, OcrPageResult
@@ -117,6 +117,15 @@ class OcrService(BaseModel):
         default=None,
         description="Shared client registry, used to look up the OCR model client.",
     )
+
+    @model_validator(mode="after")
+    def use_registry_ocr_model(self) -> OcrService:
+        """Without an explicit model_name, the registry's default OCR model, if it names one."""
+        if "model_name" not in self.model_fields_set and self.llm_client_service is not None:
+            registry_model = getattr(self.llm_client_service, "ocr_model", None)
+            if isinstance(registry_model, str) and registry_model:
+                self.model_name = registry_model
+        return self
 
     def ocr_document(
         self,

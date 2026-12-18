@@ -199,12 +199,15 @@ PDF_STREAM_PARSING_MAX_TOKENS=2000000
 
 Optional provider keys:
 
-OPEN_ROUTER_API_KEY=
+OPENROUTER_API_KEY=
 ANTHROPIC_API_KEY=
 OPENAI_API_KEY=
 
 The UI container uses `BACKEND_BASE_URL=http://darc-el-backend:8000` by default in `docker-compose.yml`.
-LLM and embedding model registration is read from `config/llm_models.yaml`; the
+The Model Registry (Providers, their models and the default chat, embedding and OCR
+models) is `config/llm_models.yaml`, edited on the UI's Models page; keys entered there are
+kept in `config/llm_secrets.yaml`, which is gitignored. A cloud Provider without its key is
+shown as *not configured* and never called. The
 default embedding model is `nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0`, served by
 the CPU-only `darc-el-embed-backend` container on port 8201.
 

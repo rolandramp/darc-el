@@ -54,28 +54,25 @@
 
     <article class="card span-all">
         <div class="title-row">
-            <span>LLM Registry Status</span>
+            <span>Model Registry</span>
             <span class="pill">GET /llm/status</span>
         </div>
+        <p class="note">Each Provider was asked for its models just now. <a href="{% url 'models' %}">Edit Providers, keys and defaults on the Models page.</a></p>
         {% if llm_error %}
             <p class="error">{{ llm_error }}</p>
         {% else %}
             <div class="kv-list">
                 <div class="kv-item">
-                    <span class="kv-key">Default Provider</span>
-                    <span class="kv-value">{{ llm_payload.default_provider|default:"-" }}</span>
-                </div>
-                <div class="kv-item">
-                    <span class="kv-key">Default Model</span>
-                    <span class="kv-value">{{ llm_payload.default_model|default:"-" }}</span>
-                </div>
-                <div class="kv-item">
-                    <span class="kv-key">Chat Model</span>
+                    <span class="kv-key">Chat model</span>
                     <span class="kv-value">{{ llm_payload.chat_model|default:"-" }}</span>
                 </div>
                 <div class="kv-item">
-                    <span class="kv-key">Embedding Model</span>
+                    <span class="kv-key">Embedding model</span>
                     <span class="kv-value">{{ llm_payload.embedding_model|default:"-" }}</span>
+                </div>
+                <div class="kv-item">
+                    <span class="kv-key">OCR model</span>
+                    <span class="kv-value">{{ llm_payload.ocr_model|default:"-" }}</span>
                 </div>
             </div>
 
@@ -85,26 +82,31 @@
                     <thead>
                         <tr>
                             <th>Provider</th>
-                            <th>Default Model</th>
+                            <th>Status</th>
                             <th>Base URL</th>
-                            <th>Initialized</th>
+                            <th>Models</th>
+                            <th>Detail</th>
                         </tr>
                     </thead>
                     <tbody>
                         {% for provider_name, provider_data in llm_payload.providers.items %}
                             <tr>
-                                <td>{{ provider_name }}</td>
-                                <td>{{ provider_data.default_model|default:"-" }}</td>
-                                <td class="wrap">{{ provider_data.base_url|default:"-" }}</td>
                                 <td>
-                                    <span class="status-badge {% if provider_data.initialized %}status-ok{% else %}status-warn{% endif %}">
-                                        {% if provider_data.initialized %}yes{% else %}no{% endif %}
+                                    {{ provider_name }}
+                                    {% if provider_data.profile %}<span class="pill">profile: {{ provider_data.profile }}</span>{% endif %}
+                                </td>
+                                <td>
+                                    <span class="status-badge {% if provider_data.state == 'available' %}status-ok{% elif provider_data.state == 'not configured' %}status-warn{% else %}status-fail{% endif %}">
+                                        {{ provider_data.state|default:"unknown" }}
                                     </span>
                                 </td>
+                                <td class="wrap">{{ provider_data.base_url|default:"-" }}</td>
+                                <td>{{ provider_data.models|length }}</td>
+                                <td class="wrap">{{ provider_data.detail }}</td>
                             </tr>
                         {% empty %}
                             <tr>
-                                <td colspan="4">No provider data available.</td>
+                                <td colspan="5">No provider data available.</td>
                             </tr>
                         {% endfor %}
                     </tbody>
@@ -118,8 +120,9 @@
                         <tr>
                             <th>Model</th>
                             <th>Provider</th>
-                            <th>Base URL</th>
-                            <th>Initialized</th>
+                            <th>Role</th>
+                            <th>Status</th>
+                            <th>Listed by the endpoint</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -127,16 +130,19 @@
                             <tr>
                                 <td>{{ model_name }}</td>
                                 <td>{{ model_data.provider|default:"-" }}</td>
-                                <td class="wrap">{{ model_data.base_url|default:"-" }}</td>
+                                <td>{{ model_data.role|default:"any" }}</td>
                                 <td>
-                                    <span class="status-badge {% if model_data.initialized %}status-ok{% else %}status-warn{% endif %}">
-                                        {% if model_data.initialized %}yes{% else %}no{% endif %}
+                                    <span class="status-badge {% if model_data.state == 'available' %}status-ok{% elif model_data.state == 'not configured' %}status-warn{% else %}status-fail{% endif %}">
+                                        {{ model_data.state|default:"unknown" }}
                                     </span>
+                                </td>
+                                <td>
+                                    {% if model_data.listed is None %}<span class="muted">unknown</span>{% elif model_data.listed %}yes{% else %}<span class="status-badge status-warn">no</span>{% endif %}
                                 </td>
                             </tr>
                         {% empty %}
                             <tr>
-                                <td colspan="4">No model data available.</td>
+                                <td colspan="5">No model data available.</td>
                             </tr>
                         {% endfor %}
                     </tbody>

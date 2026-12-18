@@ -1,7 +1,22 @@
+"""The Model Registry: the Providers the backend can call, and the models it uses from them.
+
+A Provider is an OpenAI-compatible endpoint with a free name: a base URL and, when it needs one,
+an API key. A model is a name a Provider serves, with an optional role (chat, embedding, OCR).
+The registry file (config/llm_models.yaml) never holds a key itself: a Provider's `api_key` is
+empty or a `${VAR}` reference to an environment variable, and a key entered on the UI's Models
+page lives in the secrets file next to it, which wins over the environment variable.
+
+A Provider that needs a key and has none is not configured: it is never called.
+"""
+
 from __future__ import annotations
 
-from typing import Any, Callable
+import os
+import re
+from collections.abc import Mapping
+from typing import Any, Callable, Literal
 
+from infra.errors import NotConfigured
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -12,92 +27,17 @@ from pydantic import (
 )
 
 ProviderClientFactory = Callable[[str, str], Any]
-SUPPORTED_PROVIDERS = {"ollama", "llama_cpp", "openai", "anthropic", "azure", "openrouter"}
+ModelRole = Literal["chat", "embedding", "ocr"]
+MODEL_ROLES: tuple[ModelRole, ...] = ("chat", "embedding", "ocr")
+KeySource = Literal["secrets", "env", "none"]
 
-
-def normalize_provider(value: str) -> str:
-    normalized = value.strip().lower().replace("-", "_").replace(".", "_")
-    if normalized in {"llama", "llama_cpp", "llama_cpp_backend"}:
-        return "llama_cpp"
-    if normalized == "ollama":
-        return "ollama"
-    if normalized == "openai":
-        return "openai"
-    if normalized == "anthropic":
-        return "anthropic"
-    if normalized == "azure":
-        return "azure"
-    if normalized in {"openrouter", "open_router"}:
-        return "openrouter"
-    return ""
-
-
-class LLMModelDefinition(BaseModel):
-    provider: str
-    base_url: str
-    api_key: str = Field(default="")
-
-    @field_validator("provider", mode="before")
-    @classmethod
-    def validate_provider(cls, value: Any) -> str:
-        provider = normalize_provider(str(value or ""))
-        if provider not in SUPPORTED_PROVIDERS:
-            raise ValueError(f"Unsupported LLM provider: {value}")
-        return provider
-
-    @field_validator("base_url")
-    @classmethod
-    def validate_base_url(cls, value: str) -> str:
-        normalized = value.strip()
-        if not normalized:
-            raise ValueError("base_url must not be empty")
-        return normalized
-
-    @field_validator("api_key", mode="before")
-    @classmethod
-    def validate_api_key(cls, value: Any) -> str:
-        return str(value or "").strip()
-
-
-class LLMRegistryFileConfig(BaseModel):
-    default_provider: str = "ollama"
-    default_model: str
-    default_embedding_model: str
-    provider_defaults: dict[str, str] = Field(default_factory=dict)
-    models: dict[str, LLMModelDefinition]
-
-    @field_validator("default_provider", mode="before")
-    @classmethod
-    def validate_default_provider(cls, value: Any) -> str:
-        provider = normalize_provider(str(value or "ollama"))
-        if provider not in SUPPORTED_PROVIDERS:
-            return "ollama"
-        return provider
-
-    @model_validator(mode="after")
-    def validate_references(self) -> "LLMRegistryFileConfig":
-        if self.default_model not in self.models:
-            raise ValueError(
-                f"default_model '{self.default_model}' is not present in models registry"
-            )
-        if self.default_embedding_model not in self.models:
-            raise ValueError(
-                f"default_embedding_model '{self.default_embedding_model}' is not present in models registry"
-            )
-
-        normalized_defaults: dict[str, str] = {}
-        for raw_provider, model_name in self.provider_defaults.items():
-            provider = normalize_provider(raw_provider)
-            if provider not in SUPPORTED_PROVIDERS:
-                raise ValueError(f"Unsupported provider in provider_defaults: {raw_provider}")
-            if model_name not in self.models:
-                raise ValueError(
-                    f"provider_defaults references unknown model '{model_name}' for provider '{provider}'"
-                )
-            normalized_defaults[provider] = model_name
-
-        self.provider_defaults = normalized_defaults
-        return self
+PROVIDER_NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+ENV_REFERENCE = re.compile(r"^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$")
+DEFAULT_LABELS = {
+    "default_model": ("default chat model", "chat"),
+    "default_embedding_model": ("default embedding model", "embedding"),
+    "default_ocr_model": ("default OCR model", "ocr"),
+}
 
 
 def normalize_base_url(base_url: str) -> str:
@@ -108,202 +48,236 @@ def normalize_base_url(base_url: str) -> str:
     return f"{normalized}/v1"
 
 
+def env_reference(api_key: str) -> str | None:
+    """The variable name of a `${VAR}` reference, or None for an empty one."""
+    match = ENV_REFERENCE.match(api_key)
+    return match.group(1) if match else None
+
+
+class ProviderDefinition(BaseModel):
+    """One Provider as the registry file states it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    base_url: str
+    api_key: str = Field(default="", description="Empty, or a ${VAR} environment reference.")
+    requires_key: bool = False
+    profile: str | None = Field(
+        default=None, description="The compose profile that starts this Provider, if any."
+    )
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_base_url(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("base_url must not be empty")
+        if not normalized.startswith(("http://", "https://")):
+            raise ValueError(f"base_url must start with http:// or https://: {normalized}")
+        return normalized
+
+    @field_validator("api_key", mode="before")
+    @classmethod
+    def validate_api_key(cls, value: Any) -> str:
+        normalized = str(value or "").strip()
+        if normalized and env_reference(normalized) is None:
+            raise ValueError(
+                "api_key must be empty or a ${VAR} environment reference; enter the key "
+                "itself on the Models page, which keeps it in the secrets file"
+            )
+        return normalized
+
+    @field_validator("profile", mode="before")
+    @classmethod
+    def validate_profile(cls, value: Any) -> str | None:
+        normalized = str(value or "").strip()
+        return normalized or None
+
+    @property
+    def env_var(self) -> str | None:
+        return env_reference(self.api_key)
+
+
+class ModelDefinition(BaseModel):
+    """One model: the Provider that serves it and, optionally, what it is used for."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str
+    role: ModelRole | None = None
+
+
+class LLMRegistryFileConfig(BaseModel):
+    """The registry file: Providers, models and the three default models."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    default_model: str
+    default_embedding_model: str
+    default_ocr_model: str | None = None
+    providers: dict[str, ProviderDefinition] = Field(default_factory=dict)
+    models: dict[str, ModelDefinition] = Field(default_factory=dict)
+
+    @model_validator(mode="before")
+    @classmethod
+    def refuse_legacy_format(cls, data: Any) -> Any:
+        models = data.get("models") if isinstance(data, dict) else None
+        if isinstance(models, dict) and any(
+            isinstance(entry, dict) and "base_url" in entry for entry in models.values()
+        ):
+            raise ValueError(
+                "this is the old registry format, where each model has its own base_url: "
+                "move base_url and api_key into a `providers:` section and give each model a "
+                "`provider:` name (see config/llm_models.yaml in the repository)"
+            )
+        return data
+
+    @model_validator(mode="after")
+    def validate_references(self) -> LLMRegistryFileConfig:
+        for name in self.providers:
+            if not PROVIDER_NAME.match(name):
+                raise ValueError(
+                    f"Provider name '{name}' must be lower case letters, digits, '_' or '-'"
+                )
+        for model_name, model in self.models.items():
+            if not model_name.strip():
+                raise ValueError("a model name must not be empty")
+            if model.provider not in self.providers:
+                raise ValueError(
+                    f"model '{model_name}' names the Provider '{model.provider}', "
+                    "which is not registered"
+                )
+        for field, (label, role) in DEFAULT_LABELS.items():
+            model_name = getattr(self, field)
+            if model_name is None:
+                continue
+            model = self.models.get(model_name)
+            if model is None:
+                raise ValueError(f"the {label} '{model_name}' is not a registered model")
+            if model.role is not None and model.role != role:
+                raise ValueError(
+                    f"the {label} '{model_name}' has the role {model.role}, not {role}"
+                )
+        return self
+
+    def default_names(self) -> set[str]:
+        return {
+            name
+            for name in (self.default_model, self.default_embedding_model, self.default_ocr_model)
+            if name
+        }
+
+    def models_of(self, provider: str) -> list[str]:
+        return [name for name, model in self.models.items() if model.provider == provider]
+
+
+class ApiKey(BaseModel):
+    """A Provider's key as resolved, and where it came from. Only `describe` leaves the backend."""
+
+    value: str = ""
+    source: KeySource = "none"
+    env_var: str | None = None
+
+    def describe(self) -> dict[str, Any]:
+        """What may be shown: the source and the last four characters, never the key."""
+        masked = None
+        if self.value:
+            masked = f"…{self.value[-4:]}" if len(self.value) >= 12 else "set"
+        return {"source": self.source, "env_var": self.env_var, "masked": masked}
+
+
+def resolve_api_key(
+    name: str,
+    provider: ProviderDefinition,
+    secrets: Mapping[str, str],
+    environ: Mapping[str, str] | None = None,
+) -> ApiKey:
+    """The secrets file first, then the `${VAR}` the registry file names."""
+    environ = os.environ if environ is None else environ
+    env_var = provider.env_var
+    secret = str(secrets.get(name) or "").strip()
+    if secret:
+        return ApiKey(value=secret, source="secrets", env_var=env_var)
+    if env_var:
+        value = str(environ.get(env_var) or "").strip()
+        if value:
+            return ApiKey(value=value, source="env", env_var=env_var)
+    return ApiKey(env_var=env_var)
+
+
 class OpenAIClientService(BaseModel):
-    """Create and hold OpenAI-compatible clients in a model-keyed registry."""
+    """The live Model Registry: OpenAI-compatible clients, built on first use per model.
+
+    Keys are resolved when a client is built, so environment variables loaded after startup
+    (the server loads .env in its lifespan) still count.
+    """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     registry_config: LLMRegistryFileConfig
-    api_key: str = Field(default="")
+    secrets: dict[str, str] = Field(default_factory=dict)
     chat_model: str = Field(default="")
     embedding_model: str = Field(default="")
-    default_provider: str = Field(default="")
+    ocr_model: str = Field(default="")
     default_model: str = Field(default="")
     client_factory: ProviderClientFactory | None = None
+    environ: Mapping[str, str] | None = None
 
-    _registry_config: LLMRegistryFileConfig | None = PrivateAttr(default=None)
-    _model_definitions: dict[str, LLMModelDefinition] = PrivateAttr(default_factory=dict)
-    _model_client_registry: dict[str, Any | None] = PrivateAttr(default_factory=dict)
-    _model_errors: dict[str, str] = PrivateAttr(default_factory=dict)
-    _provider_default_models: dict[str, str] = PrivateAttr(default_factory=dict)
-
-    @model_validator(mode="before")
-    @classmethod
-    def apply_defaults(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            data = {}
-
-        registry_config = data.get("registry_config")
-        if registry_config is None:
-            raise ValueError("registry_config must be provided")
-
-        api_key = str(data.get("api_key", "")).strip()
-        chat_model = str(data.get("chat_model", "")).strip()
-        embedding_model = str(data.get("embedding_model", "")).strip()
-        default_provider = str(data.get("default_provider", "")).strip()
-        default_model = str(data.get("default_model", "")).strip()
-
-        return {
-            **data,
-            "api_key": api_key,
-            "chat_model": chat_model,
-            "embedding_model": embedding_model,
-            "default_provider": default_provider,
-            "default_model": default_model,
-        }
+    _clients: dict[str, Any] = PrivateAttr(default_factory=dict)
 
     @model_validator(mode="after")
-    def initialize(self) -> "OpenAIClientService":
-        registry_config = self.registry_config
-        self._registry_config = registry_config
-        self._model_definitions = dict(registry_config.models)
-        self._provider_default_models = self._resolve_provider_defaults(registry_config)
-
-        if not self.default_model:
-            self.default_model = registry_config.default_model
-        if not self.chat_model:
-            self.chat_model = self.default_model
-        if not self.embedding_model:
-            self.embedding_model = registry_config.default_embedding_model
-
-        requested_provider = normalize_provider(self.default_provider)
-        if requested_provider and requested_provider in SUPPORTED_PROVIDERS:
-            self.default_provider = requested_provider
-        else:
-            self.default_provider = registry_config.default_provider
-
-        # Initialize all configured model clients once so future services can reuse them.
-        self.initialize_clients()
+    def apply_defaults(self) -> OpenAIClientService:
+        config = self.registry_config
+        self.default_model = self.default_model.strip() or config.default_model
+        self.chat_model = self.chat_model.strip() or self.default_model
+        self.embedding_model = self.embedding_model.strip() or config.default_embedding_model
+        self.ocr_model = self.ocr_model.strip() or (config.default_ocr_model or "")
         return self
 
-    def _resolve_provider_defaults(self, registry_config: LLMRegistryFileConfig) -> dict[str, str]:
-        defaults = dict(registry_config.provider_defaults)
+    @property
+    def providers(self) -> dict[str, ProviderDefinition]:
+        return self.registry_config.providers
 
-        for model_name, model_definition in registry_config.models.items():
-            defaults.setdefault(model_definition.provider, model_name)
+    @property
+    def models(self) -> dict[str, ModelDefinition]:
+        return self.registry_config.models
 
-        defaults.setdefault(registry_config.default_provider, registry_config.default_model)
-        return defaults
+    def api_key(self, provider: str) -> ApiKey:
+        return resolve_api_key(provider, self.providers[provider], self.secrets, self.environ)
 
-    @staticmethod
-    def _build_openai_compatible_client(base_url: str, api_key: str) -> Any:
+    def is_configured(self, provider: str) -> bool:
+        """False when the Provider needs a key and has none."""
+        definition = self.providers[provider]
+        return not definition.requires_key or bool(self.api_key(provider).value)
+
+    def _build_client(self, model_name: str) -> Any:
+        provider_name = self.models[model_name].provider
+        provider = self.providers[provider_name]
+        key = self.api_key(provider_name)
+        if provider.requires_key and not key.value:
+            where = f" or the environment variable {key.env_var}" if key.env_var else ""
+            raise NotConfigured(
+                f"Provider '{provider_name}' (for model '{model_name}') needs an API key: "
+                f"set it on the Models page{where}"
+            )
+        base_url = normalize_base_url(provider.base_url)
+        api_key = key.value or "not-needed"
+        if self.client_factory is not None:
+            return self.client_factory(base_url, api_key)
         from openai import OpenAI  # type: ignore[import-not-found]
 
         return OpenAI(base_url=base_url, api_key=api_key)
 
-    @staticmethod
-    def _build_openrouter_client(base_url: str, api_key: str) -> Any:
-        from openrouter import OpenRouter  # type: ignore[import-not-found]
+    def get_client(self, model_name: str | None = None) -> Any:
+        """The client for a registered model (the default chat model when none is named).
 
-        try:
-            return OpenRouter(api_key=api_key, base_url=base_url)
-        except TypeError:
-            return OpenRouter(api_key=api_key)
-
-    def initialize_clients(self) -> None:
-        self._model_errors = {}
-        self._model_client_registry = {}
-
-        for model_name in self._model_definitions:
-            self._model_client_registry[model_name] = self._build_client(model_name)
-
-    def _build_client(self, model_name: str) -> Any | None:
-        model_definition = self._model_definitions[model_name]
-        base_url = normalize_base_url(model_definition.base_url)
-        api_key = model_definition.api_key or self.api_key or "not-needed"
-
-        try:
-            if self.client_factory is not None:
-                return self.client_factory(base_url, api_key)
-            if model_definition.provider == "openrouter":
-                return self._build_openrouter_client(base_url, api_key)
-            return self._build_openai_compatible_client(base_url, api_key)
-        except Exception as exc:
-            self._model_errors[model_name] = str(exc)
-            return None
-
-    def _default_model_for_provider(self, provider: str) -> str:
-        model_name = self._provider_default_models.get(provider)
-        if model_name:
-            return model_name
-
-        for candidate_model, model_definition in self._model_definitions.items():
-            if model_definition.provider == provider:
-                return candidate_model
-
-        raise ValueError(f"No model configured for provider: {provider}")
-
-    def get_client(self, model_name: str | None = None, provider: str | None = None) -> Any:
-        selected_model = (model_name or "").strip()
-        if not selected_model:
-            if provider:
-                normalized_provider = normalize_provider(provider)
-                if normalized_provider not in SUPPORTED_PROVIDERS:
-                    raise ValueError(f"Unsupported provider: {provider}")
-                selected_model = self._default_model_for_provider(normalized_provider)
-            else:
-                selected_model = self.default_model
-
-        if selected_model not in self._model_definitions:
-            raise ValueError(f"Unknown model: {selected_model}")
-
-        selected_client = self._model_client_registry.get(selected_model)
-        if selected_client is None:
-            selected_client = self._build_client(selected_model)
-            self._model_client_registry[selected_model] = selected_client
-
-        if selected_client is None:
-            error = self._model_errors.get(selected_model, "Unknown client initialization error")
-            raise RuntimeError(
-                f"Failed to initialize OpenAI client for model '{selected_model}': {error}"
-            )
-        return selected_client
-
-    def get_ollama_client(self) -> Any:
-        return self.get_client(provider="ollama")
-
-    def get_llama_cpp_client(self) -> Any:
-        return self.get_client(provider="llama_cpp")
-
-    def get_openrouter_client(self) -> Any:
-        return self.get_client(provider="openrouter")
-
-    def status_payload(self) -> dict[str, Any]:
-        models_payload: dict[str, dict[str, Any]] = {}
-        for model_name, model_definition in self._model_definitions.items():
-            models_payload[model_name] = {
-                "provider": model_definition.provider,
-                "base_url": normalize_base_url(model_definition.base_url),
-                "initialized": self._model_client_registry.get(model_name) is not None,
-                "error": self._model_errors.get(model_name),
-            }
-
-        providers_payload: dict[str, dict[str, Any]] = {}
-        for provider in sorted(SUPPORTED_PROVIDERS):
-            provider_model = self._provider_default_models.get(provider)
-            provider_definition = (
-                self._model_definitions.get(provider_model) if provider_model is not None else None
-            )
-            providers_payload[provider] = {
-                "default_model": provider_model,
-                "base_url": (
-                    normalize_base_url(provider_definition.base_url)
-                    if provider_definition is not None
-                    else None
-                ),
-                "initialized": (
-                    self._model_client_registry.get(provider_model) is not None
-                    if provider_model is not None
-                    else False
-                ),
-                "error": self._model_errors.get(provider_model or ""),
-            }
-
-        return {
-            "default_provider": self.default_provider,
-            "default_model": self.default_model,
-            "chat_model": self.chat_model or None,
-            "embedding_model": self.embedding_model or None,
-            "providers": providers_payload,
-            "models": models_payload,
-        }
+        Raises ValueError for an unknown model and NotConfigured when its Provider lacks a key.
+        """
+        selected = (model_name or "").strip() or self.default_model
+        if selected not in self.models:
+            raise ValueError(f"Unknown model: {selected}")
+        client = self._clients.get(selected)
+        if client is None:
+            client = self._build_client(selected)
+            self._clients[selected] = client
+        return client

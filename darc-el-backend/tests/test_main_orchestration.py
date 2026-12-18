@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import httpx
 from fastapi.testclient import TestClient
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
@@ -15,12 +16,19 @@ main = importlib.import_module("main")
 backend_version = importlib.import_module("infra.version").backend_version
 
 LLM_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "llm_models.yaml"
+# The repository's registry, without whatever keys this machine's secrets file holds.
+NO_SECRETS = Path(__file__).resolve().parent / "no_llm_secrets.yaml"
+LlmRegistryFile = importlib.import_module("infra.llm_registry").LlmRegistryFile
 
 
 class MainOrchestrationTests(unittest.TestCase):
     def setUp(self):
-        registry_config = main.load_llm_registry_config(str(LLM_CONFIG_PATH))
-        main.initialize_app_state(main.app, registry_config)
+        registry_file = LlmRegistryFile(LLM_CONFIG_PATH, secrets_path=NO_SECRETS)
+        main.initialize_app_state(main.app, registry_file)
+        # No real network: every Provider answers with one listed model.
+        main.app.state.llm_probe_transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"data": [{"id": "listed"}]})
+        )
 
     @patch("main.load_dotenv")
     def test_health_endpoint_returns_ok(self, load_dotenv_mock):
@@ -49,16 +57,15 @@ class MainOrchestrationTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
 
         payload = response.json()
-        self.assertIn(payload["default_provider"], ["ollama", "llama_cpp"])
-        self.assertIn("providers", payload)
-        self.assertIn("models", payload)
-        self.assertIn("default_model", payload)
-        self.assertIn("ollama", payload["providers"])
-        self.assertIn("llama_cpp", payload["providers"])
-        self.assertIn("openrouter", payload["providers"])
-        self.assertIn("default_model", payload["providers"]["ollama"])
+        self.assertEqual(
+            payload["default_model"], "mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M"
+        )
+        self.assertEqual(payload["ocr_model"], "ATH-MaaS/OvisOCR3-GGUF:Q4_K_M")
+        for name in ("llama_cpp", "llama_cpp_embed", "ollama", "openai", "anthropic"):
+            self.assertIn(name, payload["providers"])
+        self.assertEqual(payload["providers"]["llama_cpp"]["state"], "available")
         self.assertIn("base_url", payload["providers"]["ollama"])
-        self.assertIn("initialized", payload["providers"]["ollama"])
+        self.assertNotIn("gpt-4", payload["models"])
 
     @patch("main.load_dotenv")
     def test_ocr_endpoint_returns_per_page_results(self, load_dotenv_mock):

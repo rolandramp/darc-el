@@ -1,0 +1,4 @@
+# Keys entered on the UI's Models page must never be baked into an image.
+config/llm_secrets.yaml
+config/.llm_secrets.yaml.tmp
+.env

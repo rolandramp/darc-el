@@ -1,39 +1,54 @@
-default_provider: llama_cpp
-default_model: "mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M"
-default_embedding_model: "nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0"
-provider_defaults:
-  ollama: "ministral-3:3b"
-  llama_cpp: "mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M"
-  openrouter: "openrouter/auto"
-models:
-  # Legacy fallback, only reachable when the `ollama` Compose profile is up.
-  "ministral-3:3b":
-    provider: ollama
-    base_url: http://darc-el-ollama-backend:11434
-  "nomic-embed-text":
-    provider: ollama
-    base_url: http://darc-el-ollama-backend:11434
-  "mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M":
-    provider: llama_cpp
+# The Model Registry. The backend rewrites this file when it is edited on the UI's Models
+# page (comments are not kept). A Provider's api_key is empty or a ${VAR} environment
+# reference; keys entered on the Models page live in llm_secrets.yaml, never here.
+default_model: mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M
+default_embedding_model: nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0
+default_ocr_model: ATH-MaaS/OvisOCR3-GGUF:Q4_K_M
+providers:
+  # Chat: GPU llama.cpp server, only up with the `gpu` Compose profile.
+  llama_cpp:
     base_url: http://darc-el-llama-cpp-backend:8080
-  # Default embedding provider: CPU-only llama.cpp server (see dockerimage/embed).
-  "nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0":
-    provider: llama_cpp
+    profile: gpu
+  # Embeddings: CPU-only llama.cpp server (see dockerimage/embed), always up.
+  llama_cpp_embed:
     base_url: http://darc-el-embed-backend:8080
-  # OvisOCR3 runs in its own compose profile ("ocr"). The backend can start
-  # without it; /ocr reports a clear error until the profile is running.
-  "ATH-MaaS/OvisOCR3-GGUF:Q4_K_M":
-    provider: llama_cpp
+  # OvisOCR3 in its own Compose profile; /ocr reports a clear error until it runs.
+  llama_cpp_ocr:
     base_url: http://darc-el-ocr-backend:8080
-  "gpt-4":
-    provider: openai
+    profile: ocr
+  # Legacy fallback, only reachable when the `ollama` Compose profile is up.
+  ollama:
+    base_url: http://darc-el-ollama-backend:11434
+    profile: ollama
+  openai:
     base_url: https://api.openai.com/v1
     api_key: ${OPENAI_API_KEY}
-  "claude-3-sonnet":
-    provider: anthropic
+    requires_key: true
+  # Anthropic's OpenAI-compatible endpoint.
+  anthropic:
     base_url: https://api.anthropic.com/v1
     api_key: ${ANTHROPIC_API_KEY}
-  "openrouter/auto":
-    provider: openrouter
+    requires_key: true
+  openrouter:
     base_url: https://openrouter.ai/api/v1
     api_key: ${OPENROUTER_API_KEY}
+    requires_key: true
+models:
+  mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M:
+    provider: llama_cpp
+    role: chat
+  nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0:
+    provider: llama_cpp_embed
+    role: embedding
+  ATH-MaaS/OvisOCR3-GGUF:Q4_K_M:
+    provider: llama_cpp_ocr
+    role: ocr
+  ministral-3:3b:
+    provider: ollama
+    role: chat
+  nomic-embed-text:
+    provider: ollama
+    role: embedding
+  openrouter/auto:
+    provider: openrouter
+    role: chat

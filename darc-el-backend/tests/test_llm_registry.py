@@ -1,0 +1,346 @@
+"""The Model Registry: the file format, keys, Provider Status and the HTTP routes that edit it."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+import httpx
+import yaml
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from infra.errors import Conflict, NotConfigured, NotFound, install_error_handlers
+from infra.llm import LLMRegistryFileConfig, OpenAIClientService, resolve_api_key
+from infra.llm_probe import listed_model_names, probe_providers, registry_status
+from infra.llm_registry import LlmRegistryFile, parse_registry
+from infra.routes import router
+
+REPO_REGISTRY = Path(__file__).resolve().parents[2] / "config" / "llm_models.yaml"
+
+
+def registry(**changes):
+    raw = {
+        "default_model": "local-chat",
+        "default_embedding_model": "local-embed",
+        "providers": {
+            "local": {"base_url": "http://local:8080"},
+            "cloud": {
+                "base_url": "https://cloud.example/v1",
+                "api_key": "${CLOUD_KEY}",
+                "requires_key": True,
+            },
+        },
+        "models": {
+            "local-chat": {"provider": "local", "role": "chat"},
+            "local-embed": {"provider": "local", "role": "embedding"},
+            "cloud-chat": {"provider": "cloud", "role": "chat"},
+        },
+    }
+    raw.update(changes)
+    return raw
+
+
+class RegistryFormatTests(unittest.TestCase):
+    def test_the_repository_registry_is_valid(self):
+        config = LlmRegistryFile(REPO_REGISTRY, secrets_path="unused").load()
+        self.assertEqual(config.default_ocr_model, "ATH-MaaS/OvisOCR3-GGUF:Q4_K_M")
+        self.assertTrue(config.providers["openai"].requires_key)
+        self.assertEqual(config.models_of("openai"), [])
+        self.assertNotIn("gpt-4", config.models)
+        self.assertNotIn("claude-3-sonnet", config.models)
+
+    def test_a_plain_text_key_is_refused(self):
+        raw = registry()
+        raw["providers"]["cloud"]["api_key"] = "sk-live-123"
+        with self.assertRaisesRegex(ValueError, r"\$\{VAR\}"):
+            parse_registry(raw)
+
+    def test_a_model_of_an_unregistered_provider_is_refused(self):
+        raw = registry()
+        raw["models"]["stray"] = {"provider": "nowhere"}
+        with self.assertRaisesRegex(ValueError, "Provider 'nowhere'"):
+            parse_registry(raw)
+
+    def test_a_default_must_be_registered(self):
+        with self.assertRaisesRegex(ValueError, "default chat model 'gone' is not a registered"):
+            parse_registry(registry(default_model="gone"))
+
+    def test_a_default_must_have_its_role(self):
+        with self.assertRaisesRegex(ValueError, "has the role chat, not embedding"):
+            parse_registry(registry(default_embedding_model="local-chat"))
+
+    def test_provider_names_are_restricted(self):
+        raw = registry()
+        raw["providers"]["Bad Name"] = {"base_url": "http://x"}
+        with self.assertRaisesRegex(ValueError, "lower case"):
+            parse_registry(raw)
+
+    def test_the_old_format_is_refused_with_a_pointer(self):
+        old = {
+            "default_model": "m",
+            "default_embedding_model": "m",
+            "models": {"m": {"provider": "ollama", "base_url": "http://ollama:11434"}},
+        }
+        with self.assertRaisesRegex(ValueError, "old registry format"):
+            parse_registry(old)
+
+
+class ApiKeyTests(unittest.TestCase):
+    def setUp(self):
+        self.cloud = parse_registry(registry()).providers["cloud"]
+
+    def test_env_reference_is_expanded(self):
+        key = resolve_api_key("cloud", self.cloud, {}, {"CLOUD_KEY": " env-key-0123456789 "})
+        self.assertEqual((key.value, key.source, key.env_var), ("env-key-0123456789", "env", "CLOUD_KEY"))
+
+    def test_the_secrets_file_wins_over_the_environment(self):
+        key = resolve_api_key("cloud", self.cloud, {"cloud": "secret-key-abcd"}, {"CLOUD_KEY": "env"})
+        self.assertEqual((key.value, key.source), ("secret-key-abcd", "secrets"))
+
+    def test_a_missing_key_is_none(self):
+        key = resolve_api_key("cloud", self.cloud, {}, {})
+        self.assertEqual((key.value, key.source), ("", "none"))
+
+    def test_describe_never_shows_the_key(self):
+        key = resolve_api_key("cloud", self.cloud, {"cloud": "sk-very-secret-a1b2"}, {})
+        described = key.describe()
+        self.assertEqual(described["masked"], "…a1b2")
+        self.assertNotIn("sk-very-secret", str(described))
+        short = resolve_api_key("cloud", self.cloud, {"cloud": "short"}, {})
+        self.assertEqual(short.describe()["masked"], "set")
+
+
+class ClientServiceTests(unittest.TestCase):
+    def service(self, secrets=None, environ=None):
+        built = []
+        service = OpenAIClientService(
+            registry_config=parse_registry(registry()),
+            secrets=secrets or {},
+            environ=environ or {},
+            client_factory=lambda base_url, api_key: built.append((base_url, api_key))
+            or (base_url, api_key),
+        )
+        return service, built
+
+    def test_clients_are_built_on_first_use_from_the_provider(self):
+        service, built = self.service()
+        self.assertEqual(built, [])
+        self.assertEqual(service.get_client(), ("http://local:8080/v1", "not-needed"))
+        service.get_client("local-chat")
+        self.assertEqual(len(built), 1)
+
+    def test_a_provider_without_its_key_is_never_called(self):
+        service, built = self.service()
+        self.assertFalse(service.is_configured("cloud"))
+        with self.assertRaisesRegex(NotConfigured, "needs an API key.*CLOUD_KEY"):
+            service.get_client("cloud-chat")
+        self.assertEqual(built, [])
+
+    def test_a_provider_with_its_key_gets_it(self):
+        service, _ = self.service(environ={"CLOUD_KEY": "k-123"})
+        self.assertTrue(service.is_configured("cloud"))
+        self.assertEqual(service.get_client("cloud-chat"), ("https://cloud.example/v1", "k-123"))
+
+    def test_unknown_model(self):
+        service, _ = self.service()
+        with self.assertRaisesRegex(ValueError, "Unknown model"):
+            service.get_client("nope")
+
+    def test_defaults_come_from_the_file(self):
+        service, _ = self.service()
+        self.assertEqual(service.chat_model, "local-chat")
+        self.assertEqual(service.embedding_model, "local-embed")
+        self.assertEqual(service.ocr_model, "")
+
+
+def fake_endpoints(request: httpx.Request) -> httpx.Response:
+    """local lists two models; cloud wants Bearer k-123; down is down."""
+    if request.url.host == "local":
+        assert request.url.path == "/v1/models"
+        return httpx.Response(200, json={"data": [{"id": "local-chat"}, {"id": "other"}]})
+    if request.url.host == "cloud.example":
+        if request.headers.get("authorization") != "Bearer k-123":
+            return httpx.Response(401, json={"error": {"message": "invalid key"}})
+        return httpx.Response(200, json={"data": [{"id": "cloud-chat"}]})
+    if request.url.host == "loading":
+        return httpx.Response(503, json={"error": {"code": 503, "message": "Loading model"}})
+    raise httpx.ConnectError("refused", request=request)
+
+
+class ProbeTests(unittest.TestCase):
+    def status(self, raw=None, environ=None):
+        service = OpenAIClientService(
+            registry_config=parse_registry(raw or registry()), environ=environ or {}
+        )
+        probes = probe_providers(service, transport=httpx.MockTransport(fake_endpoints))
+        return registry_status(service, probes)
+
+    def test_states_in_order(self):
+        raw = registry()
+        raw["providers"]["down"] = {"base_url": "http://down:1", "profile": "gpu"}
+        raw["providers"]["loading"] = {"base_url": "http://loading:1"}
+        status = self.status(raw)
+        providers = status["providers"]
+        self.assertEqual(providers["local"]["state"], "available")
+        self.assertEqual(providers["local"]["listed_models"], ["local-chat", "other"])
+        self.assertEqual(providers["cloud"]["state"], "not configured")
+        self.assertIn("CLOUD_KEY", providers["cloud"]["detail"])
+        self.assertEqual(providers["down"]["state"], "unreachable")
+        self.assertIn("--profile gpu", providers["down"]["detail"])
+        self.assertEqual(providers["loading"]["state"], "unreachable")
+        self.assertEqual(providers["loading"]["detail"], "Loading model")
+
+    def test_a_wrong_key_is_unreachable_with_the_reason(self):
+        status = self.status(environ={"CLOUD_KEY": "wrong"})
+        self.assertEqual(status["providers"]["cloud"]["state"], "unreachable")
+        self.assertIn("rejected the API key (401): invalid key", status["providers"]["cloud"]["detail"])
+
+    def test_models_carry_their_provider_state_and_listing(self):
+        status = self.status()
+        self.assertEqual(status["models"]["local-chat"], {"provider": "local", "role": "chat", "state": "available", "listed": True})
+        self.assertFalse(status["models"]["local-embed"]["listed"])
+        self.assertIsNone(status["models"]["cloud-chat"]["listed"])
+        self.assertEqual(status["models"]["cloud-chat"]["state"], "not configured")
+
+    def test_listed_model_names_accepts_common_shapes(self):
+        self.assertEqual(listed_model_names({"data": [{"id": "b"}, {"id": "a"}]}), ["a", "b"])
+        self.assertEqual(listed_model_names({"models": [{"name": "x"}]}), ["x"])
+        self.assertIsNone(listed_model_names(["not", "an", "object"]))
+
+
+class RegistryFileTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = Path(self.directory.name) / "llm_models.yaml"
+        self.path.write_text(yaml.safe_dump(registry()), encoding="utf-8")
+        self.file = LlmRegistryFile(self.path)
+
+    def test_secrets_live_next_to_the_registry(self):
+        self.assertEqual(self.file.secrets_path.name, "llm_secrets.yaml")
+        self.assertEqual(self.file.secrets(), {})
+        self.file.set_secret("cloud", "k-123")
+        self.assertEqual(self.file.secrets(), {"cloud": "k-123"})
+        self.assertNotIn("k-123", self.path.read_text(encoding="utf-8"))
+        self.assertEqual(self.file.client_service().api_key("cloud").source, "secrets")
+
+    def test_set_secret_refuses_unknown_providers_and_bad_keys(self):
+        with self.assertRaises(NotFound):
+            self.file.set_secret("nowhere", "k")
+        with self.assertRaises(ValueError):
+            self.file.set_secret("cloud", "two words")
+
+    def test_save_checks_the_revision(self):
+        with self.assertRaises(Conflict):
+            self.file.save(registry(), "stale")
+        config, revision = self.file.save(registry(), self.file.revision())
+        self.assertEqual(revision, self.file.revision())
+        self.assertEqual(self.file.load(), config)
+
+    def test_an_invalid_save_writes_nothing(self):
+        before = self.path.read_text(encoding="utf-8")
+        with self.assertRaises(ValueError):
+            self.file.save(registry(default_model="gone"), self.file.revision())
+        self.assertEqual(self.path.read_text(encoding="utf-8"), before)
+
+    def test_removing_a_provider_removes_its_key(self):
+        self.file.set_secret("cloud", "k-123")
+        raw = registry()
+        del raw["providers"]["cloud"]
+        del raw["models"]["cloud-chat"]
+        self.file.save(raw, self.file.revision())
+        self.assertEqual(self.file.secrets(), {})
+
+    def test_a_saved_file_reads_back_the_same(self):
+        config, _ = self.file.save(registry(default_ocr_model=None), self.file.revision())
+        self.assertIsInstance(config, LLMRegistryFileConfig)
+        self.assertEqual(self.file.load().models["cloud-chat"].provider, "cloud")
+        self.assertNotIn("default_ocr_model", self.path.read_text(encoding="utf-8"))
+
+
+class RegistryRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.path = Path(self.directory.name) / "llm_models.yaml"
+        self.path.write_text(yaml.safe_dump(registry()), encoding="utf-8")
+        self.file = LlmRegistryFile(self.path)
+        app = FastAPI()
+        app.include_router(router)
+        install_error_handlers(app)
+        app.state.llm_registry_file = self.file
+        app.state.llm_client_service = self.file.client_service(environ={})
+        app.state.llm_probe_transport = httpx.MockTransport(fake_endpoints)
+        self.app = app
+        self.client = TestClient(app)
+
+    def test_status_probes_every_provider(self):
+        payload = self.client.get("/llm/status").json()
+        self.assertEqual(payload["providers"]["local"]["state"], "available")
+        self.assertEqual(payload["providers"]["cloud"]["state"], "not configured")
+
+    def test_get_registry_has_the_revision_and_key_sources(self):
+        payload = self.client.get("/llm/registry").json()
+        self.assertEqual(payload["revision"], self.file.revision())
+        self.assertEqual(payload["keys"]["cloud"]["env_var"], "CLOUD_KEY")
+        self.assertIn("cloud-chat", payload["registry"]["models"])
+
+    def test_save_makes_the_registry_live(self):
+        payload = self.client.get("/llm/registry").json()
+        raw = payload["registry"]
+        raw["models"]["new-chat"] = {"provider": "local", "role": "chat"}
+        raw["default_model"] = "new-chat"
+        response = self.client.put(
+            "/llm/registry", json={"registry": raw, "base_revision": payload["revision"]}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(self.app.state.llm_client_service.default_model, "new-chat")
+
+    def test_a_stale_save_is_a_conflict(self):
+        response = self.client.put(
+            "/llm/registry", json={"registry": registry(), "base_revision": "stale"}
+        )
+        self.assertEqual(response.status_code, 409)
+
+    def test_removing_a_default_model_is_refused(self):
+        revision = self.client.get("/llm/registry").json()["revision"]
+        raw = registry()
+        del raw["models"]["local-chat"]
+        response = self.client.put("/llm/registry", json={"registry": raw, "base_revision": revision})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("default chat model 'local-chat'", response.json()["detail"])
+        self.assertEqual(self.app.state.llm_client_service.default_model, "local-chat")
+
+    def test_a_secret_configures_the_provider_and_is_never_returned(self):
+        response = self.client.put("/llm/providers/cloud/secret", json={"api_key": "k-123"})
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("k-123", response.text)
+        self.assertEqual(response.json()["keys"]["cloud"]["source"], "secrets")
+        status = self.client.get("/llm/status")
+        self.assertEqual(status.json()["providers"]["cloud"]["state"], "available")
+        self.assertNotIn("k-123", status.text)
+
+        response = self.client.delete("/llm/providers/cloud/secret")
+        self.assertEqual(response.json()["keys"]["cloud"]["source"], "none")
+
+    def test_probe_lists_models_and_can_try_unsaved_settings(self):
+        payload = self.client.post("/llm/providers/local/probe").json()
+        self.assertEqual(payload["listed_models"], ["local-chat", "other"])
+
+        tried = self.client.post(
+            "/llm/providers/cloud/probe", json={"api_key": "k-123"}
+        ).json()
+        self.assertEqual(tried["state"], "available")
+        self.assertEqual(self.file.secrets(), {})
+
+        new = self.client.post(
+            "/llm/providers/fresh/probe", json={"base_url": "http://local:9"}
+        ).json()
+        self.assertEqual(new["state"], "available")
+
+        self.assertEqual(self.client.post("/llm/providers/fresh/probe").status_code, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

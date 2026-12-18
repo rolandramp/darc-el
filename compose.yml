@@ -18,8 +18,11 @@ services:
       # so tailoring a prompt needs no image rebuild. The Ground Truth comes from
       # /app/data/ground_truth/ground_truth.xlsx (GROUND_TRUTH_PATH); the UI's Documents
       # page uploads, replaces, restores and deletes it there.
-      # The Prompt Sets are writable: the UI's Prompts page saves edits here.
-      - ./config/prompts:/app/config/prompts
+      # config/ is writable as a folder, because saves replace files atomically (a
+      # rename, which a single-file bind mount refuses): the UI's Prompts page saves
+      # Prompt Sets in config/prompts, and its Models page saves the Model Registry
+      # (llm_models.yaml) and the API keys entered there (llm_secrets.yaml, gitignored).
+      - ./config:/app/config
       - ./config/doi_overrides.yaml:/app/config/doi_overrides.yaml:ro
     healthcheck:
       # python:slim has no curl; probe the endpoint with the interpreter that

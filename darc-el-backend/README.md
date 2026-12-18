@@ -71,7 +71,10 @@ docker compose up -d --build --force-recreate darc-el-backend
 
 - `GET /health` checks backend service health.
 - `GET /upload/status` reports the state of the latest upload.
-- `GET /llm/status` returns non-secret LLM client configuration and initialization state.
+- `GET /llm/status` probes every Provider now and returns its Provider Status (`available`, `unreachable`, `not configured`) and the models it lists; keys are only described.
+- `GET`, `PUT /llm/registry` read and save the Model Registry (with `base_revision`; a save is live at once).
+- `POST /llm/providers/{name}/probe` tests a Provider, saved or not, and lists its models.
+- `PUT`, `DELETE /llm/providers/{name}/secret` store or forget a Provider's API key in the secrets file.
 - `POST /upload` adds PDFs to the corpus as Documents, optionally starting Text Extraction.
 - `POST /ocr` transcribes PDFs and images with OvisOCR3 (does not write to Neo4j).
 - `GET /documents` lists the Documents with their Text Extraction and Indexing state per Rendition.
@@ -89,17 +92,34 @@ Property Analysis (see [Property Analysis](#property-analysis)):
 - `GET`, `PUT`, `DELETE /ground-truth`, `GET /ground-truth/file`, `POST /ground-truth/restore` show, upload or replace, download, delete and restore the Ground Truth workbook.
 - `POST /pipeline`, `GET /pipeline/status`, `POST /pipeline/cancel` run everything from PDFs to the Benchmark.
 
-## Shared LLM Clients
+## Model Registry
 
-The backend initializes a shared OpenAI-compatible client registry at startup.
-Client registrations are read from [`../config/llm_models.yaml`](../config/llm_models.yaml), where each model defines provider and base URL.
-For `openrouter` providers, the backend uses the dedicated OpenRouter SDK client path during registration.
+The Model Registry ([`../config/llm_models.yaml`](../config/llm_models.yaml), see
+[ADR 0004](../docs/adr/0004-provider-first-model-registry.md)) lists **Providers**, each an
+OpenAI-compatible endpoint, and the models registered under them:
+
+```yaml
+default_model: mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M
+default_embedding_model: nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0
+default_ocr_model: ATH-MaaS/OvisOCR3-GGUF:Q4_K_M
+providers:
+  llama_cpp: {base_url: "http://darc-el-llama-cpp-backend:8080", profile: gpu}
+  openai: {base_url: "https://api.openai.com/v1", api_key: "${OPENAI_API_KEY}", requires_key: true}
+models:
+  mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M: {provider: llama_cpp, role: chat}
+```
+
+A Provider's `api_key` is empty or a `${VAR}` reference to an environment variable; a key
+itself is refused there. Keys entered on the UI's Models page are kept in
+`config/llm_secrets.yaml` (gitignored, Docker-ignored, override `LLM_SECRETS_PATH`), which wins
+over the `${VAR}`. A Provider with `requires_key: true` and no key is *not configured*: asking
+for one of its models raises `NotConfigured` (502) instead of calling it. Clients are built on
+first use with `get_client(model_name=...)`; a saved registry replaces the live one at once.
 
 The default embedding model is `nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0`,
 served by the CPU-only `darc-el-embed-backend` llama.cpp container
 (`http://darc-el-embed-backend:8080`). Request embeddings by model name
-(`get_client(model_name=embedding_model)`), not via `get_llama_cpp_client()`,
-which resolves to the chat model. Nomic Embed expects `search_document: ` /
+(`get_client(model_name=embedding_model)`). Nomic Embed expects `search_document: ` /
 `search_query: ` prefixes on inputs; `EmbeddingService`
 ([`src/darc-el/indexing/embedding.py`](src/darc-el/indexing/embedding.py))
 adds them, so go through it rather than calling the client directly.
@@ -176,9 +196,9 @@ docker compose --profile ocr up -d darc-el-ocr-backend
 ```
 
 Without it, `POST /ocr` returns a per-file error explaining that the container is
-unreachable. The OCR model registration lives in
-[`../config/llm_models.yaml`](../config/llm_models.yaml) as
-`ATH-MaaS/OvisOCR3-GGUF:Q4_K_M` and appears in `GET /llm/status`.
+unreachable. The OCR model is the registry's `default_ocr_model` in
+[`../config/llm_models.yaml`](../config/llm_models.yaml),
+`ATH-MaaS/OvisOCR3-GGUF:Q4_K_M` under the `llama_cpp_ocr` Provider, and appears in `GET /llm/status`.
 
 ### llama.cpp caveat
 

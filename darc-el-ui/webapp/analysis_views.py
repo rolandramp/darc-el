@@ -62,6 +62,29 @@ def _call(method: str, endpoint: str, timeout: float = 20.0, **kwargs) -> tuple[
         return None, f"{method} {endpoint}: backend did not return JSON"
 
 
+def chat_model_choices() -> dict[str, Any]:
+    """The registered chat models to pick from (role chat or none), for the pipeline forms.
+
+    Read from GET /llm/registry, which calls no Provider, so the pages can keep reloading
+    while work runs. A model whose Provider needs a key it does not have is offered disabled.
+    """
+    data, error = _call("GET", "/llm/registry")
+    if error or not data:
+        return {"options": [], "default": None, "error": error or "no registry"}
+    registry = data.get("registry", {})
+    providers = registry.get("providers", {})
+    keys = data.get("keys", {})
+    options = []
+    for name, model in registry.get("models", {}).items():
+        if model.get("role") not in (None, "", "chat"):
+            continue
+        provider = model.get("provider", "")
+        needs_key = bool(providers.get(provider, {}).get("requires_key"))
+        missing = needs_key and keys.get(provider, {}).get("source", "none") == "none"
+        options.append({"name": name, "provider": provider, "disabled": missing})
+    return {"options": options, "default": registry.get("default_model"), "error": None}
+
+
 def _context(**extra: Any) -> dict[str, Any]:
     return {
         "backend_base_url": settings.BACKEND_BASE_URL,
@@ -141,6 +164,7 @@ def analysis_page(request):
     pipeline_status, context["pipeline_status_error"] = _call("GET", "/pipeline/status")
     analysis_status, context["analysis_status_error"] = _call("GET", "/analysis/status")
     runs, context["runs_error"] = _call("GET", "/analysis/runs")
+    context["chat_models"] = chat_model_choices()
     context["pipeline_status"] = pipeline_status
     context["analysis_status"] = analysis_status
     context["runs"] = (runs or {}).get("runs", [])

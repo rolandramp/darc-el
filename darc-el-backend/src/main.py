@@ -7,13 +7,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-import yaml
 from dotenv import load_dotenv
 from fastapi import APIRouter, FastAPI
-from pydantic import ValidationError
 
 if TYPE_CHECKING:
     from infra.llm import LLMRegistryFileConfig
+    from infra.llm_registry import LlmRegistryFile
 
 PACKAGE_ROOT = Path(__file__).resolve().parent / "darc-el"
 if str(PACKAGE_ROOT) not in sys.path:
@@ -72,12 +71,16 @@ def configure_app(app: FastAPI) -> None:
 configure_app(app)
 
 
-def initialize_app_state(app: FastAPI, registry_config: LLMRegistryFileConfig) -> None:
-    """The server's state: upload status, the Background Operation runner, the LLM clients and
-    the factory that builds each request's Workspace."""
+def initialize_app_state(
+    app: FastAPI, registry_file: LlmRegistryFile | LLMRegistryFileConfig
+) -> None:
+    """The server's state: upload status, the Background Operation runner, the Model Registry
+    (its file, and the live clients built from it) and the factory that builds each request's
+    Workspace. Given a registry without a file, the registry can't be edited over HTTP."""
     from corpus.routes import default_upload_status  # type: ignore[import-not-found]
     from infra.background_operations import BackgroundOperations  # type: ignore[import-not-found]
     from infra.llm import OpenAIClientService  # type: ignore[import-not-found]
+    from infra.llm_registry import LlmRegistryFile  # type: ignore[import-not-found]
     from text_extraction.routes import start_text_extraction  # type: ignore[import-not-found]
     from workspace import Workspace  # type: ignore[import-not-found]
 
@@ -85,7 +88,14 @@ def initialize_app_state(app: FastAPI, registry_config: LLMRegistryFileConfig) -
     app.state.operations = BackgroundOperations()
     # An upload may start Text Extraction; the Corpus routes can't import that slice.
     app.state.start_text_extraction = start_text_extraction
-    app.state.llm_client_service = OpenAIClientService(registry_config=registry_config)
+    # Replaced whenever the registry is saved; read anew by every request's Workspace.
+    if isinstance(registry_file, LlmRegistryFile):
+        app.state.llm_registry_file = registry_file
+        app.state.llm_client_service = registry_file.client_service()
+    else:
+        app.state.llm_registry_file = None
+        app.state.llm_client_service = OpenAIClientService(registry_config=registry_file)
+    app.state.llm_probe_transport = None
     # Each request builds its own Workspace from the environment; tests replace this factory.
     app.state.workspace = lambda: Workspace.from_env(app.state.llm_client_service)
 
@@ -102,25 +112,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def load_llm_registry_config(config_path: str) -> LLMRegistryFileConfig:
-    from infra.llm import LLMRegistryFileConfig
+    """The registry file at config_path; ValueError when it is missing or invalid."""
+    from infra.llm_registry import LlmRegistryFile
 
-    path = Path(config_path)
-    if not path.exists():
-        raise ValueError(f"LLM config file not found: {path}")
-
-    try:
-        with path.open("r", encoding="utf-8") as config_file:
-            raw_config = yaml.safe_load(config_file) or {}
-    except yaml.YAMLError as exc:
-        raise ValueError(f"Failed to parse YAML at {path}: {exc}") from exc
-
-    if not isinstance(raw_config, dict):
-        raise ValueError(f"LLM config at {path} must be a YAML object")
-
-    try:
-        return LLMRegistryFileConfig.model_validate(raw_config)
-    except ValidationError as exc:
-        raise ValueError(f"Invalid LLM config at {path}: {exc}") from exc
+    return LlmRegistryFile(config_path).load()
 
 
 def require_env(name: str) -> str:
@@ -135,9 +130,12 @@ def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
 
-    registry_config = load_llm_registry_config(args.llm_config_path)
+    from infra.llm_registry import LlmRegistryFile
 
-    initialize_app_state(app, registry_config=registry_config)
+    registry_file = LlmRegistryFile(args.llm_config_path)
+    registry_file.load()  # refuse to start with an invalid registry
+
+    initialize_app_state(app, registry_file=registry_file)
 
     import uvicorn
 

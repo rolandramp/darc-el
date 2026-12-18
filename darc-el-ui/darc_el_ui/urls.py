@@ -6,6 +6,7 @@ from django.urls import path
 from webapp.analysis_views import analysis_page, analysis_run_page, benchmark_csv, run_findings_csv
 from webapp.corpus_views import corpus_export, corpus_page
 from webapp.document_views import document_page, ground_truth_download, rendition_page
+from webapp.model_views import models_page
 from webapp.prompt_views import prompt_set_page, prompts_page
 from webapp.views import home, monitor
 
@@ -13,6 +14,7 @@ urlpatterns = [
     path("admin/", admin.site.urls),
     path("", home, name="home"),
     path("monitor/", monitor, name="monitor"),
+    path("models/", models_page, name="models"),
     path("document/", document_page, name="document"),
     path("document/ground-truth.xlsx", ground_truth_download, name="ground_truth_download"),
     path("document/rendition/<str:rendition>/<path:doi>/", rendition_page, name="rendition"),
