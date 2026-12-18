@@ -1,5 +1,7 @@
-"""Analysis page: start the pipeline, follow its progress, browse and delete Analysis Runs
-and their Property Findings, and benchmark runs against the Ground Truth.
+"""Analysis page: start the pipeline for a Run Scope (the Ground Truth Documents, the whole
+Corpus or Selected Documents), follow its progress, browse and delete Analysis Runs and their
+Property Findings, benchmark runs against the Ground Truth, and export the Property Findings
+and the Reporting Matrix of runs as CSV.
 
 All data comes from the backend API; the UI keeps no state of its own. CSV downloads
 are proxied, because the browser cannot reach the backend's compose host name.
@@ -25,6 +27,14 @@ PROPERTIES = [
 ]
 METHODS = [("prompted", "Prompted (few-shot, page by page)"), ("retrieval", "Retrieval (RAG)")]
 RENDITIONS = [("ocr", "OCR"), ("pypdf", "pypdf")]
+# The Run Scopes the start form offers; "custom" sends the picked DOIs instead of a scope.
+SCOPES = {"ground_truth", "corpus"}
+
+# Export format -> (backend POST /corpus/export format, download file name).
+EXPORT_FORMATS = {
+    "findings": ("findings.csv", "findings.csv"),
+    "matrix": ("matrix.csv", "reporting_matrix.csv"),
+}
 
 # Seconds between automatic reloads while a pipeline or Analysis Run is running.
 REFRESH_SECONDS = 5
@@ -101,7 +111,13 @@ def _split(value: str) -> list[str]:
 
 
 def pipeline_payload(post) -> dict[str, Any]:
-    """The POST /pipeline body from the start form."""
+    """The POST /pipeline body from the start form: a Run Scope (ground_truth, the default, or
+    corpus), or for Selected Documents (scope custom) the ticked DOIs.
+
+    ValueError when Selected Documents is chosen with none ticked, since the backend would
+    otherwise quietly run the Ground Truth Documents.
+    """
+    scope = str(post.get("scope", "")).strip()
     payload: dict[str, Any] = {
         "renditions": post.getlist("renditions") or ["ocr"],
         "methods": post.getlist("methods") or ["prompted", "retrieval"],
@@ -111,9 +127,13 @@ def pipeline_payload(post) -> dict[str, Any]:
         "overwrite_findings": "overwrite_findings" in post,
         "benchmark": "benchmark" in post,
     }
-    dois = _split(str(post.get("dois", "")))
-    if dois:
+    if scope == "custom":
+        dois = [doi.strip() for doi in post.getlist("dois") if doi.strip()]
+        if not dois:
+            raise ValueError("No Documents selected.")
         payload["dois"] = dois
+    else:
+        payload["scope"] = scope if scope in SCOPES else "ground_truth"
     model = str(post.get("model", "")).strip()
     if model:
         payload["model"] = model
@@ -149,7 +169,12 @@ def analysis_page(request):
     if request.method == "POST":
         action = str(request.POST.get("action", "")).strip()
         if action == "start_pipeline":
-            result, error = _call("POST", "/pipeline", json=pipeline_payload(request.POST))
+            try:
+                payload = pipeline_payload(request.POST)
+            except ValueError as exc:
+                messages.error(request, str(exc))
+                return redirect("analysis")
+            result, error = _call("POST", "/pipeline", json=payload)
             if error:
                 messages.error(request, error)
             else:
@@ -255,4 +280,23 @@ def benchmark_csv(request):
     name = "benchmark_documents.csv" if kind == "documents.csv" else "benchmark.csv"
     return _csv_download(
         "POST", f"/benchmark?format={kind}", name, json={"run_ids": run_ids or None}
+    )
+
+
+def analysis_export(request):
+    """format=findings|matrix&run_ids=a&run_ids=b, as query or as the posted runs form.
+
+    Proxies the backend's POST /corpus/export: the Property Findings or the Reporting Matrix
+    of the chosen runs (none: the backend's newest Corpus runs).
+    """
+    params = request.POST if request.method == "POST" else request.GET
+    endpoint_format, file_name = EXPORT_FORMATS.get(
+        str(params.get("format", "")), EXPORT_FORMATS["findings"]
+    )
+    run_ids = [run_id for run_id in params.getlist("run_ids") if run_id.strip()]
+    return _csv_download(
+        "POST",
+        f"/corpus/export?format={endpoint_format}",
+        file_name,
+        json={"run_ids": run_ids or None},
     )

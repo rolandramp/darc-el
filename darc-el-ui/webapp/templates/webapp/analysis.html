@@ -8,7 +8,8 @@
 <h1>Property Analysis</h1>
 <p>
     Find Overpotential, Activation Energy, Stability and Economic Viability in the papers with two
-    Analysis Methods, and benchmark the results against the Ground Truth.
+    Analysis Methods. A run covers the Ground Truth Documents, the Whole Corpus or Selected Documents;
+    the Benchmark scores the Ground Truth Documents among them against the Ground Truth.
     {% if refresh_seconds %}This page reloads every {{ refresh_seconds }} s while work is running.{% endif %}
 </p>
 
@@ -47,6 +48,12 @@
         <input type="hidden" name="action" value="start_pipeline">
         <div class="form-grid">
             <fieldset class="check-group">
+                <legend>Documents</legend>
+                <label><input type="radio" name="scope" value="ground_truth" checked> Ground Truth Documents</label>
+                <label><input type="radio" name="scope" value="corpus"> Whole Corpus</label>
+                <label title="Needs the Document picker"><input type="radio" name="scope" value="custom" disabled> Selected Documents</label>
+            </fieldset>
+            <fieldset class="check-group">
                 <legend>Methods</legend>
                 {% for key, label in methods %}
                 <label><input type="checkbox" name="methods" value="{{ key }}" checked> {{ label }}</label>
@@ -66,16 +73,12 @@
             </fieldset>
             <fieldset class="check-group">
                 <legend>Options</legend>
-                <label><input type="checkbox" name="benchmark" checked> Benchmark at the end</label>
+                <label><input type="checkbox" name="benchmark" checked> Benchmark at the end (Ground Truth Documents only)</label>
                 <label><input type="checkbox" name="overwrite_extraction"> Re-extract Markdown</label>
                 <label><input type="checkbox" name="overwrite_index"> Re-index Chunks</label>
                 <label><input type="checkbox" name="overwrite_findings"> Ask again (ignore stored Findings)</label>
             </fieldset>
         </div>
-        <p>
-            <label for="dois">DOIs (optional, one per line; empty = every Ground Truth paper with a PDF)</label>
-            <textarea id="dois" class="input" name="dois" rows="3" placeholder="10.1039/D3MH02090H"></textarea>
-        </p>
         <p>
             {% include "webapp/_chat_model_select.html" %}
         </p>

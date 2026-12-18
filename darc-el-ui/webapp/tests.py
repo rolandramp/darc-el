@@ -115,6 +115,24 @@ class AnalysisPageTest(SimpleTestCase):
         self.assertContains(response, "prompted/ocr")
         self.assertNotContains(response, 'http-equiv="refresh"')
 
+    def test_start_form_offers_the_run_scopes_and_benchmark_without_a_doi_textarea(self):
+        self.backend()
+        response = self.client.get(reverse("analysis"))
+        self.assertContains(
+            response, '<input type="radio" name="scope" value="ground_truth" checked>', html=False
+        )
+        self.assertContains(
+            response, '<input type="radio" name="scope" value="corpus">', html=False
+        )
+        self.assertContains(response, 'name="benchmark" checked')
+        self.assertNotContains(response, "<textarea")
+
+    def test_the_corpus_page_is_gone(self):
+        self.backend()
+        self.assertEqual(self.client.get("/corpus/").status_code, 404)
+        self.assertEqual(self.client.get("/corpus/export.csv").status_code, 404)
+        self.assertNotContains(self.client.get(reverse("analysis")), ">Corpus</a>")
+
     def test_reloads_while_running_and_offers_cancel(self):
         self.backend(
             {
@@ -151,18 +169,45 @@ class AnalysisPageTest(SimpleTestCase):
                 "renditions": ["ocr", "pypdf"],
                 "properties": ["overpotential"],
                 "benchmark": "on",
-                "dois": "10.1/a\n10.1/b",
             },
         )
         self.assertRedirects(response, reverse("analysis"), fetch_redirect_response=False)
         method, path, body = next(c for c in self.calls if c[1] == "/pipeline")
         self.assertEqual(body["methods"], ["retrieval"])
         self.assertEqual(body["renditions"], ["ocr", "pypdf"])
-        self.assertEqual(body["dois"], ["10.1/a", "10.1/b"])
+        self.assertEqual(body["scope"], "ground_truth")
+        self.assertNotIn("dois", body)
         self.assertTrue(body["benchmark"])
         self.assertFalse(body["overwrite_findings"])
         page = self.client.get(reverse("analysis"))
         self.assertContains(page, "Pipeline p1 started for 1 Documents. No PDF for: b.")
+
+    def start(self, **form):
+        self.client.post(reverse("analysis"), {"action": "start_pipeline", **form})
+        return next(body for _, path, body in self.calls if path == "/pipeline")
+
+    def test_whole_corpus_scope_is_sent_with_benchmark(self):
+        self.backend()
+        body = self.start(scope="corpus", benchmark="on")
+        self.assertEqual(body["scope"], "corpus")
+        self.assertTrue(body["benchmark"])
+        self.assertNotIn("dois", body)
+
+    def test_selected_documents_send_the_ticked_dois_instead_of_a_scope(self):
+        self.backend()
+        body = self.start(scope="custom", dois=["10.1/a", " 10.1/b ", ""], benchmark="on")
+        self.assertEqual(body["dois"], ["10.1/a", "10.1/b"])
+        self.assertNotIn("scope", body)
+        self.assertTrue(body["benchmark"])
+
+    def test_selected_documents_without_any_ticked_start_nothing(self):
+        self.backend()
+        response = self.client.post(
+            reverse("analysis"), {"action": "start_pipeline", "scope": "custom"}
+        )
+        self.assertRedirects(response, reverse("analysis"), fetch_redirect_response=False)
+        self.assertNotIn("/pipeline", [path for _, path, _ in self.calls])
+        self.assertContains(self.client.get(reverse("analysis")), "No Documents selected.")
 
     def test_start_conflict_is_shown(self):
         self.backend({("POST", "/pipeline"): (409, {"detail": "A pipeline is running"})})
@@ -784,137 +829,45 @@ CORPUS_RUN = {
     "dois": ["10.1/a", "10.1/b"],
     "not_covered": ["10.1/c"],
 }
-CORPUS = {
-    "documents": 3,
-    "readiness": {"ocr": {"extracted": 2, "indexed": 1}},
-    "problems": [
-        {
-            "doi": "10.1/c",
-            "rendition": "ocr",
-            "stage": "extraction",
-            "state": "failed",
-            "error": "OCR server down",
-        }
-    ],
-    "index_error": None,
-    "runs": [CORPUS_RUN],
-    "latest_run_ids": ["c1"],
-}
-
-
-class CorpusPageTest(SimpleTestCase):
-    def backend(self, overrides=None):
-        routes = {
-            ("GET", "/corpus"): (200, CORPUS),
-            ("GET", "/pipeline/status"): (200, {"state": "idle"}),
-            ("GET", "/analysis/status"): (200, {"state": "idle"}),
-            ("POST", "/pipeline"): (
-                202,
-                {
-                    "status": "started",
-                    "pipeline_id": "p9",
-                    "dois": ["a", "b", "c"],
-                    "missing_pdfs": [],
-                },
-            ),
-            ("POST", "/corpus/export"): (200, "doi,in_ground_truth\n"),
-        }
-        routes.update(overrides or {})
+class AnalysisExportTest(SimpleTestCase):
+    def backend(self):
+        routes = {("POST", "/corpus/export"): (200, "doi,in_ground_truth\n")}
         self.calls = []
         target = patch.object(analysis_views.httpx, "Client", FakeBackend(routes, self.calls))
         target.start()
         self.addCleanup(target.stop)
 
-    def test_page_shows_corpus_runs_and_problems(self):
-        self.backend()
-        response = self.client.get(reverse("corpus"))
-        self.assertContains(response, "Corpus Analysis")
-        self.assertContains(response, 'class="active">Corpus</a>')
-        self.assertContains(response, "2 extracted · 1 indexed")
-        self.assertContains(response, reverse("analysis_run", args=["c1"]))
-        self.assertContains(response, "latest")
-        self.assertContains(response, 'title="10.1/c"')
-        self.assertContains(response, "OCR server down")
-        self.assertContains(response, "Reporting Matrix CSV")
-        self.assertNotContains(response, 'name="dois"')
-        self.assertNotContains(response, 'name="benchmark"')
-
-    def test_start_sends_corpus_scope_without_benchmark(self):
-        self.backend()
-        response = self.client.post(
-            reverse("corpus"),
-            {"action": "start_pipeline", "methods": ["prompted", "retrieval"], "dois": "10.1/x"},
-        )
-        self.assertRedirects(response, reverse("corpus"), fetch_redirect_response=False)
-        body = next(c for c in self.calls if c[1] == "/pipeline")[2]
-        self.assertEqual(body["scope"], "corpus")
-        self.assertFalse(body["benchmark"])
-        self.assertNotIn("dois", body)
-        self.assertContains(
-            self.client.get(reverse("corpus")), "Corpus Analysis p9 started for 3 Documents."
-        )
-
-    def test_backend_down_shows_error(self):
-        self.backend({("GET", "/corpus"): (502, {"detail": "Neo4j down"})})
-        self.assertContains(self.client.get(reverse("corpus")), "Neo4j down")
-
     def test_exports_are_proxied(self):
         self.backend()
-        response = self.client.get(reverse("corpus_export") + "?format=matrix&run_ids=c1")
+        response = self.client.get(reverse("analysis_export") + "?format=matrix&run_ids=c1")
         self.assertEqual(response["Content-Type"], "text/csv; charset=utf-8")
         self.assertIn("reporting_matrix.csv", response["Content-Disposition"])
         self.assertEqual(
             self.calls[-1], ("POST", "/corpus/export?format=matrix.csv", {"run_ids": ["c1"]})
         )
-        response = self.client.get(reverse("corpus_export") + "?format=findings")
-        self.assertIn("corpus_findings.csv", response["Content-Disposition"])
+        response = self.client.get(reverse("analysis_export") + "?format=findings")
+        self.assertIn("findings.csv", response["Content-Disposition"])
         self.assertEqual(
             self.calls[-1], ("POST", "/corpus/export?format=findings.csv", {"run_ids": None})
-        )
-
-    def test_delete_selected_corpus_runs(self):
-        self.backend(
-            {("DELETE", "/analysis/runs/c1"): (200, {"run_id": "c1", "findings_removed": 4})}
-        )
-        page = self.client.get(reverse("corpus"))
-        self.assertContains(page, 'value="delete_runs"')
-        response = self.client.post(reverse("corpus"), {"action": "delete_runs", "run_ids": ["c1"]})
-        self.assertRedirects(response, reverse("corpus"), fetch_redirect_response=False)
-        self.assertIn(("DELETE", "/analysis/runs/c1", None), self.calls)
-        self.assertContains(
-            self.client.get(reverse("corpus")),
-            "Deleted 1 Analysis Run(s); 4 Property Findings removed.",
         )
 
     def test_exports_can_be_posted_from_the_runs_form(self):
         self.backend()
         response = self.client.post(
-            reverse("corpus_export"), {"format": "matrix", "run_ids": ["c1"]}
+            reverse("analysis_export"), {"format": "matrix", "run_ids": ["c1"]}
         )
         self.assertIn("reporting_matrix.csv", response["Content-Disposition"])
         self.assertEqual(
             self.calls[-1], ("POST", "/corpus/export?format=matrix.csv", {"run_ids": ["c1"]})
         )
 
-    def test_delete_a_document_that_is_not_ready(self):
-        self.backend(
-            {
-                ("DELETE", "/documents/10.1/c"): (
-                    200,
-                    {"doi": "10.1/c", "renditions_removed": ["ocr"], "chunks_removed": 0},
-                )
-            }
-        )
-        page = self.client.get(reverse("corpus"))
-        self.assertContains(page, 'name="action" value="delete_document"')
-        response = self.client.post(
-            reverse("corpus"), {"action": "delete_document", "doi": "10.1/c"}
-        )
-        self.assertRedirects(response, reverse("corpus"), fetch_redirect_response=False)
-        self.assertContains(self.client.get(reverse("corpus")), "Its Property Findings are kept.")
 
+class AnalysisRunScopeTest(SimpleTestCase):
     def test_analysis_page_shows_run_scope(self):
-        self.backend({("GET", "/analysis/runs"): (200, {"runs": [CORPUS_RUN], "count": 1})})
+        routes = {("GET", "/analysis/runs"): (200, {"runs": [CORPUS_RUN], "count": 1})}
+        target = patch.object(analysis_views.httpx, "Client", FakeBackend(routes, []))
+        target.start()
+        self.addCleanup(target.stop)
         response = self.client.get(reverse("analysis"))
         self.assertContains(response, "<td>corpus</td>", html=False)
 
@@ -1093,7 +1046,6 @@ class ChatModelPickerTest(SimpleTestCase):
             ("GET", "/pipeline/status"): (200, {"state": "idle"}),
             ("GET", "/analysis/status"): (200, {"state": "idle"}),
             ("GET", "/analysis/runs"): (200, {"runs": [], "count": 0}),
-            ("GET", "/corpus"): (200, CORPUS),
             ("POST", "/pipeline"): (202, {"pipeline_id": "p1", "dois": ["a"], "missing_pdfs": []}),
         }
         self.calls = []
@@ -1101,16 +1053,15 @@ class ChatModelPickerTest(SimpleTestCase):
         target.start()
         self.addCleanup(target.stop)
 
-    def test_both_pipeline_pages_offer_registered_chat_models_only(self):
+    def test_the_pipeline_form_offers_registered_chat_models_only(self):
         self.backend()
-        for page in ("analysis", "corpus"):
-            response = self.client.get(reverse(page))
-            self.assertContains(response, '<select id="model"')
-            self.assertContains(response, "Default (local-chat)")
-            self.assertContains(response, '<option value="cloud-chat" disabled>')
-            self.assertContains(response, "not configured: no API key")
-            self.assertNotContains(response, 'value="local-embed"')
-            self.assertNotContains(response, '<input id="model"')
+        response = self.client.get(reverse("analysis"))
+        self.assertContains(response, '<select id="model"')
+        self.assertContains(response, "Default (local-chat)")
+        self.assertContains(response, '<option value="cloud-chat" disabled>')
+        self.assertContains(response, "not configured: no API key")
+        self.assertNotContains(response, 'value="local-embed"')
+        self.assertNotContains(response, '<input id="model"')
         # The registry is read without probing any Provider.
         self.assertNotIn(("GET", "/llm/status", None), self.calls)
 

@@ -52,7 +52,7 @@ docker compose up -d --build --force-recreate darc-el-ui
 - Document page: `/document`
 - Analysis page: `/analysis` (Property Analysis), with one page per run at `/analysis/runs/<id>/`
 
-The UI includes a top menu with `Monitor`, `Document`, `Analysis`, `Corpus`, `Prompts` and `Models` items.
+The UI includes a top menu with `Monitor`, `Document`, `Analysis`, `Prompts` and `Models` items.
 The document page shows the corpus from `GET /documents`: one row per Document (a PDF in the
 backend's data folder named after its DOI), whether it is in the Ground Truth, and per Rendition
 (pypdf, OCR) the Text Extraction state (exists, missing, failed) and the Indexing state (indexed,
