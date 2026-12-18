@@ -20,6 +20,7 @@ from django.contrib import messages
 from django.http import HttpResponse
 from django.shortcuts import redirect, render
 
+from webapp.model_parameters import CHAT_OVERRIDES, input_values, override_fields, overrides
 from webapp.readiness import rendition_badges
 
 PROPERTIES = [
@@ -95,19 +96,41 @@ def chat_model_choices() -> dict[str, Any]:
     """
     data, error = _call("GET", "/llm/registry")
     if error or not data:
-        return {"options": [], "default": None, "error": error or "no registry"}
+        return {
+            "options": [],
+            "default": None,
+            "error": error or "no registry",
+            "parameters": {"": input_values(None, CHAT_OVERRIDES)},
+            "fields": override_fields(None, CHAT_OVERRIDES),
+        }
     registry = data.get("registry", {})
     providers = registry.get("providers", {})
     keys = data.get("keys", {})
+    models = registry.get("models", {})
+    default = registry.get("default_model")
     options = []
-    for name, model in registry.get("models", {}).items():
+    for name, model in models.items():
         if model.get("role") not in (None, "", "chat"):
             continue
         provider = model.get("provider", "")
         needs_key = bool(providers.get(provider, {}).get("requires_key"))
         missing = needs_key and keys.get(provider, {}).get("source", "none") == "none"
         options.append({"name": name, "provider": provider, "disabled": missing})
-    return {"options": options, "default": registry.get("default_model"), "error": None}
+    # Each option's values to prefill, "" being the default model; the page's script switches
+    # the inputs to them when another model is picked.
+    default_parameters = (models.get(default) or {}).get("parameters")
+    parameters = {"": input_values(default_parameters, CHAT_OVERRIDES)}
+    for option in options:
+        parameters[option["name"]] = input_values(
+            models[option["name"]].get("parameters"), CHAT_OVERRIDES
+        )
+    return {
+        "options": options,
+        "default": default,
+        "error": None,
+        "parameters": parameters,
+        "fields": override_fields(default_parameters, CHAT_OVERRIDES),
+    }
 
 
 def _context(**extra: Any) -> dict[str, Any]:
@@ -130,7 +153,8 @@ def pipeline_payload(post) -> dict[str, Any]:
     corpus), or for Selected Documents (scope custom) the ticked DOIs.
 
     ValueError when Selected Documents is chosen with none ticked, since the backend would
-    otherwise quietly run the Ground Truth Documents.
+    otherwise quietly run the Ground Truth Documents, or when a changed Model Parameter is out
+    of bounds. Only Model Parameters changed from their prefilled values are sent.
     """
     scope = str(post.get("scope", "")).strip()
     payload: dict[str, Any] = {
@@ -152,6 +176,7 @@ def pipeline_payload(post) -> dict[str, Any]:
     model = str(post.get("model", "")).strip()
     if model:
         payload["model"] = model
+    payload.update(overrides(post, CHAT_OVERRIDES))
     return payload
 
 
@@ -196,15 +221,22 @@ def runs_table(
 ) -> list[dict[str, Any]]:
     """The rows the runs table shows for the scope filter, in the backend's order.
 
-    Among the shown runs, the newest completed one per method x Rendition x model is marked
-    latest. The ticked runs (those just posted) stay ticked; with select_latest the latest
-    runs are ticked instead.
+    Among the shown runs, the newest completed one per method x Rendition x model x
+    temperature x max_tokens is marked latest, as the backend's Benchmark groups them. The
+    ticked runs (those just posted) stay ticked; with select_latest the latest runs are ticked
+    instead.
     """
     ticked = set(ticked)
     shown = [run for run in runs if scope == "all" or run.get("scope") == scope]
-    latest: dict[tuple[Any, Any, Any], str] = {}
+    latest: dict[tuple[Any, ...], str] = {}
     for run in sorted(shown, key=lambda run: run.get("started_at") or "", reverse=True):
-        group = (run.get("method"), run.get("rendition"), run.get("model"))
+        group = (
+            run.get("method"),
+            run.get("rendition"),
+            run.get("model"),
+            run.get("temperature"),
+            run.get("max_tokens"),
+        )
         if run.get("state") == "completed" and group not in latest:
             latest[group] = run["id"]
     latest_ids = set(latest.values())

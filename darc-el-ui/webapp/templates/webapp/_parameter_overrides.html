@@ -1,0 +1,17 @@
+{% comment %}
+Optional Model Parameters overrides for a form. `fields` comes from model_parameters.override_fields,
+`id` names the fieldset, and `form_id`, when given, ties the inputs to a form they are not inside.
+Each input has a hidden prefilled_<key> twin with the value it was prefilled with, so the view sends
+only the values the user changed.
+{% endcomment %}
+<fieldset class="check-group" id="{{ id }}">
+    <legend>Model parameters</legend>
+    <div class="parameter-form">
+        {% for field in fields %}
+        <span class="param"><label>{{ field.label }}
+            <input class="input input-narrow" type="number" name="{{ field.key }}" value="{{ field.value }}" min="{{ field.min }}"{% if field.max %} max="{{ field.max }}"{% endif %} step="{{ field.step }}" data-parameter="{{ field.key }}"{% if form_id %} form="{{ form_id }}"{% endif %}></label>
+            <input type="hidden" name="prefilled_{{ field.key }}" value="{{ field.value }}" data-prefilled="{{ field.key }}"{% if form_id %} form="{{ form_id }}"{% endif %}></span>
+        {% endfor %}
+    </div>
+    <span class="note">{{ note }}</span>
+</fieldset>

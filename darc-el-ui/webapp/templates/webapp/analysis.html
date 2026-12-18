@@ -123,6 +123,7 @@
         <p>
             {% include "webapp/_chat_model_select.html" %}
         </p>
+        {% include "webapp/_parameter_overrides.html" with id="chat-parameters" fields=chat_models.fields note="Prefilled from the chat model's registry values; only the values you change are sent, for every run the pipeline starts." %}
         <button class="btn" type="submit" id="start-pipeline" {% if running %}disabled title="Something is already running"{% endif %}>Start pipeline</button>
     </form>
 </section>
@@ -143,7 +144,7 @@
     </nav>
     <p class="form-actions">
         <a class="btn btn-link" id="select-latest" href="?scope={{ scope_filter }}&amp;select=latest">Select latest</a>
-        <span class="note">Ticks the newest completed run per method × Rendition × model among the shown runs.</span>
+        <span class="note">Ticks the newest completed run per method × Rendition × model × temperature × max_tokens among the shown runs.</span>
     </p>
     {% if not runs_shown %}
     <p>No Analysis Runs with this Run Scope.</p>
@@ -159,13 +160,15 @@
                         <th>Method / Rendition</th>
                         <th>Scope</th>
                         <th>Model</th>
+                        <th>Temperature</th>
+                        <th>Max tokens</th>
                         <th>State</th>
                         <th>Started</th>
                         <th>Documents</th>
                         <th title="Corpus Documents the run has no Finding for (corpus runs only)">Not covered</th>
                         <th>Analysed / reused / failed</th>
                         <th>Findings CSV</th>
-                        <th title="The newest completed run per method × Rendition × model among the shown runs">Latest</th>
+                        <th title="The newest completed run per method × Rendition × model × temperature × max_tokens among the shown runs">Latest</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -176,6 +179,8 @@
                         <td>{{ run.method }}/{{ run.rendition }}</td>
                         <td>{{ run.scope|default:"-" }}</td>
                         <td class="wrap">{{ run.model }}</td>
+                        <td class="temperature">{% if run.temperature is not None %}{{ run.temperature }}{% endif %}</td>
+                        <td class="max-tokens">{% if run.max_tokens is not None %}{{ run.max_tokens }}{% endif %}</td>
                         <td><span class="status-badge {% if run.state == 'completed' %}status-ok{% elif run.state == 'failed' %}status-fail{% else %}status-warn{% endif %}">{{ run.state }}</span></td>
                         <td>{{ run.started_at|slice:":16" }}</td>
                         <td class="documents">{{ run.dois|length }}</td>
@@ -231,4 +236,22 @@
 {% include "webapp/_confirm_run_delete.html" %}
 {% include "webapp/_document_picker.html" %}
 {% include "webapp/_runs_table.html" %}
+{{ chat_models.parameters|json_script:"chat-model-parameters" }}
+<script>
+    // Prefill the Model parameters with the picked chat model's registry values, and record
+    // them as the prefilled ones, so only values changed from them are sent.
+    (function () {
+        const select = document.getElementById("model");
+        const fieldset = document.getElementById("chat-parameters");
+        if (!select || !fieldset) return;
+        const parameters = JSON.parse(document.getElementById("chat-model-parameters").textContent);
+        select.addEventListener("change", () => {
+            const values = parameters[select.value] || {};
+            fieldset.querySelectorAll("input[data-parameter], input[data-prefilled]").forEach((input) => {
+                const key = input.dataset.parameter || input.dataset.prefilled;
+                input.value = values[key] ?? "";
+            });
+        });
+    })();
+</script>
 {% endblock %}

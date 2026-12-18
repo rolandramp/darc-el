@@ -8,7 +8,6 @@ browser to the backend; the page shows where a key comes from, never the key.
 
 from __future__ import annotations
 
-import math
 import re
 from collections.abc import Callable
 from typing import Any
@@ -17,6 +16,7 @@ from django.contrib import messages
 from django.shortcuts import redirect, render
 
 from webapp.analysis_views import _call
+from webapp.model_parameters import parse_number
 
 ROLES = [("chat", "Chat"), ("embedding", "Embedding"), ("ocr", "OCR")]
 ROLE_KEYS = {key for key, _ in ROLES}
@@ -182,24 +182,10 @@ def _form_provider(post) -> dict[str, Any]:
 
 def _number(post, key: str) -> float | int | None:
     """One numeric Model Parameter from the form, None when left blank."""
-    text = str(post.get(key, "")).strip()
-    if not text:
-        return None
     try:
-        value = float(text)
-    except ValueError:
-        raise ChangeRefused(f"{key} must be a number, not {text!r}.") from None
-    if not math.isfinite(value):
-        raise ChangeRefused(f"{key} must be a number, not {text!r}.")
-    if key == "temperature" and not 0 <= value <= 2:
-        raise ChangeRefused("temperature must be from 0 to 2.")
-    if key == "max_tokens":
-        if not value.is_integer() or value < 1:
-            raise ChangeRefused("max_tokens must be a whole number of at least 1.")
-        return int(value)
-    if key == "request_timeout" and value <= 0:
-        raise ChangeRefused("request_timeout must be more than 0 seconds.")
-    return value
+        return parse_number(post, key)
+    except ValueError as exc:
+        raise ChangeRefused(str(exc)) from None
 
 
 def _form_parameters(post, role: str) -> dict[str, Any] | None:

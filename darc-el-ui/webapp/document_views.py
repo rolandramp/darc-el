@@ -25,6 +25,7 @@ from django.shortcuts import redirect, render
 
 from webapp.analysis_views import _call, _error_detail, _url
 from webapp.health import ServiceHealth, check_all, configured_checks
+from webapp.model_parameters import OCR_OVERRIDES, override_fields, overrides
 from webapp.readiness import EXTRACTION_BADGES, INDEXING_BADGES, INDEXING_LABELS
 
 RENDITIONS = [("pypdf", "pypdf"), ("ocr", "OCR")]
@@ -166,8 +167,22 @@ GROUND_TRUTH_ACTIONS = {
 }
 
 
-def _start_extraction(request, dois: list[str], rendition: str, overwrite: bool) -> None:
-    payload = {"dois": dois, "methods": [rendition], "overwrite": overwrite}
+def ocr_parameters() -> dict[str, Any]:
+    """The Model parameters inputs of Text Extraction, prefilled from the default OCR model,
+    which is the one OCR uses. Read from GET /llm/registry, which calls no Provider."""
+    data, error = _call("GET", "/llm/registry")
+    registry = (data or {}).get("registry", {})
+    model = registry.get("default_ocr_model")
+    parameters = (registry.get("models", {}).get(model) or {}).get("parameters")
+    if not error and not model:
+        error = "the registry names no default OCR model"
+    return {"model": model, "error": error, "fields": override_fields(parameters, OCR_OVERRIDES)}
+
+
+def _start_extraction(
+    request, dois: list[str], rendition: str, overwrite: bool, parameters: dict[str, Any]
+) -> None:
+    payload = {"dois": dois, "methods": [rendition], "overwrite": overwrite, **parameters}
     _, error = _call("POST", "/extract/batch", json=payload)
     if error:
         messages.error(request, error)
@@ -220,6 +235,14 @@ def _handle_post(request) -> None:
         return
     overwrite = request.POST.get("overwrite") == "1"
     doi = str(request.POST.get("doi", "")).strip()
+    # The OCR Model Parameters the user changed; pypdf has none.
+    parameters: dict[str, Any] = {}
+    if action in {"extract", "extract_pending"} and rendition == "ocr":
+        try:
+            parameters = overrides(request.POST, OCR_OVERRIDES)
+        except ValueError as exc:
+            messages.error(request, f"Text Extraction not started: {exc}")
+            return
 
     if action in GROUND_TRUTH_ACTIONS:
         GROUND_TRUTH_ACTIONS[action](request)
@@ -228,7 +251,7 @@ def _handle_post(request) -> None:
     elif action == "delete":
         delete_document(request)
     elif action == "extract":
-        _start_extraction(request, [doi], rendition, overwrite)
+        _start_extraction(request, [doi], rendition, overwrite, parameters)
     elif action == "index":
         _start_indexing(request, [doi], rendition, overwrite)
     elif action in {"extract_pending", "index_pending"}:
@@ -240,7 +263,7 @@ def _handle_post(request) -> None:
             messages.success(request, f"No Document needs this for {RENDITION_LABELS[rendition]}.")
         elif step == "extract":
             # Missing or failed: nothing to overwrite.
-            _start_extraction(request, dois, rendition, overwrite=False)
+            _start_extraction(request, dois, rendition, overwrite=False, parameters=parameters)
         else:
             # Stale and failed ones still hold Chunks, which only overwrite replaces.
             _start_indexing(request, dois, rendition, overwrite=True)
@@ -389,6 +412,7 @@ def document_page(request):
         "index_status": statuses["Indexing"],
         "busy": busy,
         "ocr_unavailable": _unavailable(health, "ocr"),
+        "ocr_parameters": ocr_parameters(),
         "refresh_seconds": REFRESH_SECONDS if busy else None,
     }
     return render(request, "webapp/document.html", context)

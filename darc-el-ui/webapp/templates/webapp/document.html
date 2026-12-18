@@ -163,7 +163,7 @@
     </div>
     <div class="form-actions">
         {% for item in pending %}
-        <form method="post" class="inline-form">
+        <form method="post" class="inline-form" id="extract-pending-{{ item.key }}">
             {% csrf_token %}
             <input type="hidden" name="action" value="extract_pending">
             <input type="hidden" name="rendition" value="{{ item.key }}">
@@ -183,7 +183,31 @@
         </form>
         {% endfor %}
     </div>
+    <p class="note">
+        OCR uses the default OCR model{% if ocr_parameters.model %}, {{ ocr_parameters.model }}{% endif %}.
+        {% if ocr_parameters.error %}<span class="error">OCR model parameters unavailable: {{ ocr_parameters.error }}</span>{% endif %}
+    </p>
+    {% include "webapp/_parameter_overrides.html" with id="ocr-parameters" form_id="extract-pending-ocr" fields=ocr_parameters.fields note="Prefilled from the OCR model's registry values; only the values you change are sent, with every OCR Text Extraction started on this page." %}
 </section>
+<script>
+    // The OCR Model parameters belong to the "Extract OCR" form; a Document's own OCR Extract
+    // form gets a copy of them when it is sent. Without this script that form sends none and
+    // the registry values are used.
+    document.addEventListener("submit", (event) => {
+        const form = event.target;
+        if (event.defaultPrevented || form.id === "extract-pending-ocr") return;
+        if (form.elements.action?.value !== "extract" || form.elements.rendition?.value !== "ocr") return;
+        form.querySelectorAll("input[data-copied]").forEach((input) => input.remove());
+        document.querySelectorAll("#ocr-parameters input[name]").forEach((source) => {
+            const copy = document.createElement("input");
+            copy.type = "hidden";
+            copy.name = source.name;
+            copy.value = source.value;
+            copy.dataset.copied = "";
+            form.appendChild(copy);
+        });
+    });
+</script>
 
 {% if rows %}
 <section class="card spaced">

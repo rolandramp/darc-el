@@ -131,6 +131,14 @@ class PipelineServiceTest(PipelineFixture):
         self.assertEqual(len(rows), 4)
         self.assertEqual(rows[("retrieval", Property.OVERPOTENTIAL)].values_matched, 1)
 
+    def test_chat_parameter_overrides_reach_every_run(self):
+        report = self.service().run(
+            PipelineRequest(properties=PROPERTIES, temperature=0.7, max_tokens=512)
+        )
+        runs = [self.store.get_run(run_id) for run_id in report.run_ids]
+        self.assertEqual(len(runs), 2)
+        self.assertEqual({(r.temperature, r.max_tokens) for r in runs}, {(0.7, 512)})
+
     def test_second_run_reuses_everything(self):
         self.service().run(PipelineRequest(properties=PROPERTIES))
         calls, ocr_calls = len(self.client.calls), self.ocr.calls

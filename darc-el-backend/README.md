@@ -121,7 +121,8 @@ is usable for chat only if it declares chat parameters. With `--llm-base-url` or
 `--ocr-base-url` the parameters still come from the registry entry of the model recorded
 (ADR 0006).
 An Analysis Run can override the chat `temperature` and `max_tokens` (`POST /analysis/runs`
-with `"temperature"` and `"max_tokens"`, same bounds). The effective values are stored on the
+with `"temperature"` and `"max_tokens"`, same bounds); `POST /pipeline` takes the same two and
+passes them to every run it starts. The effective values are stored on the
 run and on each Finding; runs and Findings stored before this are shown with them empty.
 A Text Extraction can override the OCR `temperature`, `max_tokens` and `request_timeout`
 (`POST /extract/batch`, same bounds, `request_timeout` > 0). The effective values are

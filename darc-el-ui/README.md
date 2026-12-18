@@ -61,7 +61,11 @@ not indexed, failed, stale). An existing Rendition opens as Markdown at
 From the page the user uploads PDFs (`POST /upload`, with an optional DOI and extract-after-upload
 checkboxes), starts Text Extraction (`POST /extract/batch`) or Indexing (`POST /renditions/index`)
 for one Document or for every Document that needs it, and deletes Documents
-(`DELETE /documents/{doi}`). Re-extracting, re-indexing and deleting ask for confirmation.
+(`DELETE /documents/{doi}`). Its **Model parameters** section (OCR `temperature`, `max_tokens`,
+`request_timeout`) is prefilled from the default OCR model (`GET /llm/registry`); only the values
+changed from the prefill are sent with an OCR Text Extraction. They belong to the "Extract OCR"
+form; a little JavaScript copies them into a single Document's OCR Extract, which without it
+uses the registry values. Re-extracting, re-indexing and deleting ask for confirmation.
 Its Ground Truth card shows whether the Ground Truth workbook is there (`GET /ground-truth`), when
 it and the previous version were uploaded, how many papers and material rows it holds and which
 Properties it covers. It uploads or replaces the workbook (`PUT /ground-truth`), downloads it
@@ -82,7 +86,10 @@ There is one page for every Run Scope; there is no separate Corpus page.
 - **Pipeline:** start the full pipeline (`POST /pipeline`) for a Run Scope: **Ground Truth
   Documents** (the default, scope `ground_truth`), **Whole Corpus** (`corpus`) or **Selected
   Documents** (`custom`, the ticked DOIs are sent). Choose methods, Renditions, Properties,
-  chat model, overwrite options and whether to benchmark at the end; follow its stage and
+  chat model, overwrite options and whether to benchmark at the end. The optional **Model
+  parameters** (`temperature`, `max_tokens`) are prefilled from the chosen chat model's
+  registry values (`GET /llm/registry`; a little JavaScript refills them when the model
+  changes) and only the values changed from the prefill are sent as overrides; follow its stage and
   progress (`GET /pipeline/status`; the page reloads every 5 s while work runs); cancel
   it; see the Benchmark of the last pipeline. Benchmark at the end scores only the Ground
   Truth Documents in the runs, and is skipped with "No Ground Truth Documents in scope"
@@ -94,11 +101,13 @@ There is one page for every Run Scope; there is no separate Corpus page.
   and keeps Start disabled until a Document is ticked; without it the plain checkboxes still
   work and the server rejects Selected Documents with none ticked.
 - **Analysis Runs:** one table of every stored run (`GET /analysis/runs`), filtered by
-  scope (`?scope=all|ground_truth|corpus|custom`), with its state, Scope, Documents, Not
+  scope (`?scope=all|ground_truth|corpus|custom`), with its state, Scope, model, temperature
+  and max tokens (empty for runs that did not record them), Documents, Not
   covered (Corpus runs only: the Corpus Documents the run has no Finding for) and Latest. **Select
-  latest** ticks the newest completed run per method × Rendition × model within the
-  filter. Every action needs at least one ticked run:
-  - **Benchmark** (`POST /benchmark`), with the metrics and per-Document CSV downloads;
+  latest** ticks the newest completed run per method × Rendition × model × temperature ×
+  max_tokens within the filter. Every action needs at least one ticked run:
+  - **Benchmark** (`POST /benchmark`), each row labelled by its method, Rendition, model,
+    temperature and max tokens, with the metrics and per-Document CSV downloads;
     skipped as above when the runs hold no Ground Truth Document;
   - **Findings CSV** and **Reporting Matrix CSV** (`POST /corpus/export`); the Reporting
     Matrix rows are the Documents of the ticked runs, plus the whole Corpus when one of

@@ -55,6 +55,12 @@ class PipelineRequest(BaseModel):
         ),
     )
     model: str | None = Field(default=None, description="Chat model; empty = the default model.")
+    temperature: float | None = Field(
+        default=None, ge=0.0, le=2.0, description="Empty = the chat model's registry value."
+    )
+    max_tokens: int | None = Field(
+        default=None, ge=1, description="Empty = the chat model's registry value."
+    )
     overwrite_extraction: bool = False
     overwrite_index: bool = False
     overwrite_findings: bool = False
@@ -303,6 +309,8 @@ class Pipeline:
                     method=method,
                     rendition=rendition,
                     model=request.model,
+                    temperature=request.temperature,
+                    max_tokens=request.max_tokens,
                     properties=request.properties,
                     dois=dois,
                     scope=report.scope,

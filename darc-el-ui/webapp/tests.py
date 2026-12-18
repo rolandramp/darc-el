@@ -224,6 +224,27 @@ class AnalysisPageTest(SimpleTestCase):
         body = next(c for c in self.calls if c[1] == "/benchmark")[2]
         self.assertEqual(body, {"run_ids": ["run1"]})
 
+    def test_benchmark_groups_are_labelled_by_all_their_dimensions(self):
+        new = {**ROW, "model": "ministral", "temperature": 0.0, "max_tokens": 2048}
+        old = {**ROW, "run_id": "run0", "model": "ministral", "temperature": None, "max_tokens": None}
+        self.backend({("POST", "/benchmark"): (200, {**REPORT, "rows": [new, old]})})
+        response = self.client.post(
+            reverse("analysis"), {"action": "benchmark", "run_ids": ["run1", "run0"]}
+        )
+        html = response.content.decode()
+        table = html[html.index('id="benchmark"') :]
+        for header in ("<th>Model</th>", "<th>Temperature</th>", "<th>Max tokens</th>"):
+            self.assertIn(header, table)
+        self.assertIn(
+            '<td class="wrap">ministral</td><td class="temperature">0.0</td><td class="max-tokens">2048</td>',
+            table,
+        )
+        # Runs stored before the values were recorded are their own group, with empty values.
+        self.assertIn(
+            '<td class="wrap">ministral</td><td class="temperature"></td><td class="max-tokens"></td>',
+            table,
+        )
+
     def test_benchmark_without_selection_benchmarks_nothing(self):
         self.backend()
         response = self.client.post(reverse("analysis"), {"action": "benchmark", "run_ids": [""]})
@@ -511,6 +532,74 @@ class DocumentPageTest(SimpleTestCase):
             self.posted("POST", "/extract/batch"),
             [{"dois": [DOI_A, DOI_B], "methods": ["ocr"], "overwrite": False}],
         )
+
+    def ocr_registry(self):
+        registry = {**REGISTRY, "default_ocr_model": "local-ocr"}
+        return {("GET", "/llm/registry"): (200, {**REGISTRY_PAYLOAD, "registry": registry})}
+
+    def test_ocr_model_parameters_are_prefilled_from_the_default_ocr_model(self):
+        self.backend(self.ocr_registry())
+        response = self.client.get(reverse("document"))
+        self.assertContains(response, "Model parameters")
+        self.assertContains(response, "local-ocr")
+        self.assertContains(response, 'name="temperature" value="0.0"')
+        self.assertContains(response, 'name="max_tokens" value="16384"')
+        self.assertContains(response, 'name="request_timeout" value="600.0"')
+
+    def test_without_the_registry_the_ocr_parameters_are_blank_and_say_why(self):
+        self.backend()
+        response = self.client.get(reverse("document"))
+        self.assertContains(response, 'name="max_tokens" value=""')
+        self.assertContains(response, "OCR model parameters unavailable")
+
+    def test_changed_ocr_parameters_are_sent_with_the_extraction(self):
+        self.backend()
+        self.client.post(
+            reverse("document"),
+            {
+                "action": "extract_pending",
+                "rendition": "ocr",
+                "temperature": "0.0",
+                "prefilled_temperature": "0.0",
+                "max_tokens": "32000",
+                "prefilled_max_tokens": "16384",
+                "request_timeout": "900",
+                "prefilled_request_timeout": "600.0",
+            },
+        )
+        self.assertEqual(
+            self.posted("POST", "/extract/batch"),
+            [
+                {
+                    "dois": [DOI_A, DOI_B],
+                    "methods": ["ocr"],
+                    "overwrite": False,
+                    "max_tokens": 32000,
+                    "request_timeout": 900.0,
+                }
+            ],
+        )
+
+    def test_ocr_parameters_are_not_sent_for_pypdf(self):
+        self.backend()
+        self.client.post(
+            reverse("document"),
+            {"action": "extract", "doi": DOI_A, "rendition": "pypdf", "max_tokens": "5"},
+        )
+        self.assertEqual(
+            self.posted("POST", "/extract/batch"),
+            [{"dois": [DOI_A], "methods": ["pypdf"], "overwrite": False}],
+        )
+
+    def test_an_ocr_parameter_out_of_bounds_starts_nothing(self):
+        self.backend()
+        response = self.client.post(
+            reverse("document"),
+            {"action": "extract", "doi": DOI_A, "rendition": "ocr", "request_timeout": "0"},
+            follow=True,
+        )
+        self.assertContains(response, "request_timeout must be more than 0 seconds.")
+        self.assertEqual(self.posted("POST", "/extract/batch"), [])
 
     def test_index_pending_picks_stale_and_not_indexed_with_overwrite(self):
         self.backend()
@@ -1027,6 +1116,28 @@ class RunsTableTest(SimpleTestCase):
         response = self.page([CORPUS_RUN])
         self.assertContains(response, "<td>corpus</td>", html=False)
 
+    def test_the_runs_table_shows_temperature_and_max_tokens(self):
+        recorded = scoped_run("g1", "ground_truth", temperature=0.0, max_tokens=2048)
+        old = scoped_run("g2", "ground_truth")  # stored before the values were recorded
+        response = self.page([recorded, old])
+        self.assertContains(response, "<th>Temperature</th>", html=False)
+        self.assertContains(response, "<th>Max tokens</th>", html=False)
+        html = response.content.decode()
+        g1 = html[html.index('data-run="g1"') : html.index('data-run="g2"')]
+        g2 = html[html.index('data-run="g2"') :]
+        self.assertIn('<td class="temperature">0.0</td>', g1)
+        self.assertIn('<td class="max-tokens">2048</td>', g1)
+        self.assertIn('<td class="temperature"></td>', g2)
+        self.assertIn('<td class="max-tokens"></td>', g2)
+
+    def test_latest_is_per_temperature_and_max_tokens_too(self):
+        runs = [
+            scoped_run("g1", "ground_truth", "2026-12-08T10:00:00+00:00", temperature=0.0, max_tokens=2048),
+            scoped_run("g2", "ground_truth", "2026-12-09T10:00:00+00:00", temperature=0.7, max_tokens=2048),
+        ]
+        rows = self.page(runs).context["runs_shown"]
+        self.assertEqual([row["latest"] for row in rows], [True, True])
+
     def test_the_scope_filter_shows_the_runs_of_one_scope(self):
         runs = [
             scoped_run("g1", "ground_truth"),
@@ -1450,6 +1561,63 @@ class ChatModelPickerTest(SimpleTestCase):
         self.client.post(reverse("analysis"), {"action": "start_pipeline", "model": "cloud-chat"})
         body = next(json for method, path, json in self.calls if (method, path) == ("POST", "/pipeline"))
         self.assertEqual(body["model"], "cloud-chat")
+
+    def test_the_model_parameters_are_prefilled_from_the_default_chat_model(self):
+        self.backend()
+        response = self.client.get(reverse("analysis"))
+        self.assertContains(response, "Model parameters")
+        self.assertContains(response, 'name="temperature" value="0.0"')
+        self.assertContains(response, 'name="max_tokens" value="2048"')
+        # use_json_schema is set only in the registry (spec decision 7).
+        self.assertNotContains(response, 'name="use_json_schema"')
+
+    def test_each_chat_model_carries_its_values_for_the_prefill(self):
+        self.backend()
+        response = self.client.get(reverse("analysis"))
+        parameters = response.context["chat_models"]["parameters"]
+        self.assertEqual(parameters[""], {"temperature": "0.0", "max_tokens": "2048"})
+        self.assertEqual(parameters["cloud-chat"], {"temperature": "0.0", "max_tokens": "2048"})
+        self.assertNotIn("local-ocr", parameters)
+        self.assertContains(response, 'id="chat-model-parameters"')
+
+    def pipeline_body(self, form):
+        self.backend()
+        self.client.post(reverse("analysis"), {"action": "start_pipeline", **form})
+        return next(json for method, path, json in self.calls if (method, path) == ("POST", "/pipeline"))
+
+    def test_unchanged_model_parameters_are_not_sent(self):
+        body = self.pipeline_body(
+            {
+                "temperature": "0",
+                "prefilled_temperature": "0.0",
+                "max_tokens": "2048",
+                "prefilled_max_tokens": "2048",
+            }
+        )
+        self.assertNotIn("temperature", body)
+        self.assertNotIn("max_tokens", body)
+
+    def test_changed_model_parameters_are_sent_as_overrides(self):
+        body = self.pipeline_body(
+            {
+                "temperature": "0.7",
+                "prefilled_temperature": "0.0",
+                "max_tokens": "2048",
+                "prefilled_max_tokens": "2048",
+            }
+        )
+        self.assertEqual(body["temperature"], 0.7)
+        self.assertNotIn("max_tokens", body)
+
+    def test_a_model_parameter_out_of_bounds_starts_nothing(self):
+        self.backend()
+        response = self.client.post(
+            reverse("analysis"),
+            {"action": "start_pipeline", "temperature": "3", "prefilled_temperature": "0.0"},
+            follow=True,
+        )
+        self.assertContains(response, "temperature must be from 0 to 2.")
+        self.assertNotIn("/pipeline", [path for method, path, _ in self.calls if method == "POST"])
 
     def test_without_the_registry_the_default_is_still_offered(self):
         routes = {("GET", "/llm/registry"): (502, {"detail": "down"})}
