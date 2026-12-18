@@ -56,7 +56,8 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
   Overpotential, Activation Energy, Stability and Economic Viability, with evidence quotes,
   a Benchmark against the Ground Truth and a one-command pipeline (API + CLI)
 - PDF-to-Markdown extraction with pypdf or OCR (Markdown Renditions)
-- UI pages for home, monitor, document management, analysis, Corpus, and Prompt Sets
+- UI pages for home, monitor, document management, analysis (every Run Scope: Ground Truth
+  Documents, Whole Corpus or Selected Documents), Prompt Sets and models
 - Document upload parsing, chunking, Neo4j ingestion, and document deletion workflows
 - OCR for PDFs and images through OvisOCR3 (plain text, Markdown, structured/layout JSON, key-value JSON)
 - LLM provider routing via the shared model registry
@@ -268,7 +269,7 @@ docker compose --profile ollama up -d darc-el-ollama-backend
 
 After starting the stack, verify UI and service functionality:
 
-1. Open the UI at `http://localhost:8081` and confirm pages load for home, monitor, document, and model views.
+1. Open the UI at `http://localhost:8081` and confirm pages load for home, monitor, document, analysis, prompt and model views.
 2. Confirm backend health at `http://localhost:8000/health`.
 3. Upload one or more PDFs named after their DOI from the document page and check the per-file outcomes.
 4. Confirm the Documents via `GET /documents`, start Text Extraction and Indexing from the document page, and test deletion.

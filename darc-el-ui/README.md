@@ -53,7 +53,7 @@ docker compose up -d --build --force-recreate darc-el-ui
 - Analysis page: `/analysis` (Property Analysis), with one page per run at `/analysis/runs/<id>/`
 
 The UI includes a top menu with `Monitor`, `Document`, `Analysis`, `Prompts` and `Models` items.
-The document page shows the corpus from `GET /documents`: one row per Document (a PDF in the
+The document page shows the Corpus from `GET /documents`: one row per Document (a PDF in the
 backend's data folder named after its DOI), whether it is in the Ground Truth, and per Rendition
 (pypdf, OCR) the Text Extraction state (exists, missing, failed) and the Indexing state (indexed,
 not indexed, failed, stale). An existing Rendition opens as Markdown at
@@ -67,6 +67,8 @@ it and the previous version were uploaded, how many papers and material rows it 
 Properties it covers. It uploads or replaces the workbook (`PUT /ground-truth`), downloads it
 (`/document/ground-truth.xlsx`), restores the previous version (`POST /ground-truth/restore`) and
 deletes it (`DELETE /ground-truth`); restore and delete ask for confirmation.
+It also counts, per Rendition, the Documents extracted and indexed, and lists the Documents
+not ready (failed Text Extraction, failed Indexing or Stale Chunks), each with Delete.
 Actions are disabled while a job runs (the page then reloads every 5 s) and when the OCR server,
 embedding server or Neo4j they need is not up.
 
@@ -75,23 +77,43 @@ embedding server or Neo4j they need is not up.
 The analysis page is the UI for Property Analysis (see
 [`../darc-el-backend/README.md`](../darc-el-backend/README.md#property-analysis)):
 
-- **Pipeline:** start the full pipeline (`POST /pipeline`) with a choice of methods,
-  Renditions, Properties, DOIs, chat model and overwrite options; follow its stage and
+There is one page for every Run Scope; there is no separate Corpus page.
+
+- **Pipeline:** start the full pipeline (`POST /pipeline`) for a Run Scope: **Ground Truth
+  Documents** (the default, scope `ground_truth`), **Whole Corpus** (`corpus`) or **Selected
+  Documents** (`custom`, the ticked DOIs are sent). Choose methods, Renditions, Properties,
+  chat model, overwrite options and whether to benchmark at the end; follow its stage and
   progress (`GET /pipeline/status`; the page reloads every 5 s while work runs); cancel
-  it; see the Benchmark of the last pipeline.
-- **Analysis Runs:** every stored run (`GET /analysis/runs`) with its state and counts,
-  a Findings CSV download, and a page per run that lists each Property Finding with its
-  values, material, conditions, evidence quote, page and whether the quote was verified,
-  filterable by Property. The selected runs, or the run on its own page, can be deleted
-  (`DELETE /analysis/runs/{id}`, after a confirmation); Findings no other run includes go
-  with them.
-- **Benchmark:** score the selected runs, or the newest completed run per method ×
-  Rendition × model when none is selected (`POST /benchmark`), with the metrics and
-  per-Document CSV downloads.
+  it; see the Benchmark of the last pipeline. Benchmark at the end scores only the Ground
+  Truth Documents in the runs, and is skipped with "No Ground Truth Documents in scope"
+  when there are none.
+- **Document picker:** shown only for Selected Documents. A checkbox table of every
+  Document (`GET /documents`) with extracted / indexed badges per Rendition, a DOI filter,
+  the quick-selects All, None, Ground Truth and Not yet analysed (in no completed run), and
+  an "N selected" counter. A little JavaScript runs the filter, quick-selects and counter,
+  and keeps Start disabled until a Document is ticked; without it the plain checkboxes still
+  work and the server rejects Selected Documents with none ticked.
+- **Analysis Runs:** one table of every stored run (`GET /analysis/runs`), filtered by
+  scope (`?scope=all|ground_truth|corpus|custom`), with its state, Scope, Documents, Not
+  covered (Corpus runs only: the Corpus Documents the run has no Finding for) and Latest. **Select
+  latest** ticks the newest completed run per method × Rendition × model within the
+  filter. Every action needs at least one ticked run:
+  - **Benchmark** (`POST /benchmark`), with the metrics and per-Document CSV downloads;
+    skipped as above when the runs hold no Ground Truth Document;
+  - **Findings CSV** and **Reporting Matrix CSV** (`POST /corpus/export`); the Reporting
+    Matrix rows are the Documents of the ticked runs, plus the whole Corpus when one of
+    them has scope `corpus`;
+  - **Delete** (`DELETE /analysis/runs/{id}`, after a confirmation); Findings no other run
+    includes go with them.
+
+  Each run has a page that lists each Property Finding with its values, material,
+  conditions, evidence quote, page and whether the quote was verified, filterable by
+  Property; it can be deleted there too.
 
 CSV downloads go through the UI (`/analysis/runs/<id>/findings.csv`,
-`/analysis/benchmark.csv?runs=a,b[&format=documents]`), because the browser cannot reach
-the backend's compose host name.
+`/analysis/benchmark.csv?runs=a,b[&format=documents]`,
+`/analysis/export.csv?format=findings|matrix&run_ids=a&run_ids=b`), because the browser
+cannot reach the backend's compose host name.
 
 ## Tests
 

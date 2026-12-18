@@ -1,11 +1,11 @@
-"""Document page: the corpus as the backend sees it.
+"""Document page: the Corpus as the backend sees it.
 
 A Document is a PDF in the backend's data folder, named after its DOI. For each
 Rendition (pypdf, OCR) the page shows whether Text Extraction wrote it and whether
 it is indexed, and lets the user upload PDFs, delete Documents and start Text
 Extraction or Indexing, one Document at a time or for every Document that needs it.
 It also counts, per Rendition, the Documents extracted and indexed, and lists the
-Documents not ready (failed Text Extraction, failed or Stale Indexing) with Delete.
+Documents not ready (failed Text Extraction, failed Indexing or Stale Chunks) with Delete.
 Only one backend job runs at a time; the page reloads while one does.
 
 The page also manages the Ground Truth workbook: upload or replace it, download it,
