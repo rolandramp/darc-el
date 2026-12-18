@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any
 
-from infra.completion_text import extract_completion_text
+from infra.completion_text import extract_completion_text, extract_finish_reason
 from pydantic import ValidationError
 from vocabulary import PROPERTY_QUANTITIES, Property
 
@@ -15,6 +15,8 @@ from .prompt_sets import PromptSet
 
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
 _NULLABLE_STRING = {"type": ["string", "null"]}
+# How much bigger the token budget gets after an answer was cut off before it began.
+LENGTH_RETRY_FACTOR = 4
 
 
 class AskError(RuntimeError):
@@ -150,9 +152,20 @@ class PropertyAsker:
 
     def ask(self, prompt_set: PromptSet, text: str) -> PropertyAnswer:
         messages = build_messages(prompt_set, text)
+        max_tokens = self.max_tokens
         last_error = ""
         for _ in range(self.retries + 1):
-            raw = self._complete(prompt_set.property, messages)
+            raw, finish_reason = self._complete(prompt_set.property, messages, max_tokens)
+            if not raw.strip():
+                # Never echo an empty answer back: some providers (Mistral) reject an
+                # assistant message without content. A reasoning model that spent the
+                # whole budget thinking gets a bigger budget instead.
+                if finish_reason == "length":
+                    last_error = f"the model used all {max_tokens} tokens without answering"
+                    max_tokens *= LENGTH_RETRY_FACTOR
+                else:
+                    last_error = "the model gave an empty answer"
+                continue
             try:
                 return parse_answer(raw, prompt_set.property)
             except ValueError as exc:
@@ -168,12 +181,14 @@ class PropertyAsker:
                 ]
         raise AskError(last_error)
 
-    def _complete(self, prop: Property, messages: list[dict[str, str]]) -> str:
+    def _complete(
+        self, prop: Property, messages: list[dict[str, str]], max_tokens: int
+    ) -> tuple[str, str | None]:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "temperature": self.temperature,
-            "max_tokens": self.max_tokens,
+            "max_tokens": max_tokens,
         }
         if self.use_json_schema:
             payload["response_format"] = {
@@ -184,5 +199,30 @@ class PropertyAsker:
                     "strict": True,
                 },
             }
-        completion = self.client.chat.completions.create(**payload)
-        return extract_completion_text(completion)
+        try:
+            completion = self.client.chat.completions.create(**payload)
+        except Exception as exc:
+            # A 400 is about this request (its text, its length), not the model being
+            # unreachable: it fails the page, not the whole Analysis Run.
+            if getattr(exc, "status_code", None) == 400:
+                message = _provider_message(exc)
+                raise AskError(f"the provider rejected the request: {message}") from exc
+            raise
+        return extract_completion_text(completion), extract_finish_reason(completion)
+
+
+def _provider_message(exc: Exception) -> str:
+    """The upstream provider's own message when the gateway (OpenRouter) passes it on."""
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        raw = (body.get("metadata") or {}).get("raw")
+        if isinstance(raw, str):
+            try:
+                message = json.loads(raw).get("message")
+            except (json.JSONDecodeError, AttributeError):
+                message = raw
+            if message:
+                return str(message)
+        if body.get("message"):
+            return str(body["message"])
+    return str(exc)

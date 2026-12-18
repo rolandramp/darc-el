@@ -9,7 +9,10 @@ from typing import Any
 
 
 class FakeChatClient:
-    """OpenAI-compatible client whose replies come from `reply(messages, call_number)`."""
+    """OpenAI-compatible client whose replies come from `reply(messages, call_number)`.
+
+    A reply is the content (a str or JSON-able value), a (content, finish_reason) tuple,
+    or an exception to raise."""
 
     def __init__(self, reply: Callable[[list[dict[str, str]], int], Any]) -> None:
         self.calls: list[dict[str, Any]] = []
@@ -19,9 +22,14 @@ class FakeChatClient:
     def _create(self, **payload: Any) -> dict[str, Any]:
         self.calls.append(payload)
         content = self._reply(payload["messages"], len(self.calls))
-        if not isinstance(content, str):
+        if isinstance(content, Exception):
+            raise content
+        finish_reason = "stop"
+        if isinstance(content, tuple):
+            content, finish_reason = content
+        if content is not None and not isinstance(content, str):
             content = json.dumps(content)
-        return {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
+        return {"choices": [{"message": {"content": content}, "finish_reason": finish_reason}]}
 
 
 def last_passage(messages: list[dict[str, str]]) -> str:

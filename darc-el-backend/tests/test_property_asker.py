@@ -143,6 +143,43 @@ class PropertyAskerTest(unittest.TestCase):
             PropertyAsker(client, "m", retries=1).ask(OVERPOTENTIAL, "text")
         self.assertEqual(len(client.calls), 2)
 
+    def test_empty_answer_is_not_echoed_back(self):
+        # Mistral rejects an assistant message without content with a 400.
+        client = FakeChatClient(lambda messages, n: "" if n == 1 else GOOD)
+        PropertyAsker(client, "m").ask(OVERPOTENTIAL, "text")
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(client.calls[1]["messages"], client.calls[0]["messages"])
+
+    def test_answer_cut_off_by_reasoning_gets_a_bigger_budget(self):
+        client = FakeChatClient(lambda messages, n: (None, "length") if n == 1 else GOOD)
+        answer = PropertyAsker(client, "m", max_tokens=100).ask(OVERPOTENTIAL, "text")
+        self.assertTrue(answer.reported)
+        self.assertEqual([c["max_tokens"] for c in client.calls], [100, 400])
+
+    def test_cut_off_every_time_says_so(self):
+        client = FakeChatClient(lambda messages, n: (None, "length"))
+        with self.assertRaisesRegex(AskError, "without answering"):
+            PropertyAsker(client, "m").ask(OVERPOTENTIAL, "text")
+
+    def test_provider_400_fails_the_page_with_its_message(self):
+        error = RuntimeError("Error code: 400 - Provider returned error")
+        error.status_code = 400
+        error.body = {
+            "message": "Provider returned error",
+            "metadata": {"raw": json.dumps({"message": "Assistant message must have content"})},
+        }
+        client = FakeChatClient(lambda messages, n: error)
+        with self.assertRaisesRegex(AskError, "Assistant message must have content"):
+            PropertyAsker(client, "m").ask(OVERPOTENTIAL, "text")
+
+    def test_other_client_errors_still_propagate(self):
+        error = RuntimeError("unauthorized")
+        error.status_code = 401
+        client = FakeChatClient(lambda messages, n: error)
+        with self.assertRaises(RuntimeError) as caught:
+            PropertyAsker(client, "m").ask(OVERPOTENTIAL, "text")
+        self.assertNotIsInstance(caught.exception, AskError)
+
 
 if __name__ == "__main__":
     unittest.main()
