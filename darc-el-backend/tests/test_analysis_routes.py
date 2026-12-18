@@ -2,7 +2,9 @@ import time
 import unittest
 from unittest.mock import patch
 
+from analysis import AnalysisRunRequest
 from fastapi.testclient import TestClient
+from vocabulary import Property
 from workspace import MemoryStorage, Workspace
 
 import analyze_cli
@@ -101,6 +103,20 @@ class AnalysisRouteTest(RunFixture):
     def test_second_start_while_running_is_409(self):
         main.app.state.operations.status("analysis")["state"] = "running"
         self.assertEqual(self.http.post("/analysis/runs", json={}).status_code, 409)
+
+    def test_delete_run(self):
+        run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+        response = self.http.delete(f"/analysis/runs/{run.id}")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json(), {"run_id": run.id, "findings_removed": 2})
+        self.assertEqual(self.http.get(f"/analysis/runs/{run.id}").status_code, 404)
+        self.assertEqual(self.http.delete(f"/analysis/runs/{run.id}").status_code, 404)
+
+    def test_delete_run_is_refused_while_a_background_operation_runs(self):
+        run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+        main.app.state.operations.status("extraction")["state"] = "running"
+        self.assertEqual(self.http.delete(f"/analysis/runs/{run.id}").status_code, 409)
+        self.assertIsNotNone(self.store.get_run(run.id))
 
     def test_store_failure_is_502(self):
         main.app.state.workspace = lambda: self.workspace(BrokenStorage())

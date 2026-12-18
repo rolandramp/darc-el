@@ -185,6 +185,55 @@ class AnalysisPageTest(SimpleTestCase):
         body = next(c for c in self.calls if c[1] == "/benchmark")[2]
         self.assertEqual(body, {"run_ids": None})
 
+    def test_delete_selected_runs(self):
+        self.backend(
+            {
+                ("DELETE", "/analysis/runs/run1"): (200, {"run_id": "run1", "findings_removed": 3}),
+                ("DELETE", "/analysis/runs/run2"): (409, {"detail": "Indexing is running"}),
+            }
+        )
+        response = self.client.post(
+            reverse("analysis"), {"action": "delete_runs", "run_ids": ["run1", "run2"]}
+        )
+        self.assertRedirects(response, reverse("analysis"), fetch_redirect_response=False)
+        deletes = [c[1] for c in self.calls if c[0] == "DELETE"]
+        self.assertEqual(deletes, ["/analysis/runs/run1", "/analysis/runs/run2"])
+        page = self.client.get(reverse("analysis"))
+        self.assertContains(page, "Deleted 1 Analysis Run(s); 3 Property Findings removed.")
+        self.assertContains(page, "/analysis/runs/run2: backend returned 409: Indexing is running")
+
+    def test_delete_without_selection_deletes_nothing(self):
+        self.backend()
+        self.client.post(reverse("analysis"), {"action": "delete_runs"})
+        self.assertFalse([c for c in self.calls if c[0] == "DELETE"])
+        self.assertContains(self.client.get(reverse("analysis")), "No Analysis Runs selected.")
+
+    def test_page_offers_delete_selected_runs(self):
+        self.backend()
+        response = self.client.get(reverse("analysis"))
+        self.assertContains(response, 'value="delete_runs"')
+
+    def test_run_page_deletes_the_run_and_returns_to_the_analysis_page(self):
+        self.backend(
+            {("DELETE", "/analysis/runs/run1"): (200, {"run_id": "run1", "findings_removed": 1})}
+        )
+        self.assertContains(self.client.get(reverse("analysis_run", args=["run1"])), "Delete run")
+        response = self.client.post(reverse("analysis_run", args=["run1"]), {"action": "delete"})
+        self.assertRedirects(response, reverse("analysis"), fetch_redirect_response=False)
+        self.assertContains(
+            self.client.get(reverse("analysis")),
+            "Deleted 1 Analysis Run(s); 1 Property Findings removed.",
+        )
+
+    def test_run_page_shows_a_refused_delete(self):
+        self.backend({("DELETE", "/analysis/runs/run1"): (409, {"detail": "Indexing is running"})})
+        response = self.client.post(reverse("analysis_run", args=["run1"]), {"action": "delete"})
+        self.assertRedirects(
+            response, reverse("analysis_run", args=["run1"]), fetch_redirect_response=False
+        )
+        page = self.client.get(reverse("analysis_run", args=["run1"]))
+        self.assertContains(page, "Indexing is running")
+
     def test_run_page_shows_findings_with_evidence(self):
         self.backend()
         response = self.client.get(reverse("analysis_run", args=["run1"]))
@@ -784,6 +833,47 @@ class CorpusPageTest(SimpleTestCase):
         self.assertEqual(
             self.calls[-1], ("POST", "/corpus/export?format=findings.csv", {"run_ids": None})
         )
+
+    def test_delete_selected_corpus_runs(self):
+        self.backend(
+            {("DELETE", "/analysis/runs/c1"): (200, {"run_id": "c1", "findings_removed": 4})}
+        )
+        page = self.client.get(reverse("corpus"))
+        self.assertContains(page, 'value="delete_runs"')
+        response = self.client.post(reverse("corpus"), {"action": "delete_runs", "run_ids": ["c1"]})
+        self.assertRedirects(response, reverse("corpus"), fetch_redirect_response=False)
+        self.assertIn(("DELETE", "/analysis/runs/c1", None), self.calls)
+        self.assertContains(
+            self.client.get(reverse("corpus")),
+            "Deleted 1 Analysis Run(s); 4 Property Findings removed.",
+        )
+
+    def test_exports_can_be_posted_from_the_runs_form(self):
+        self.backend()
+        response = self.client.post(
+            reverse("corpus_export"), {"format": "matrix", "run_ids": ["c1"]}
+        )
+        self.assertIn("reporting_matrix.csv", response["Content-Disposition"])
+        self.assertEqual(
+            self.calls[-1], ("POST", "/corpus/export?format=matrix.csv", {"run_ids": ["c1"]})
+        )
+
+    def test_delete_a_document_that_is_not_ready(self):
+        self.backend(
+            {
+                ("DELETE", "/documents/10.1/c"): (
+                    200,
+                    {"doi": "10.1/c", "renditions_removed": ["ocr"], "chunks_removed": 0},
+                )
+            }
+        )
+        page = self.client.get(reverse("corpus"))
+        self.assertContains(page, 'name="action" value="delete_document"')
+        response = self.client.post(
+            reverse("corpus"), {"action": "delete_document", "doi": "10.1/c"}
+        )
+        self.assertRedirects(response, reverse("corpus"), fetch_redirect_response=False)
+        self.assertContains(self.client.get(reverse("corpus")), "Its Property Findings are kept.")
 
     def test_analysis_page_shows_run_scope(self):
         self.backend({("GET", "/analysis/runs"): (200, {"runs": [CORPUS_RUN], "count": 1})})

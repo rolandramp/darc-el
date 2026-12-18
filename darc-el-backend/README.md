@@ -87,6 +87,7 @@ Property Analysis (see [Property Analysis](#property-analysis)):
 - `POST /analysis/trial` runs one Prompt Set on one Document (Prompt Trial; nothing stored).
 - `POST /analysis/runs`, `GET /analysis/status`, `POST /analysis/runs/cancel` run an Analysis Run in the background.
 - `GET /analysis/runs`, `GET /analysis/runs/{id}`, `GET /analysis/runs/{id}/findings`, `GET /analysis/runs/{id}/findings.csv` read stored runs and Property Findings.
+- `DELETE /analysis/runs/{id}` deletes a run and the Property Findings no other run includes.
 - `POST /renditions/index`, `GET /renditions/index/status` cut, embed and store Rendition Chunks for the Retrieval Method, in the background.
 - `POST /benchmark` scores runs against the Ground Truth.
 - `GET`, `PUT`, `DELETE /ground-truth`, `GET /ground-truth/file`, `POST /ground-truth/restore` show, upload or replace, download, delete and restore the Ground Truth workbook.
@@ -94,8 +95,7 @@ Property Analysis (see [Property Analysis](#property-analysis)):
 
 ## Model Registry
 
-The Model Registry ([`../config/llm_models.yaml`](../config/llm_models.yaml), see
-[ADR 0004](../docs/adr/0004-provider-first-model-registry.md)) lists **Providers**, each an
+The Model Registry ([`../config/llm_models.yaml`](../config/llm_models.yaml) lists **Providers**, each an
 OpenAI-compatible endpoint, and the models registered under them:
 
 ```yaml
@@ -145,8 +145,8 @@ says which Documents exist.
 - `DELETE /documents/{doi}` removes the PDF, its Markdown Renditions, its report entries and
   its Chunks. Property Findings of past Analysis Runs are kept.
 
-Only one job runs at a time: Text Extraction, Indexing, a pipeline or an Analysis Run.
-Starting another, or deleting a Document meanwhile, answers 409.
+Only one Background Operation runs at a time: Text Extraction, Indexing, a pipeline or an Analysis Run.
+Starting another, or deleting a Document or an Analysis Run meanwhile, answers 409.
 
 For PDFs with large content streams (huge vector figures), two pypdf limits are
 configurable: `PDF_ZLIB_MAX_OUTPUT_LENGTH`, the decompressed bytes of one stream (default:
@@ -503,6 +503,16 @@ Or from the backend folder:
 pip install -e .[dev]
 ruff check src tests
 ruff check --fix src tests
+```
+
+The Analysis store tests also run against Neo4j when `NEO4J_TEST_URI` (with `NEO4J_TEST_USER`,
+`NEO4J_TEST_PASS`) names a **throwaway** database; they wipe it. Otherwise they are skipped:
+
+```bash
+docker run -d --rm --name darc-el-neo4j-test -p 17687:7687 -e NEO4J_AUTH=neo4j/testpass123 \
+  -e NEO4J_server_bolt_listen__address=:7687 -e NEO4J_server_http_listen__address=:7474 \
+  interdisciplinaryproject-darc-el-neo4j-kg
+NEO4J_TEST_URI=bolt://localhost:17687 NEO4J_TEST_PASS=testpass123 python -m pytest tests/test_analysis_store.py
 ```
 
 ## Test File Upload Script

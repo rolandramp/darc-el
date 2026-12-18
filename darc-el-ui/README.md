@@ -82,7 +82,9 @@ The analysis page is the UI for Property Analysis (see
 - **Analysis Runs:** every stored run (`GET /analysis/runs`) with its state and counts,
   a Findings CSV download, and a page per run that lists each Property Finding with its
   values, material, conditions, evidence quote, page and whether the quote was verified,
-  filterable by Property.
+  filterable by Property. The selected runs, or the run on its own page, can be deleted
+  (`DELETE /analysis/runs/{id}`, after a confirmation); Findings no other run includes go
+  with them.
 - **Benchmark:** score the selected runs, or the newest completed run per method ×
   Rendition × model when none is selected (`POST /benchmark`), with the metrics and
   per-Document CSV downloads.

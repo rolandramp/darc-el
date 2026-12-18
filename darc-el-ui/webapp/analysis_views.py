@@ -1,5 +1,5 @@
-"""Analysis page: start the pipeline, follow its progress, browse Analysis Runs and
-their Property Findings, and benchmark runs against the Ground Truth.
+"""Analysis page: start the pipeline, follow its progress, browse and delete Analysis Runs
+and their Property Findings, and benchmark runs against the Ground Truth.
 
 All data comes from the backend API; the UI keeps no state of its own. CSV downloads
 are proxied, because the browser cannot reach the backend's compose host name.
@@ -120,6 +120,29 @@ def pipeline_payload(post) -> dict[str, Any]:
     return payload
 
 
+def delete_runs(request, run_ids: list[str]) -> int:
+    """Delete each Analysis Run in the backend, report how it went as messages, and return
+    how many were deleted."""
+    run_ids = [run_id for run_id in run_ids if run_id.strip()]
+    if not run_ids:
+        messages.error(request, "No Analysis Runs selected.")
+        return 0
+    deleted, findings_removed = 0, 0
+    for run_id in run_ids:
+        result, error = _call("DELETE", f"/analysis/runs/{quote(run_id, safe='')}")
+        if error:
+            messages.error(request, error)
+            continue
+        deleted += 1
+        findings_removed += int(result.get("findings_removed") or 0)
+    if deleted:
+        messages.success(
+            request,
+            f"Deleted {deleted} Analysis Run(s); {findings_removed} Property Findings removed.",
+        )
+    return deleted
+
+
 def analysis_page(request):
     context = _context()
 
@@ -145,6 +168,9 @@ def analysis_page(request):
                 messages.error(request, error)
             else:
                 messages.success(request, "Cancelling: the pipeline stops after the current step.")
+            return redirect("analysis")
+        if action == "delete_runs":
+            delete_runs(request, request.POST.getlist("run_ids"))
             return redirect("analysis")
         if action == "benchmark":
             run_ids = request.POST.getlist("run_ids")
@@ -180,6 +206,14 @@ def analysis_page(request):
 
 
 def analysis_run_page(request, run_id: str):
+    if request.method == "POST":
+        action = str(request.POST.get("action", "")).strip()
+        if action != "delete":
+            messages.error(request, f"Unknown action {action!r}.")
+            return redirect("analysis_run", run_id=run_id)
+        if delete_runs(request, [run_id]):
+            return redirect("analysis")
+        return redirect("analysis_run", run_id=run_id)
     data, error = _call("GET", f"/analysis/runs/{quote(run_id, safe='')}/findings")
     context = _context(run_id=run_id, run_error=error)
     if data:

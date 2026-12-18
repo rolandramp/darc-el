@@ -26,6 +26,12 @@ class AnalysisStore(Protocol):
 
     def run_findings(self, run_id: str) -> list[StoredFinding]: ...
 
+    def delete_run(self, run_id: str) -> int:
+        """Remove the run and the Findings no other run includes; return the Findings removed.
+
+        Findings another run still includes are kept (docs/adr/0005).
+        """
+
 
 class InMemoryAnalysisStore:
     """Keeps everything in memory: for tests, and for CLI runs without a database."""
@@ -59,3 +65,12 @@ class InMemoryAnalysisStore:
 
     def run_findings(self, run_id: str) -> list[StoredFinding]:
         return [self.findings[key] for key in self.included.get(run_id, [])]
+
+    def delete_run(self, run_id: str) -> int:
+        self.runs.pop(run_id, None)
+        keys = self.included.pop(run_id, [])
+        still_included = {key for others in self.included.values() for key in others}
+        orphans = [key for key in keys if key not in still_included]
+        for key in orphans:
+            self.findings.pop(key, None)
+        return len(orphans)

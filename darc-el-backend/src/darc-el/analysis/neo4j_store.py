@@ -207,6 +207,29 @@ class Neo4jAnalysisStore:
             )
         return [node_to_finding(row) for row in rows]
 
+    def delete_run(self, run_id: str) -> int:
+        """As AnalysisStore.delete_run, and also drops the Documents the removed Findings leave
+        with no relationship at all (no Chunks, no Indexing outcome, no other Findings)."""
+        with self._session() as session:
+            return session.execute_write(lambda tx: _delete_run(tx, run_id))
+
+
+def _delete_run(tx, run_id: str) -> int:
+    record = tx.run(
+        """
+        MATCH (r:AnalysisRun {id: $id})-[:INCLUDES]->(f:PropertyFinding)
+        WHERE NOT EXISTS { MATCH (other:AnalysisRun)-[:INCLUDES]->(f) WHERE other.id <> $id }
+        OPTIONAL MATCH (d:Document)-[:HAS_FINDING]->(f)
+        RETURN collect(DISTINCT f.key) AS keys, collect(DISTINCT d.doi) AS dois
+        """,
+        id=run_id,
+    ).single()
+    keys, dois = record["keys"], record["dois"]
+    tx.run("MATCH (r:AnalysisRun {id: $id}) DETACH DELETE r", id=run_id).consume()
+    tx.run("MATCH (f:PropertyFinding) WHERE f.key IN $keys DETACH DELETE f", keys=keys).consume()
+    tx.run("MATCH (d:Document) WHERE d.doi IN $dois AND NOT (d)--() DELETE d", dois=dois).consume()
+    return len(keys)
+
 
 def pdf_file_name(doi: str) -> str:
     """Fallback PDF name for a DOI (first '/' -> '_'); the real name keeps the DOI's case."""

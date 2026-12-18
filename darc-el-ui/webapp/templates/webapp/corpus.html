@@ -95,7 +95,8 @@
         <span class="pill">POST /corpus/export</span>
     </div>
     {% if runs %}
-    <form method="get" action="{% url 'corpus_export' %}">
+    <form method="post" action="{% url 'corpus_export' %}">
+        {% csrf_token %}
         <div class="table-wrap">
             <table class="data-table">
                 <thead>
@@ -133,7 +134,11 @@
         <p class="form-actions">
             <button class="btn" type="submit" name="format" value="findings">Findings CSV</button>
             <button class="btn" type="submit" name="format" value="matrix">Reporting Matrix CSV</button>
-            <span class="note">None selected: the runs marked latest (newest completed per method × Rendition × model).</span>
+            <button class="btn btn-danger" type="submit" name="action" value="delete_runs"
+                    formaction="{% url 'corpus' %}"
+                    {% if running %}disabled title="Something is already running"{% endif %}
+                    onclick="return confirmRunDelete(this.form);">Delete selected runs</button>
+            <span class="note">None selected: the CSVs use the runs marked latest (newest completed per method × Rendition × model); Delete does nothing.</span>
         </p>
         <p class="note">
             Reporting Matrix cells: <strong>yes</strong> Reported, <strong>unverified</strong> Reported but the
@@ -155,7 +160,7 @@
     <p class="note">These Documents get no Findings for that Rendition until the problem is fixed on the Document page.</p>
     <div class="table-wrap">
         <table class="data-table">
-            <thead><tr><th>DOI</th><th>Rendition</th><th>Stage</th><th>State</th><th>Reason</th></tr></thead>
+            <thead><tr><th>DOI</th><th>Rendition</th><th>Stage</th><th>State</th><th>Reason</th><th><span class="sr-only">Actions</span></th></tr></thead>
             <tbody>
                 {% for problem in overview.problems %}
                 <tr>
@@ -164,6 +169,15 @@
                     <td>{{ problem.stage }}</td>
                     <td><span class="status-badge {% if problem.state == 'failed' %}status-fail{% else %}status-warn{% endif %}">{{ problem.state }}</span></td>
                     <td class="wrap">{{ problem.error|default:"-" }}</td>
+                    <td>
+                        <form method="post" class="inline-form"
+                              onsubmit="return confirm('Delete {{ problem.doi|escapejs }}? This removes its PDF, Markdown Renditions and Chunks. Its Property Findings are kept.');">
+                            {% csrf_token %}
+                            <input type="hidden" name="action" value="delete_document">
+                            <input type="hidden" name="doi" value="{{ problem.doi }}">
+                            <button class="btn btn-danger btn-small" type="submit" {% if running %}disabled title="Something is already running"{% endif %}>Delete</button>
+                        </form>
+                    </td>
                 </tr>
                 {% endfor %}
             </tbody>
@@ -171,4 +185,5 @@
     </div>
 </section>
 {% endif %}
+{% include "webapp/_confirm_run_delete.html" %}
 {% endblock %}

@@ -109,7 +109,7 @@ def _upload(request) -> None:
         messages.error(request, f"Text Extraction not started: {extraction.get('reason')}")
 
 
-def _delete(request) -> None:
+def delete_document(request) -> None:
     doi = str(request.POST.get("doi", "")).strip()
     if not doi:
         messages.error(request, "No Document given.")
@@ -236,7 +236,7 @@ def _handle_post(request) -> None:
     elif action == "upload":
         _upload(request)
     elif action == "delete":
-        _delete(request)
+        delete_document(request)
     elif action == "extract":
         _start_extraction(request, [doi], rendition, overwrite)
     elif action == "index":

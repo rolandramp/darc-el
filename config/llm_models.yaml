@@ -5,18 +5,14 @@ default_model: mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M
 default_embedding_model: nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0
 default_ocr_model: ATH-MaaS/OvisOCR3-GGUF:Q4_K_M
 providers:
-  # Chat: GPU llama.cpp server, only up with the `gpu` Compose profile.
   llama_cpp:
     base_url: http://darc-el-llama-cpp-backend:8080
     profile: gpu
-  # Embeddings: CPU-only llama.cpp server (see dockerimage/embed), always up.
   llama_cpp_embed:
     base_url: http://darc-el-embed-backend:8080
-  # OvisOCR3 in its own Compose profile; /ocr reports a clear error until it runs.
   llama_cpp_ocr:
     base_url: http://darc-el-ocr-backend:8080
     profile: ocr
-  # Legacy fallback, only reachable when the `ollama` Compose profile is up.
   ollama:
     base_url: http://darc-el-ollama-backend:11434
     profile: ollama
@@ -24,7 +20,6 @@ providers:
     base_url: https://api.openai.com/v1
     api_key: ${OPENAI_API_KEY}
     requires_key: true
-  # Anthropic's OpenAI-compatible endpoint.
   anthropic:
     base_url: https://api.anthropic.com/v1
     api_key: ${ANTHROPIC_API_KEY}
@@ -50,5 +45,11 @@ models:
     provider: ollama
     role: embedding
   openrouter/auto:
+    provider: openrouter
+    role: chat
+  z-ai/glm-5.3:free:
+    provider: openrouter
+    role: chat
+  mistralai/mistral-5-flash:
     provider: openrouter
     role: chat

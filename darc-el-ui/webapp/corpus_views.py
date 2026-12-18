@@ -1,5 +1,6 @@
 """Corpus page: run a Corpus Analysis (both Analysis Methods over every Document, no
-Benchmark) and download its Property Findings and its Reporting Matrix as CSV.
+Benchmark), download its Property Findings and its Reporting Matrix as CSV, delete the
+Analysis Runs of a Corpus Analysis, and delete Documents that are not ready.
 
 Like the Analysis page it keeps no state; the pipeline and the runs live in the backend.
 """
@@ -15,8 +16,10 @@ from webapp.analysis_views import (
     _context,
     _csv_download,
     chat_model_choices,
+    delete_runs,
     pipeline_payload,
 )
+from webapp.document_views import delete_document
 
 EXPORT_FORMATS = {
     "findings": ("findings.csv", "corpus_findings.csv"),
@@ -51,6 +54,10 @@ def corpus_page(request):
                 messages.error(request, error)
             else:
                 messages.success(request, "Cancelling: the pipeline stops after the current step.")
+        elif action == "delete_runs":
+            delete_runs(request, request.POST.getlist("run_ids"))
+        elif action == "delete_document":
+            delete_document(request)
         else:
             messages.error(request, f"Unknown action {action!r}.")
         # Redirect, so the automatic reload does not post the form again.
@@ -76,11 +83,13 @@ def corpus_page(request):
 
 
 def corpus_export(request):
-    """?format=findings|matrix&run_ids=a&run_ids=b (none: the newest Corpus runs)."""
+    """format=findings|matrix&run_ids=a&run_ids=b (none: the newest Corpus runs), as query or
+    as the posted runs form (which also holds Delete selected runs)."""
+    params = request.POST if request.method == "POST" else request.GET
     endpoint_format, file_name = EXPORT_FORMATS.get(
-        str(request.GET.get("format", "")), EXPORT_FORMATS["findings"]
+        str(params.get("format", "")), EXPORT_FORMATS["findings"]
     )
-    run_ids = [run_id for run_id in request.GET.getlist("run_ids") if run_id.strip()]
+    run_ids = [run_id for run_id in params.getlist("run_ids") if run_id.strip()]
     return _csv_download(
         "POST",
         f"/corpus/export?format={endpoint_format}",

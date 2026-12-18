@@ -1,11 +1,12 @@
 """HTTP routes of Analysis: Prompt Trials, listing, reading and saving the Prompt Sets, and
-Analysis Runs (start, status, cancel, list, read, and their Findings as JSON and CSV)."""
+Analysis Runs (start, status, cancel, list, read, delete, and their Findings as JSON and CSV)."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, HTTPException, Request, Response
+from infra.background_operations import OperationBusy
 from infra.errors import NotFound, upstream
 from pydantic import BaseModel, Field
 from starlette.concurrency import run_in_threadpool
@@ -263,3 +264,28 @@ def get_analysis_run_findings_csv(request: Request, run_id: str) -> Response:
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="findings_{run_id}.csv"'},
     )
+
+
+@router.delete(
+    "/analysis/runs/{run_id}",
+    summary="Delete an Analysis Run",
+    description=(
+        "Removes the run and the Property Findings no other run includes; Findings another run "
+        "still includes are kept (docs/adr/0005)."
+    ),
+    responses={
+        404: {"description": "Unknown run."},
+        409: {"description": "A Background Operation is running."},
+        502: {"description": "Neo4j failed."},
+    },
+)
+def delete_analysis_run(request: Request, run_id: str) -> dict[str, Any]:
+    # The server's single-slot rule: a running operation may be about to reuse these Findings.
+    busy = request.app.state.operations.busy()
+    if busy:
+        raise OperationBusy(f"{busy} is running")
+    with _workspace(request) as workspace, upstream("Analysis store"):
+        store = workspace.analysis_store()
+        _require_run(store, run_id)
+        removed = store.delete_run(run_id)
+    return {"run_id": run_id, "findings_removed": removed}

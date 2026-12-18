@@ -93,7 +93,6 @@
     {% elif runs %}
     <form method="post">
         {% csrf_token %}
-        <input type="hidden" name="action" value="benchmark">
         <div class="table-wrap">
             <table class="data-table">
                 <thead>
@@ -127,8 +126,11 @@
             </table>
         </div>
         <p class="form-actions">
-            <button class="btn" type="submit">Benchmark selected runs</button>
-            <span class="note">None selected: the newest completed run per method × Rendition × model.</span>
+            <button class="btn" type="submit" name="action" value="benchmark">Benchmark selected runs</button>
+            <button class="btn btn-danger" type="submit" name="action" value="delete_runs"
+                    {% if running %}disabled title="Something is already running"{% endif %}
+                    onclick="return confirmRunDelete(this.form);">Delete selected runs</button>
+            <span class="note">None selected: Benchmark uses the newest completed run per method × Rendition × model; Delete does nothing.</span>
         </p>
     </form>
     {% else %}
@@ -149,4 +151,5 @@
     </p>
 </section>
 {% endif %}
+{% include "webapp/_confirm_run_delete.html" %}
 {% endblock %}
