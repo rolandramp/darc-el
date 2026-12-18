@@ -150,7 +150,7 @@ def build_parser() -> argparse.ArgumentParser:
     benchmark.add_argument(
         "--latest",
         action="store_true",
-        help="The newest completed run per method x Rendition x model",
+        help="The newest completed run per method x Rendition x model x temperature x max_tokens",
     )
     benchmark.add_argument("--prompts-dir", default=str(REPO_ROOT / "config" / "prompts"))
     benchmark.add_argument(

@@ -1,5 +1,8 @@
 """Benchmark: score the Property Findings of Analysis Runs against the Ground Truth.
 
+Runs are grouped by method x Rendition x model x temperature x max_tokens; runs stored
+before temperature and max_tokens were recorded form their own group with empty values.
+
 Per run x Property, over the scored Documents (in the run and in the Ground Truth,
 minus few-shot example sources):
 - Reported: confusion counts, precision, recall, F1, accuracy;
@@ -52,6 +55,12 @@ class DocumentScore(BaseModel):
     method: str
     rendition: str
     model: str
+    temperature: float | None = Field(
+        default=None, description="None for runs stored before temperature was recorded."
+    )
+    max_tokens: int | None = Field(
+        default=None, description="None for runs stored before max_tokens was recorded."
+    )
     property: Property
     doi: str
     status: str = Field(description="scored, missing (no Finding in the run) or no_ground_truth")
@@ -73,6 +82,12 @@ class BenchmarkRow(BaseModel):
     method: str
     rendition: str
     model: str
+    temperature: float | None = Field(
+        default=None, description="None for runs stored before temperature was recorded."
+    )
+    max_tokens: int | None = Field(
+        default=None, description="None for runs stored before max_tokens was recorded."
+    )
     settings: str
     prompt_version: str
     property: Property
@@ -121,6 +136,8 @@ def score_document(
         method=run.method.value,
         rendition=run.rendition.value,
         model=run.model,
+        temperature=run.temperature,
+        max_tokens=run.max_tokens,
         property=prop,
         doi=doi,
         status="scored" if expected.known else "no_ground_truth",
@@ -166,6 +183,8 @@ def summarize(
         method=run.method.value,
         rendition=run.rendition.value,
         model=run.model,
+        temperature=run.temperature,
+        max_tokens=run.max_tokens,
         settings=run.settings,
         prompt_version=run.prompt_versions.get(prop, ""),
         property=prop,
@@ -212,10 +231,19 @@ class BenchmarkService:
         self.excluded_dois = excluded_dois or set()
 
     def latest_run_ids(self) -> list[str]:
-        """The newest completed run per method x Rendition x model."""
-        chosen: dict[tuple[str, str, str], str] = {}
+        """The newest completed run per method x Rendition x model x temperature x max_tokens.
+
+        Runs stored before the Model Parameters were recorded (None) form their own group.
+        """
+        chosen: dict[tuple[str, str, str, float | None, int | None], str] = {}
         for run in self.store.list_runs():  # newest first
-            group = (run.method.value, run.rendition.value, run.model)
+            group = (
+                run.method.value,
+                run.rendition.value,
+                run.model,
+                run.temperature,
+                run.max_tokens,
+            )
             if run.state == "completed" and group not in chosen:
                 chosen[group] = run.id
         return list(chosen.values())

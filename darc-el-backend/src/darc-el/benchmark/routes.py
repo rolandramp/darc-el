@@ -24,7 +24,11 @@ def _workspace(request: Request) -> AbstractContextManager[Any]:
 class BenchmarkRequest(BaseModel):
     run_ids: list[str] | None = Field(
         default=None,
-        description="Runs to score; empty = the newest completed run per method x Rendition x model.",
+        description=(
+            "Runs to score; empty = the newest completed run per method x Rendition x model x "
+            "temperature x max_tokens. Runs stored before temperature and max_tokens were "
+            "recorded form their own group."
+        ),
     )
 
 

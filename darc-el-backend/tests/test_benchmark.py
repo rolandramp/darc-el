@@ -69,12 +69,21 @@ def finding(run, doi, prop, reported, values=(), statement=None):
     )
 
 
-def make_run(run_id, started_at, method=AnalysisMethod.PROMPTED, state="completed"):
+def make_run(
+    run_id,
+    started_at,
+    method=AnalysisMethod.PROMPTED,
+    state="completed",
+    temperature=0.0,
+    max_tokens=2048,
+):
     return AnalysisRun(
         id=run_id,
         method=method,
         rendition=Rendition.OCR,
         model="m",
+        temperature=temperature,
+        max_tokens=max_tokens,
         properties=[
             Property.OVERPOTENTIAL,
             Property.ECONOMIC_VIABILITY,
@@ -217,13 +226,64 @@ class BenchmarkServiceTest(unittest.TestCase):
         service = BenchmarkService(store, GROUND_TRUTH)
         self.assertEqual(sorted(service.latest_run_ids()), ["new", "retrieval"])
 
+    def test_latest_separates_runs_by_temperature_and_max_tokens(self):
+        store = InMemoryAnalysisStore()
+        for run in (
+            make_run("cold", "2026-12-08T09:00:00", temperature=0.0),
+            make_run("warm", "2026-12-08T10:00:00", temperature=0.7),
+            make_run("long", "2026-12-08T11:00:00", max_tokens=4096),
+            make_run("cold-newer", "2026-12-08T12:00:00", temperature=0.0),
+            # Stored before Model Parameters were recorded: never merged with 0.0/2048.
+            make_run("old", "2026-12-08T13:00:00", temperature=None, max_tokens=None),
+        ):
+            store.save_run(run)
+        service = BenchmarkService(store, GROUND_TRUTH)
+        self.assertEqual(sorted(service.latest_run_ids()), ["cold-newer", "long", "old", "warm"])
+
+    def test_runs_differing_only_in_temperature_get_separate_rows(self):
+        store = populated_store()
+        warm = make_run("warm", "2026-12-08T11:00:00", temperature=0.7)
+        store.save_run(warm)
+        for item in store.run_findings("r1"):
+            store.save_finding("warm", item)
+        report = BenchmarkService(store, GROUND_TRUTH, excluded_dois={X}).benchmark(["r1", "warm"])
+        groups = {(row.run_id, row.temperature, row.max_tokens) for row in report.rows}
+        self.assertEqual(groups, {("r1", 0.0, 2048), ("warm", 0.7, 2048)})
+        self.assertEqual(len(report.rows), 6)
+        self.assertEqual(
+            {(s.run_id, s.temperature, s.max_tokens) for s in report.documents},
+            {("r1", 0.0, 2048), ("warm", 0.7, 2048)},
+        )
+
+    def test_old_run_without_parameters_has_empty_values(self):
+        store = populated_store()
+        old = make_run("old", "2026-12-08T11:00:00", temperature=None, max_tokens=None)
+        store.save_run(old)
+        report = BenchmarkService(store, GROUND_TRUTH, excluded_dois={X}).benchmark(["old"])
+        self.assertTrue(all(r.temperature is None and r.max_tokens is None for r in report.rows))
+        rows_csv = rows_to_csv(report).splitlines()
+        header = rows_csv[0].split(",")
+        first = rows_csv[1].split(",")
+        self.assertEqual(first[header.index("temperature")], "")
+        self.assertEqual(first[header.index("max_tokens")], "")
+        table = format_report(report)
+        self.assertIn("prompted/ocr/m T=- max=-", table)
+
     def test_csv_and_table(self):
         rows_csv = rows_to_csv(self.report).splitlines()
-        self.assertTrue(rows_csv[0].startswith("run_id,method,rendition,model,settings"))
+        self.assertTrue(
+            rows_csv[0].startswith("run_id,method,rendition,model,temperature,max_tokens,settings")
+        )
+        documents_csv = documents_to_csv(self.report).splitlines()
+        self.assertTrue(
+            documents_csv[0].startswith("run_id,method,rendition,model,temperature,max_tokens,")
+        )
+        self.assertIn(",0.0,2048,", documents_csv[1])
         self.assertEqual(len(rows_csv), 1 + 3)
         self.assertEqual(len(documents_to_csv(self.report).splitlines()), 1 + 9)
         table = format_report(self.report)
-        self.assertIn("prompted/ocr", table)
+        self.assertIn("prompted/ocr/m T=0.0 max=2048", table)
+        self.assertIn("method/rendition/model T max", table.splitlines()[0])
         self.assertIn("excluded (few-shot sources): 10.1000/example", table)
 
 
