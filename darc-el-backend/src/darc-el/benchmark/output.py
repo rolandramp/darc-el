@@ -5,17 +5,21 @@ from __future__ import annotations
 import csv
 import io
 
-from pydantic import BaseModel
+from analysis import NULLABLE_PARAMETERS, parameter_display, parameters_recorded
 
 from .scoring import BenchmarkReport, BenchmarkRow, DocumentScore
 
 
-def _csv(models: list[BaseModel], columns: list[str]) -> str:
+def _csv(models: list[BenchmarkRow] | list[DocumentScore], columns: list[str]) -> str:
+    """One CSV row per item. A Model Parameter that was not sent is written as a dash, one
+    that was not recorded (and any other None) as an empty cell."""
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, fieldnames=columns, lineterminator="\n")
     writer.writeheader()
     for item in models:
         data = item.model_dump(mode="json")
+        for name in NULLABLE_PARAMETERS:
+            data[name] = parameter_display(data[name], max_tokens=item.max_tokens, not_recorded="")
         writer.writerow({c: "" if data.get(c) is None else data[c] for c in columns})
     return buffer.getvalue()
 
@@ -32,21 +36,24 @@ def _cell(value: float | None) -> str:
     return "-" if value is None else f"{value:.2f}"
 
 
-def _or_dash(value: object | None) -> str:
-    return "-" if value is None else str(value)
-
-
 def _group_label(row: BenchmarkRow) -> str:
-    """All of a group's dimensions: method/rendition/model, temperature and max_tokens."""
+    """All of a group's dimensions: method/rendition/model and the Model Parameters, with `?`
+    for "not recorded" and a dash for "not sent", e.g. `T=0.0 max=2048 p=– effort=high`."""
+
+    def parameter(value: object) -> object:
+        return parameter_display(value, max_tokens=row.max_tokens, not_recorded="?")
+
+    max_tokens = row.max_tokens if parameters_recorded(row.max_tokens) else "?"
     return (
         f"{row.method}/{row.rendition}/{row.model} "
-        f"T={_or_dash(row.temperature)} max={_or_dash(row.max_tokens)}"
+        f"T={parameter(row.temperature)} max={max_tokens} "
+        f"p={parameter(row.top_p)} effort={parameter(row.reasoning_effort)}"
     )
 
 
 def format_report(report: BenchmarkReport) -> str:
     """A compact table for the CLI, one line per run x Property, labelled by its group."""
-    title = "method/rendition/model T max"
+    title = "method/rendition/model T max p effort"
     width = max([len(title), *(len(_group_label(row)) for row in report.rows)])
     header = (
         f"{title:{width}} {'property':19} {'docs':>4} {'miss':>4} "

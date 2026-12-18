@@ -10,6 +10,8 @@ from analysis import (
     PropertyValue,
     Statement,
     StoredFinding,
+    node_to_run,
+    run_to_node,
 )
 from benchmark import (
     BenchmarkService,
@@ -76,6 +78,8 @@ def make_run(
     state="completed",
     temperature=0.0,
     max_tokens=2048,
+    top_p=None,
+    reasoning_effort=None,
 ):
     return AnalysisRun(
         id=run_id,
@@ -84,6 +88,8 @@ def make_run(
         model="m",
         temperature=temperature,
         max_tokens=max_tokens,
+        top_p=top_p,
+        reasoning_effort=reasoning_effort,
         properties=[
             Property.OVERPOTENTIAL,
             Property.ECONOMIC_VIABILITY,
@@ -240,6 +246,51 @@ class BenchmarkServiceTest(unittest.TestCase):
         service = BenchmarkService(store, GROUND_TRUTH)
         self.assertEqual(sorted(service.latest_run_ids()), ["cold-newer", "long", "old", "warm"])
 
+    def test_latest_separates_runs_by_top_p_and_reasoning_effort(self):
+        store = InMemoryAnalysisStore()
+        for run in (
+            make_run("unsent", "2026-12-08T09:00:00"),
+            make_run("nucleus", "2026-12-08T10:00:00", top_p=0.9),
+            make_run("nucleus-wide", "2026-12-08T11:00:00", top_p=0.95),
+            make_run("thinking", "2026-12-08T12:00:00", reasoning_effort="high"),
+            make_run("thinking-less", "2026-12-08T13:00:00", reasoning_effort="low"),
+            make_run("thinking-newer", "2026-12-08T14:00:00", reasoning_effort="high"),
+        ):
+            store.save_run(run)
+        service = BenchmarkService(store, GROUND_TRUTH)
+        self.assertEqual(
+            sorted(service.latest_run_ids()),
+            ["nucleus", "nucleus-wide", "thinking-less", "thinking-newer", "unsent"],
+        )
+
+    def test_latest_merges_runs_stored_before_top_p_with_new_runs_not_sending_it(self):
+        # A run node stored before top_p and reasoning_effort existed has no such properties.
+        older = run_to_node(make_run("older", "2026-12-08T09:00:00"))
+        del older["top_p"], older["reasoning_effort"]
+        store = InMemoryAnalysisStore()
+        store.save_run(node_to_run(older))
+        store.save_run(make_run("newer", "2026-12-08T10:00:00"))
+        service = BenchmarkService(store, GROUND_TRUTH)
+        self.assertEqual(service.latest_run_ids(), ["newer"])
+
+    def test_runs_differing_only_in_top_p_or_effort_get_separate_rows(self):
+        store = populated_store()
+        for run in (
+            make_run("nucleus", "2026-12-08T11:00:00", top_p=0.9),
+            make_run("thinking", "2026-12-08T12:00:00", reasoning_effort="high"),
+        ):
+            store.save_run(run)
+            for item in store.run_findings("r1"):
+                store.save_finding(run.id, item)
+        report = BenchmarkService(store, GROUND_TRUTH, excluded_dois={X}).benchmark(
+            ["r1", "nucleus", "thinking"]
+        )
+        expected = {("r1", None, None), ("nucleus", 0.9, None), ("thinking", None, "high")}
+        self.assertEqual({(r.run_id, r.top_p, r.reasoning_effort) for r in report.rows}, expected)
+        self.assertEqual(
+            {(s.run_id, s.top_p, s.reasoning_effort) for s in report.documents}, expected
+        )
+
     def test_runs_differing_only_in_temperature_get_separate_rows(self):
         store = populated_store()
         warm = make_run("warm", "2026-12-08T11:00:00", temperature=0.7)
@@ -264,26 +315,53 @@ class BenchmarkServiceTest(unittest.TestCase):
         rows_csv = rows_to_csv(report).splitlines()
         header = rows_csv[0].split(",")
         first = rows_csv[1].split(",")
-        self.assertEqual(first[header.index("temperature")], "")
-        self.assertEqual(first[header.index("max_tokens")], "")
+        for column in ("temperature", "max_tokens", "top_p", "reasoning_effort"):
+            self.assertEqual(first[header.index(column)], "")
+        documents_csv = documents_to_csv(report).splitlines()
+        header = documents_csv[0].split(",")
+        self.assertEqual(documents_csv[1].split(",")[header.index("top_p")], "")
         table = format_report(report)
-        self.assertIn("prompted/ocr/m T=- max=-", table)
+        self.assertIn("prompted/ocr/m T=? max=? p=? effort=?", table)
+
+    def test_parameters_not_sent_show_a_dash(self):
+        store = populated_store()
+        unsent = make_run(
+            "unsent", "2026-12-08T11:00:00", temperature=None, reasoning_effort="high"
+        )
+        store.save_run(unsent)
+        report = BenchmarkService(store, GROUND_TRUTH, excluded_dois={X}).benchmark(["unsent"])
+        for text in (rows_to_csv(report), documents_to_csv(report)):
+            lines = text.splitlines()
+            header = lines[0].split(",")
+            first = lines[1].split(",")
+            self.assertEqual(
+                [first[header.index(c)] for c in ("temperature", "max_tokens", "top_p")],
+                ["–", "2048", "–"],
+            )
+            self.assertEqual(first[header.index("reasoning_effort")], "high")
+        table = format_report(report)
+        self.assertIn("prompted/ocr/m T=– max=2048 p=– effort=high", table)
 
     def test_csv_and_table(self):
         rows_csv = rows_to_csv(self.report).splitlines()
         self.assertTrue(
-            rows_csv[0].startswith("run_id,method,rendition,model,temperature,max_tokens,settings")
+            rows_csv[0].startswith(
+                "run_id,method,rendition,model,temperature,max_tokens,top_p,reasoning_effort,"
+                "settings"
+            )
         )
         documents_csv = documents_to_csv(self.report).splitlines()
         self.assertTrue(
-            documents_csv[0].startswith("run_id,method,rendition,model,temperature,max_tokens,")
+            documents_csv[0].startswith(
+                "run_id,method,rendition,model,temperature,max_tokens,top_p,reasoning_effort,"
+            )
         )
-        self.assertIn(",0.0,2048,", documents_csv[1])
+        self.assertIn(",0.0,2048,–,–,", documents_csv[1])
         self.assertEqual(len(rows_csv), 1 + 3)
         self.assertEqual(len(documents_to_csv(self.report).splitlines()), 1 + 9)
         table = format_report(self.report)
-        self.assertIn("prompted/ocr/m T=0.0 max=2048", table)
-        self.assertIn("method/rendition/model T max", table.splitlines()[0])
+        self.assertIn("prompted/ocr/m T=0.0 max=2048 p=– effort=–", table)
+        self.assertIn("method/rendition/model T max p effort", table.splitlines()[0])
         self.assertIn("excluded (few-shot sources): 10.1000/example", table)
 
 

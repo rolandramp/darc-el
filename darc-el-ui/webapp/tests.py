@@ -1138,6 +1138,17 @@ class RunsTableTest(SimpleTestCase):
         rows = self.page(runs).context["runs_shown"]
         self.assertEqual([row["latest"] for row in rows], [True, True])
 
+    def test_latest_is_per_top_p_and_reasoning_effort_too(self):
+        runs = [
+            scoped_run("g1", "ground_truth", "2026-12-08T10:00:00+00:00", max_tokens=2048),
+            scoped_run("g2", "ground_truth", "2026-12-09T10:00:00+00:00", max_tokens=2048, top_p=0.9),
+            scoped_run(
+                "g3", "ground_truth", "2026-12-10T10:00:00+00:00", max_tokens=2048, reasoning_effort="high"
+            ),
+        ]
+        rows = self.page(runs).context["runs_shown"]
+        self.assertEqual([row["latest"] for row in rows], [True, True, True])
+
     def test_the_scope_filter_shows_the_runs_of_one_scope(self):
         runs = [
             scoped_run("g1", "ground_truth"),

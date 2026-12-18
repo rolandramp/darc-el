@@ -182,8 +182,11 @@ class PipelineCliOutputTest(PipelineFixture):
         self.assertEqual(code, 0, output)
         self.assertTrue(output.startswith(CLI_OUTPUT), output)
         rest = output[len(CLI_OUTPUT) :]
-        self.assertRegex(rest, r"^\nmethod/rendition/model T max +property")
-        self.assertIn("\nprompted/ocr/m T=0.0 max=2048  overpotential          2    0  1.00", rest)
+        self.assertRegex(rest, r"^\nmethod/rendition/model T max p effort +property")
+        self.assertIn(
+            "\nprompted/ocr/m T=0.0 max=2048 p=– effort=–  overpotential          2    0  1.00",
+            rest,
+        )
         self.assertIn("\n\nNo PDF for: 10.1000/no-pdf\n", rest)
         self.assertRegex(
             rest, r"\n\npipeline [0-9a-f]{12}: completed\. Report: .*pipeline_[0-9a-f]{12}\.json\n$"

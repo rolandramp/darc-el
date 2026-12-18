@@ -414,7 +414,8 @@ python src/analyze_cli.py run --method retrieval --rendition ocr \
 # index Rendition Chunks ahead of time (runs also index missing Documents themselves)
 python src/analyze_cli.py index --rendition ocr --embed-base-url http://localhost:8201
 
-# score the newest completed run per method x Rendition x model x temperature x max_tokens
+# score the newest completed run per method x Rendition x model x Model Parameters
+# (temperature, max_tokens, top_p, reasoning_effort)
 python src/analyze_cli.py benchmark --latest
 
 # everything: PDFs -> Markdown -> Chunks -> 4 runs -> Benchmark

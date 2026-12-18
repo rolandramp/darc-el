@@ -1,7 +1,10 @@
 """Benchmark: score the Property Findings of Analysis Runs against the Ground Truth.
 
-Runs are grouped by method x Rendition x model x temperature x max_tokens; runs stored
-before temperature and max_tokens were recorded form their own group with empty values.
+Runs are grouped by method x Rendition x model x temperature x max_tokens x top_p x
+reasoning_effort. Runs stored before the Model Parameters were recorded (max_tokens None) form
+their own group, with every parameter "not recorded". Otherwise a None temperature, top_p or
+reasoning_effort was not sent, so runs stored before top_p and reasoning_effort existed group
+with new runs that do not send them (ADR 0007).
 
 Per run x Property, over the scored Documents (in the run and in the Ground Truth,
 minus few-shot example sources):
@@ -23,6 +26,7 @@ from datetime import datetime, timezone
 
 from analysis import AnalysisRun, AnalysisStore, StoredFinding
 from ground_truth import ExpectedFinding, GroundTruth
+from infra.llm import ReasoningEffort
 from pydantic import BaseModel, Field
 from vocabulary import Property, Quantity
 
@@ -56,10 +60,17 @@ class DocumentScore(BaseModel):
     rendition: str
     model: str
     temperature: float | None = Field(
-        default=None, description="None for runs stored before temperature was recorded."
+        default=None,
+        description="None when not sent, or for runs stored before it was recorded.",
     )
     max_tokens: int | None = Field(
         default=None, description="None for runs stored before max_tokens was recorded."
+    )
+    top_p: float | None = Field(
+        default=None, description="None when not sent, or for runs stored before top_p."
+    )
+    reasoning_effort: ReasoningEffort | None = Field(
+        default=None, description="None when not sent, or for runs stored before reasoning_effort."
     )
     property: Property
     doi: str
@@ -83,10 +94,17 @@ class BenchmarkRow(BaseModel):
     rendition: str
     model: str
     temperature: float | None = Field(
-        default=None, description="None for runs stored before temperature was recorded."
+        default=None,
+        description="None when not sent, or for runs stored before it was recorded.",
     )
     max_tokens: int | None = Field(
         default=None, description="None for runs stored before max_tokens was recorded."
+    )
+    top_p: float | None = Field(
+        default=None, description="None when not sent, or for runs stored before top_p."
+    )
+    reasoning_effort: ReasoningEffort | None = Field(
+        default=None, description="None when not sent, or for runs stored before reasoning_effort."
     )
     settings: str
     prompt_version: str
@@ -138,6 +156,8 @@ def score_document(
         model=run.model,
         temperature=run.temperature,
         max_tokens=run.max_tokens,
+        top_p=run.top_p,
+        reasoning_effort=run.reasoning_effort,
         property=prop,
         doi=doi,
         status="scored" if expected.known else "no_ground_truth",
@@ -185,6 +205,8 @@ def summarize(
         model=run.model,
         temperature=run.temperature,
         max_tokens=run.max_tokens,
+        top_p=run.top_p,
+        reasoning_effort=run.reasoning_effort,
         settings=run.settings,
         prompt_version=run.prompt_versions.get(prop, ""),
         property=prop,
@@ -231,11 +253,16 @@ class BenchmarkService:
         self.excluded_dois = excluded_dois or set()
 
     def latest_run_ids(self) -> list[str]:
-        """The newest completed run per method x Rendition x model x temperature x max_tokens.
+        """The newest completed run per method x Rendition x model x temperature x max_tokens
+        x top_p x reasoning_effort.
 
-        Runs stored before the Model Parameters were recorded (None) form their own group.
+        Runs stored before the Model Parameters were recorded (None) form their own group; a
+        None top_p or reasoning_effort is "not sent", whether the run predates them or not.
         """
-        chosen: dict[tuple[str, str, str, float | None, int | None], str] = {}
+        chosen: dict[
+            tuple[str, str, str, float | None, int | None, float | None, ReasoningEffort | None],
+            str,
+        ] = {}
         for run in self.store.list_runs():  # newest first
             group = (
                 run.method.value,
@@ -243,6 +270,8 @@ class BenchmarkService:
                 run.model,
                 run.temperature,
                 run.max_tokens,
+                run.top_p,
+                run.reasoning_effort,
             )
             if run.state == "completed" and group not in chosen:
                 chosen[group] = run.id

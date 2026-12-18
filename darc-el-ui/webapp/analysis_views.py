@@ -222,9 +222,9 @@ def runs_table(
     """The rows the runs table shows for the scope filter, in the backend's order.
 
     Among the shown runs, the newest completed one per method x Rendition x model x
-    temperature x max_tokens is marked latest, as the backend's Benchmark groups them. The
-    ticked runs (those just posted) stay ticked; with select_latest the latest runs are ticked
-    instead.
+    temperature x max_tokens x top_p x reasoning_effort is marked latest, as the backend's
+    Benchmark groups them. The ticked runs (those just posted) stay ticked; with select_latest
+    the latest runs are ticked instead.
     """
     ticked = set(ticked)
     shown = [run for run in runs if scope == "all" or run.get("scope") == scope]
@@ -236,6 +236,8 @@ def runs_table(
             run.get("model"),
             run.get("temperature"),
             run.get("max_tokens"),
+            run.get("top_p"),
+            run.get("reasoning_effort"),
         )
         if run.get("state") == "completed" and group not in latest:
             latest[group] = run["id"]
