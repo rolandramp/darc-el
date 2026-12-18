@@ -157,6 +157,23 @@ class ReportingMatrixTest(unittest.TestCase):
         self.assertEqual(len(rows), 3)
         self.assertEqual(rows[0]["stability:prompted:ocr"], "unverified")
 
+    def test_rows_are_the_documents_of_a_custom_run(self):
+        custom = make_run("x", scope="custom", dois=[B])
+        matrix = reporting_matrix([(custom, [])], [A, B, C], set(), set())
+        self.assertEqual([row["doi"] for row in matrix.rows], [B])
+
+    def test_rows_are_the_documents_of_a_ground_truth_run(self):
+        gt = make_run("g", scope="ground_truth", dois=[A])
+        matrix = reporting_matrix([(gt, [])], [A, B, C], {A}, set())
+        self.assertEqual([row["doi"] for row in matrix.rows], [A])
+
+    def test_a_corpus_run_adds_the_whole_corpus_and_deleted_documents_stay(self):
+        custom = make_run("x", scope="custom", dois=[B])
+        corpus = make_run("c", dois=[A])
+        matrix = reporting_matrix([(custom, []), (corpus, [])], [A, C], set(), set())
+        # B is no longer in the Corpus but was analysed, so it stays.
+        self.assertEqual([row["doi"] for row in matrix.rows], [A, B, C])
+
     def test_labels_name_the_model_or_run_when_needed(self):
         other_model = make_run("o", model="big")
         matrix = reporting_matrix(

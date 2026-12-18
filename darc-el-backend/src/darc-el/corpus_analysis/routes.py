@@ -61,7 +61,8 @@ class CorpusExportRequest(BaseModel):
     description=(
         "`?format=findings.csv`: the Property Findings of all chosen runs, one row per value, "
         "with in_ground_truth and few_shot_example flags. `?format=matrix.csv` (or `matrix` for "
-        "JSON): the Reporting Matrix, one row per Document and one column per Property x run, "
+        "JSON): the Reporting Matrix, one row per Document of the chosen runs (the whole Corpus "
+        "if one of them has scope `corpus`) and one column per Property x run, "
         "each cell yes, unverified (Reported, evidence not Verified), no, failed, or empty (not "
         "analysed)."
     ),

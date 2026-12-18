@@ -100,7 +100,10 @@ def reporting_matrix(
     ground_truth: set[str],
     few_shot: set[str],
 ) -> ReportingMatrix:
-    """One row per Document (the Corpus, plus any analysed Document since deleted)."""
+    """One row per Document of the runs, plus the whole Corpus if one has scope corpus.
+
+    A Document analysed but since deleted from the Corpus keeps its row.
+    """
     labels = _run_labels([run for run, _ in runs])
     properties = [prop for prop in Property if any(prop in run.properties for run, _ in runs)]
     cell_columns = [
@@ -116,7 +119,9 @@ def reporting_matrix(
         run.id: {(o.doi, o.property) for o in run.outcomes if o.status == "failed"}
         for run, _ in runs
     }
-    dois = set(corpus_dois)
+    dois: set[str] = set()
+    if any(run.scope == "corpus" for run, _ in runs):
+        dois.update(corpus_dois)
     for run, _ in runs:
         dois.update(run.dois)
 
