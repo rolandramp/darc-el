@@ -8,7 +8,13 @@ from types import SimpleNamespace
 from typing import Any
 
 # Model Parameters for tests, as a registry entry would give them.
-CHAT_PARAMETERS: dict[str, Any] = {"temperature": 0.0, "max_tokens": 2048, "use_json_schema": True}
+CHAT_PARAMETERS: dict[str, Any] = {
+    "temperature": 0.0,
+    "max_tokens": 2048,
+    "use_json_schema": True,
+    "top_p": None,
+    "reasoning_effort": None,
+}
 OCR_PARAMETERS: dict[str, Any] = {
     "temperature": 0.0,
     "max_tokens": 16384,
@@ -195,12 +201,24 @@ def parameter_registry(**models):
             "chat-a": {
                 "provider": "local",
                 "role": "chat",
-                "parameters": {"temperature": 0.3, "max_tokens": 777, "use_json_schema": False},
+                "parameters": {
+                    "temperature": 0.3,
+                    "max_tokens": 777,
+                    "use_json_schema": False,
+                    "top_p": 0.8,
+                    "reasoning_effort": "high",
+                },
             },
             "chat-b": {
                 "provider": "local",
                 "role": "chat",
-                "parameters": {"temperature": 1.5, "max_tokens": 99, "use_json_schema": True},
+                "parameters": {
+                    "temperature": 1.5,
+                    "max_tokens": 99,
+                    "use_json_schema": True,
+                    "top_p": None,
+                    "reasoning_effort": None,
+                },
             },
             "bare": {"provider": "local"},
             "embed": {"provider": "local", "role": "embedding"},

@@ -18,7 +18,7 @@ from ground_truth import GroundTruth
 from infra.doi import normalize_doi
 from vocabulary import AnalysisMethod, Property, Rendition
 
-from .asker import AskError, PropertyAsker
+from .asker import NOT_GIVEN, AskError, PropertyAsker
 from .methods import MethodBuilder
 from .models import (
     AnalysisRun,
@@ -88,7 +88,8 @@ class AnalysisRunService:
             )
         # The effective Model Parameters: the override if given, else the registry value.
         asker = self.asker_factory(request.model).with_overrides(
-            request.temperature, request.max_tokens
+            temperature=NOT_GIVEN if request.temperature is None else request.temperature,
+            max_tokens=request.max_tokens,
         )
         run = AnalysisRun(
             id=uuid.uuid4().hex[:12],

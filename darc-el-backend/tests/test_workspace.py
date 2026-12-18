@@ -196,9 +196,12 @@ class LlmModelsTest(unittest.TestCase):
         payload = sent(models.asker(None))
         self.assertEqual((payload["model"], payload["temperature"], payload["max_tokens"]), ("chat-a", 0.3, 777))
         self.assertNotIn("response_format", payload)
+        self.assertEqual((payload["top_p"], payload["reasoning_effort"]), (0.8, "high"))
         payload = sent(models.asker("chat-b"))
         self.assertEqual((payload["temperature"], payload["max_tokens"]), (1.5, 99))
         self.assertIn("response_format", payload)
+        self.assertNotIn("top_p", payload)
+        self.assertNotIn("reasoning_effort", payload)
 
     def test_a_role_less_model_without_chat_parameters_is_refused(self):
         registry, _ = parameter_registry()
@@ -212,8 +215,10 @@ class LlmModelsTest(unittest.TestCase):
             models = LlmModels(lambda: registry, chat_url="http://localhost:1235/")
             payload = sent(models.asker(None))
             self.assertEqual((payload["model"], payload["temperature"], payload["max_tokens"]), ("chat-a", 0.3, 777))
+            self.assertEqual((payload["top_p"], payload["reasoning_effort"]), (0.8, "high"))
             payload = sent(models.asker("chat-b"))
             self.assertEqual((payload["model"], payload["max_tokens"]), ("chat-b", 99))
+            self.assertNotIn("top_p", payload)
         built.assert_called_once_with("http://localhost:1235/")
 
     def test_ocr_takes_the_registry_parameters_of_the_default_ocr_model(self):

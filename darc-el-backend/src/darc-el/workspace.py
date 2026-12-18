@@ -109,6 +109,8 @@ class LlmModels:
             temperature=parameters.temperature,
             max_tokens=parameters.max_tokens,
             use_json_schema=parameters.use_json_schema,
+            top_p=parameters.top_p,
+            reasoning_effort=parameters.reasoning_effort,
         )
 
     def embedder(self) -> Any:

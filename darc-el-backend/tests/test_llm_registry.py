@@ -17,7 +17,13 @@ from infra.llm_registry import LlmRegistryFile, parse_registry
 from infra.routes import router
 
 REPO_REGISTRY = Path(__file__).resolve().parents[2] / "config" / "llm_models.yaml"
-CHAT = {"temperature": 0.0, "max_tokens": 2048, "use_json_schema": True}
+CHAT = {
+    "temperature": 0.0,
+    "max_tokens": 2048,
+    "use_json_schema": True,
+    "top_p": None,
+    "reasoning_effort": None,
+}
 OCR = {"temperature": 0.0, "max_tokens": 16384, "request_timeout": 600}
 
 
@@ -153,6 +159,46 @@ class ModelParameterTests(unittest.TestCase):
         raw = registry()
         raw["models"]["local-chat"]["parameters"]["temperature"] = 2
         self.assertEqual(parse_registry(raw).chat_parameters("local-chat").temperature, 2)
+
+    def test_a_chat_model_missing_top_p_or_reasoning_effort_is_refused_naming_them(self):
+        raw = registry()
+        del raw["models"]["local-chat"]["parameters"]["top_p"]
+        del raw["models"]["local-chat"]["parameters"]["reasoning_effort"]
+        with self.assertRaisesRegex(
+            ValueError, r"model 'local-chat' lacks the parameters top_p, reasoning_effort"
+        ):
+            parse_registry(raw)
+
+    def test_nullable_chat_parameters_accept_an_explicit_null(self):
+        raw = registry()
+        raw["models"]["local-chat"]["parameters"]["temperature"] = None
+        parameters = parse_registry(raw).chat_parameters("local-chat")
+        self.assertIsNone(parameters.temperature)
+        self.assertIsNone(parameters.top_p)
+        self.assertIsNone(parameters.reasoning_effort)
+
+    def test_top_p_and_reasoning_effort_values(self):
+        raw = registry()
+        raw["models"]["local-chat"]["parameters"] |= {"top_p": 1, "reasoning_effort": "xhigh"}
+        parameters = parse_registry(raw).chat_parameters("local-chat")
+        self.assertEqual((parameters.top_p, parameters.reasoning_effort), (1, "xhigh"))
+        for key, value in (("top_p", 0), ("top_p", 1.01), ("reasoning_effort", "extreme")):
+            raw = registry()
+            raw["models"]["local-chat"]["parameters"][key] = value
+            with self.assertRaisesRegex(ValueError, key, msg=f"{key}={value}"):
+                parse_registry(raw)
+
+    def test_ocr_refuses_top_p_and_reasoning_effort_and_a_null_temperature(self):
+        for extra in ({"top_p": 0.9}, {"reasoning_effort": "low"}):
+            raw = registry()
+            raw["models"]["ocr"] = {"provider": "local", "role": "ocr", "parameters": OCR | extra}
+            key = next(iter(extra))
+            with self.assertRaisesRegex(ValueError, f"{key}: Extra inputs are not permitted"):
+                parse_registry(raw)
+        raw = registry()
+        raw["models"]["ocr"] = {"provider": "local", "role": "ocr", "parameters": OCR | {"temperature": None}}
+        with self.assertRaisesRegex(ValueError, "temperature"):
+            parse_registry(raw)
 
     def test_a_role_less_model_has_parameters_only_if_it_declares_them(self):
         raw = registry()
@@ -402,6 +448,29 @@ class RegistryRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(self.app.state.llm_client_service.default_model, "new-chat")
         self.assertEqual(response.json()["registry"]["models"]["new-chat"]["parameters"], CHAT)
+
+    def test_a_save_keeps_top_p_reasoning_effort_and_a_null_temperature(self):
+        payload = self.client.get("/llm/registry").json()
+        raw = payload["registry"]
+        set_values = {"temperature": None, "top_p": 0.9, "reasoning_effort": "low"}
+        raw["models"]["local-chat"]["parameters"] |= set_values
+        response = self.client.put(
+            "/llm/registry", json={"registry": raw, "base_revision": payload["revision"]}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        saved = self.client.get("/llm/registry").json()["registry"]["models"]["local-chat"]
+        self.assertEqual(saved["parameters"], CHAT | set_values)
+        self.assertEqual(self.file.load().chat_parameters("local-chat").model_dump(), CHAT | set_values)
+
+    def test_a_save_missing_top_p_is_refused(self):
+        payload = self.client.get("/llm/registry").json()
+        raw = payload["registry"]
+        del raw["models"]["local-chat"]["parameters"]["top_p"]
+        response = self.client.put(
+            "/llm/registry", json={"registry": raw, "base_revision": payload["revision"]}
+        )
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn("model 'local-chat' lacks the parameters top_p", response.text)
 
     def test_a_save_with_bad_parameters_is_refused(self):
         payload = self.client.get("/llm/registry").json()

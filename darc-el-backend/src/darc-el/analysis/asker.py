@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import re
+from enum import Enum
 from typing import Any
 
 from infra.completion_text import extract_completion_text, extract_finish_reason
+from infra.llm import ReasoningEffort
 from pydantic import ValidationError
 from vocabulary import PROPERTY_QUANTITIES, Property
 
@@ -131,11 +133,22 @@ def parse_answer(raw: str, prop: Property) -> PropertyAnswer:
     return answer
 
 
+class _NotGiven(Enum):
+    """The default of an override that was not given, as distinct from None ("not sent")."""
+
+    NOT_GIVEN = "not given"
+
+
+NOT_GIVEN = _NotGiven.NOT_GIVEN
+
+
 class PropertyAsker:
     """Sends one Prompt Set + one text to an OpenAI-compatible chat client.
 
-    `temperature`, `max_tokens` and `use_json_schema` are the model's Model Parameters, from the
-    registry or a run's overrides; they have no defaults here (ADR 0006).
+    `temperature`, `max_tokens`, `use_json_schema`, `top_p` and `reasoning_effort` are the
+    model's Model Parameters, from the registry or a run's overrides; they have no defaults here
+    (ADR 0006). A `temperature`, `top_p` or `reasoning_effort` of None is not sent, so the
+    provider's default applies (ADR 0007).
     """
 
     def __init__(
@@ -143,9 +156,11 @@ class PropertyAsker:
         client: Any,
         model: str,
         *,
-        temperature: float,
+        temperature: float | None,
         max_tokens: int,
         use_json_schema: bool,
+        top_p: float | None,
+        reasoning_effort: ReasoningEffort | None,
         retries: int = 1,
     ) -> None:
         self.client = client
@@ -153,18 +168,29 @@ class PropertyAsker:
         self.temperature = temperature
         self.max_tokens = max_tokens
         self.use_json_schema = use_json_schema
+        self.top_p = top_p
+        self.reasoning_effort = reasoning_effort
         self.retries = retries
 
     def with_overrides(
-        self, temperature: float | None = None, max_tokens: int | None = None
+        self,
+        temperature: float | None | _NotGiven = NOT_GIVEN,
+        max_tokens: int | None = None,
+        top_p: float | None | _NotGiven = NOT_GIVEN,
+        reasoning_effort: ReasoningEffort | None | _NotGiven = NOT_GIVEN,
     ) -> "PropertyAsker":
-        """A new asker with the run's overrides; a value not given keeps this asker's."""
+        """A new asker with the run's overrides; a value not given keeps this asker's. For the
+        nullable parameters None is an override to "not sent"; `max_tokens=None` is no override."""
         return PropertyAsker(
             self.client,
             self.model,
-            temperature=self.temperature if temperature is None else temperature,
+            temperature=self.temperature if temperature is NOT_GIVEN else temperature,
             max_tokens=self.max_tokens if max_tokens is None else max_tokens,
             use_json_schema=self.use_json_schema,
+            top_p=self.top_p if top_p is NOT_GIVEN else top_p,
+            reasoning_effort=(
+                self.reasoning_effort if reasoning_effort is NOT_GIVEN else reasoning_effort
+            ),
             retries=self.retries,
         )
 
@@ -205,9 +231,15 @@ class PropertyAsker:
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
-            "temperature": self.temperature,
             "max_tokens": max_tokens,
         }
+        # A None parameter is not sent: the provider's default applies.
+        nullable_parameters = {
+            "temperature": self.temperature,
+            "top_p": self.top_p,
+            "reasoning_effort": self.reasoning_effort,
+        }
+        payload.update({key: value for key, value in nullable_parameters.items() if value is not None})
         if self.use_json_schema:
             payload["response_format"] = {
                 "type": "json_schema",

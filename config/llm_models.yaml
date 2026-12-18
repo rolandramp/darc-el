@@ -36,6 +36,8 @@ models:
       temperature: 0.0
       max_tokens: 2048
       use_json_schema: true
+      top_p: null
+      reasoning_effort: null
   nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0:
     provider: llama_cpp_embed
     role: embedding
@@ -53,6 +55,8 @@ models:
       temperature: 0.0
       max_tokens: 2048
       use_json_schema: true
+      top_p: null
+      reasoning_effort: null
   nomic-embed-text:
     provider: ollama
     role: embedding
@@ -63,6 +67,8 @@ models:
       temperature: 0.0
       max_tokens: 2048
       use_json_schema: true
+      top_p: null
+      reasoning_effort: null
   z-ai/glm-5.3:free:
     provider: openrouter
     role: chat
@@ -70,6 +76,8 @@ models:
       temperature: 0.0
       max_tokens: 2048
       use_json_schema: true
+      top_p: null
+      reasoning_effort: null
   mistralai/mistral-5-flash:
     provider: openrouter
     role: chat
@@ -77,3 +85,5 @@ models:
       temperature: 0.0
       max_tokens: 2048
       use_json_schema: true
+      top_p: null
+      reasoning_effort: null

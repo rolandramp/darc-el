@@ -130,6 +130,29 @@ class PropertyAskerTest(unittest.TestCase):
         self.assertEqual((payload["temperature"], payload["max_tokens"]), (0.7, 321))
         self.assertEqual(payload["response_format"]["type"], "json_schema")
 
+    def test_a_null_parameter_is_not_sent(self):
+        for key in ("temperature", "top_p", "reasoning_effort"):
+            client = FakeChatClient(lambda messages, n: GOOD)
+            asker(client, **{key: None}).ask(OVERPOTENTIAL, "text")
+            self.assertNotIn(key, client.calls[0], key)
+
+    def test_top_p_and_reasoning_effort_are_sent_as_top_level_fields(self):
+        client = FakeChatClient(lambda messages, n: GOOD)
+        asker(client, top_p=0.9, reasoning_effort="high").ask(OVERPOTENTIAL, "text")
+        payload = client.calls[0]
+        self.assertEqual((payload["top_p"], payload["reasoning_effort"]), (0.9, "high"))
+        self.assertEqual(payload["temperature"], 0.0)
+
+    def test_overrides_can_set_a_parameter_to_not_sent(self):
+        base = asker(FakeChatClient(lambda messages, n: GOOD), temperature=0.7, top_p=0.9, reasoning_effort="low")
+        unchanged = base.with_overrides()
+        self.assertEqual((unchanged.temperature, unchanged.top_p, unchanged.reasoning_effort), (0.7, 0.9, "low"))
+        cleared = base.with_overrides(temperature=None, top_p=None, reasoning_effort=None)
+        self.assertEqual((cleared.temperature, cleared.top_p, cleared.reasoning_effort), (None, None, None))
+        changed = base.with_overrides(top_p=0.5, reasoning_effort="max", max_tokens=10)
+        self.assertEqual((changed.top_p, changed.reasoning_effort, changed.max_tokens), (0.5, "max", 10))
+        self.assertEqual(base.with_overrides(max_tokens=None).max_tokens, base.max_tokens)
+
     def test_json_schema_can_be_switched_off(self):
         client = FakeChatClient(lambda messages, n: GOOD)
         asker(client, use_json_schema=False).ask(OVERPOTENTIAL, "text")

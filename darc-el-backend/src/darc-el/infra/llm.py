@@ -10,7 +10,8 @@ A Provider that needs a key and has none is not configured: it is never called.
 
 Each chat and OCR model declares its Model Parameters in a `parameters:` block whose keys depend
 on its role. The registry is the only place these values live: the code holds no defaults, so a
-chat or OCR model without all of its parameters makes the registry invalid (ADR 0006).
+chat or OCR model without all of its parameters makes the registry invalid (ADR 0006). A chat
+model's `temperature`, `top_p` and `reasoning_effort` may be null, "not sent" (ADR 0007).
 """
 
 from __future__ import annotations
@@ -114,15 +115,27 @@ def validation_message(exc: ValidationError, prefix: str = "") -> str:
     return "; ".join(parts)
 
 
+ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+
+
 class ChatParameters(BaseModel):
-    """The Model Parameters of a chat model."""
+    """The Model Parameters of a chat model.
+
+    `temperature`, `top_p` and `reasoning_effort` may be null, which means "not sent": the
+    field is left out of the request and the provider's default applies (ADR 0007). The keys
+    are still required: a null must be written down.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
-    temperature: float = Field(ge=0.0, le=2.0)
+    temperature: float | None = Field(ge=0.0, le=2.0)
     max_tokens: int = Field(ge=1)
     use_json_schema: bool = Field(
         description="Whether to send the answer's JSON schema as response_format."
+    )
+    top_p: float | None = Field(gt=0.0, le=1.0)
+    reasoning_effort: ReasoningEffort | None = Field(
+        description="Which values a model accepts is left to its provider."
     )
 
 
