@@ -4,6 +4,8 @@ A Document is a PDF in the backend's data folder, named after its DOI. For each
 Rendition (pypdf, OCR) the page shows whether Text Extraction wrote it and whether
 it is indexed, and lets the user upload PDFs, delete Documents and start Text
 Extraction or Indexing, one Document at a time or for every Document that needs it.
+It also counts, per Rendition, the Documents extracted and indexed, and lists the
+Documents not ready (failed Text Extraction, failed or Stale Indexing) with Delete.
 Only one backend job runs at a time; the page reloads while one does.
 
 The page also manages the Ground Truth workbook: upload or replace it, download it,
@@ -55,6 +57,8 @@ INDEXING_LABELS = {
 }
 # Indexing states that "Index all that need it" works on.
 NEEDS_INDEXING = {"not_indexed", "failed", "stale"}
+# Indexing states that keep a Document out of Analysis Runs until fixed.
+NOT_READY_INDEXING = {"failed", "stale"}
 
 
 def _doi_path(doi: str) -> str:
@@ -261,6 +265,42 @@ def _handle_post(request) -> None:
 # -- page -------------------------------------------------------------------
 
 
+def _readiness(
+    documents: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Per Rendition, how many Documents are extracted and indexed; and every Document not ready.
+
+    The same as the backend's GET /corpus readiness and problems, taken from the listing the page
+    already has. A Rendition never extracted is not a problem; a failed or Stale one is.
+    """
+    counts = {key: {"label": label, "extracted": 0, "indexed": 0} for key, label in RENDITIONS}
+    problems = []
+    for document in documents:
+        for key, label in RENDITIONS:
+            extraction = document["renditions"][key]["extraction"]
+            indexing = document["renditions"][key]["indexing"]
+            if extraction["state"] == "exists":
+                counts[key]["extracted"] += 1
+            elif extraction["state"] == "failed":
+                problems.append(_problem(document["doi"], label, "extraction", extraction))
+                continue
+            if indexing["state"] == "indexed":
+                counts[key]["indexed"] += 1
+            elif indexing["state"] in NOT_READY_INDEXING:
+                problems.append(_problem(document["doi"], label, "indexing", indexing))
+    return list(counts.values()), problems
+
+
+def _problem(doi: str, rendition: str, stage: str, stage_status: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "doi": doi,
+        "rendition": rendition,
+        "stage": stage,
+        "state": stage_status["state"],
+        "error": stage_status.get("error"),
+    }
+
+
 def _cells(
     document: dict[str, Any], busy: str | None, health: dict[str, ServiceHealth]
 ) -> list[dict[str, Any]]:
@@ -316,6 +356,7 @@ def document_page(request):
 
     documents = (listing or {}).get("documents", [])
     rows = [{**document, "cells": _cells(document, busy, health)} for document in documents]
+    readiness, not_ready = _readiness(documents)
     pending = []
     for key, label in RENDITIONS:
         to_extract = sum(
@@ -352,6 +393,8 @@ def document_page(request):
         "renditions": RENDITIONS,
         "rows": rows,
         "pending": pending,
+        "readiness": readiness,
+        "not_ready": not_ready,
         "documents_error": documents_error,
         "ground_truth": ground_truth,
         "ground_truth_error": ground_truth_error,

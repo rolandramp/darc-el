@@ -185,6 +185,62 @@
     </div>
 </section>
 
+{% if rows %}
+<section class="card spaced">
+    <div class="title-row">
+        <span>Readiness</span>
+        <span class="pill">{{ rows|length }} Documents</span>
+    </div>
+    <div class="kv-list">
+        {% for ready in readiness %}
+        <div class="kv-item">
+            <span class="kv-key">{{ ready.label }}</span>
+            <span class="kv-value">{{ ready.extracted }} extracted · {{ ready.indexed }} indexed</span>
+        </div>
+        {% endfor %}
+    </div>
+    {% if index_error %}<p class="note">Indexing states unknown: {{ index_error }}</p>{% endif %}
+</section>
+{% endif %}
+
+{% if not_ready %}
+<section class="card spaced">
+    <div class="title-row">
+        <span>Documents not ready</span>
+        <span class="pill">{{ not_ready|length }}</span>
+    </div>
+    <p class="note">
+        These Documents get no Property Findings for that Rendition until the problem is fixed: re-extract or
+        re-index them in the table below, or delete them.
+    </p>
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead><tr><th>DOI</th><th>Rendition</th><th>Stage</th><th>State</th><th>Reason</th><th><span class="sr-only">Actions</span></th></tr></thead>
+            <tbody>
+                {% for problem in not_ready %}
+                <tr>
+                    <td class="nowrap">{{ problem.doi }}</td>
+                    <td>{{ problem.rendition }}</td>
+                    <td>{{ problem.stage }}</td>
+                    <td><span class="status-badge {% if problem.state == 'failed' %}status-fail{% else %}status-warn{% endif %}">{{ problem.state }}</span></td>
+                    <td class="wrap">{{ problem.error|default:"-" }}</td>
+                    <td>
+                        <form method="post" class="inline-form"
+                              onsubmit="return confirm('Delete {{ problem.doi|escapejs }}? This removes its PDF, Markdown Renditions and Chunks. Its Property Findings are kept.');">
+                            {% csrf_token %}
+                            <input type="hidden" name="action" value="delete">
+                            <input type="hidden" name="doi" value="{{ problem.doi }}">
+                            <button class="btn btn-danger btn-small" type="submit" {% if busy %}disabled title="{{ busy }} is running"{% endif %}>Delete</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endif %}
+
 <section class="card spaced">
     <div class="title-row">
         <span>Documents ({{ rows|length }})</span>

@@ -365,6 +365,44 @@ class DocumentPageTest(SimpleTestCase):
         self.assertIn(reverse("rendition", args=["pypdf", DOI_A]), content)
         self.assertNotIn('http-equiv="refresh"', content)
 
+    def test_shows_readiness_per_rendition_without_calling_corpus(self):
+        self.backend()
+        response = self.client.get(reverse("document"))
+        self.assertContains(response, "2 extracted · 1 indexed")
+        self.assertContains(response, "0 extracted · 0 indexed")
+        self.assertNotIn(("GET", "/corpus"), [(m, p) for m, p, _ in self.calls])
+
+    def test_lists_documents_not_ready_with_delete(self):
+        failed = corpus_document(DOI_B, pypdf=("exists", "stale"), ocr=("failed", "not_indexed"))
+        failed["renditions"]["ocr"]["extraction"]["error"] = "OCR server timed out"
+        listing = {"documents": [corpus_document(DOI_A), failed], "count": 2, "index_error": None}
+        self.backend({("GET", "/documents"): (200, listing)})
+        content = self.client.get(reverse("document")).content.decode()
+        self.assertIn("Documents not ready", content)
+        not_ready = content.split("Documents not ready", 1)[1]
+        self.assertIn("OCR server timed out", not_ready)
+        self.assertEqual(not_ready.count(f'<td class="nowrap">{DOI_B}</td>'), 2)
+        self.assertNotIn(f'<td class="nowrap">{DOI_A}</td>', not_ready.split("</table>")[0])
+        self.assertIn('name="action" value="delete"', not_ready)
+
+    def test_failed_extraction_is_not_counted_as_indexed_and_failed_indexing_is_listed(self):
+        document = corpus_document(DOI_A, pypdf=("exists", "failed"), ocr=("failed", "indexed"))
+        document["renditions"]["pypdf"]["indexing"]["error"] = "Neo4j write failed"
+        listing = {"documents": [document], "count": 1, "index_error": "Neo4j is down"}
+        self.backend({("GET", "/documents"): (200, listing)})
+        content = self.client.get(reverse("document")).content.decode()
+        readiness, not_ready = content.split("Documents not ready", 1)
+        self.assertIn("1 extracted · 0 indexed", readiness)
+        self.assertIn("0 extracted · 0 indexed", readiness)
+        self.assertIn("Indexing states unknown: Neo4j is down", readiness)
+        self.assertIn("Neo4j write failed", not_ready)
+        self.assertIn("<td>indexing</td>", not_ready)
+        self.assertIn("<td>extraction</td>", not_ready)
+
+    def test_no_documents_not_ready_card_when_all_are_fine(self):
+        self.backend({("GET", "/documents"): (200, {"documents": [corpus_document(DOI_A)]})})
+        self.assertNotContains(self.client.get(reverse("document")), "Documents not ready")
+
     def test_ocr_actions_are_disabled_when_the_ocr_server_is_down(self):
         self.backend(health_state="not running")
         content = self.client.get(reverse("document")).content.decode()
