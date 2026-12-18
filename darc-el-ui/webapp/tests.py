@@ -1266,7 +1266,9 @@ class RunsTableTest(SimpleTestCase):
         )
 
 
-CHAT_PARAMETERS = {"temperature": 0.0, "max_tokens": 2048, "use_json_schema": True}
+CHAT_PARAMETERS = {
+    "temperature": 0.0, "max_tokens": 2048, "use_json_schema": True, "top_p": None, "reasoning_effort": None,
+}
 OCR_PARAMETERS = {"temperature": 0.0, "max_tokens": 16384, "request_timeout": 600.0}
 REGISTRY = {
     "default_model": "local-chat",
@@ -1390,6 +1392,7 @@ class ModelsPageTest(SimpleTestCase):
         self.post(
             action="add_models", provider="local", listed=["fresh-model"], manual="typed-one, typed-two",
             role="chat", temperature="0", max_tokens="2048", use_json_schema="on",
+            top_p_not_sent="on", reasoning_effort="",
         )
         models = self.saved_registry()["models"]
         for name in ("fresh-model", "typed-one", "typed-two"):
@@ -1420,6 +1423,113 @@ class ModelsPageTest(SimpleTestCase):
         )
         self.assertContains(response, "Saved cloud-chat")
 
+    def test_a_chat_model_saves_top_p_and_reasoning_effort(self):
+        self.backend()
+        self.post(
+            action="save_model", model="cloud-chat", role="chat",
+            temperature="0.7", max_tokens="8192", top_p="0.9", reasoning_effort="high",
+        )
+        self.assertEqual(
+            self.saved_registry()["models"]["cloud-chat"]["parameters"],
+            {"temperature": 0.7, "max_tokens": 8192, "use_json_schema": False,
+             "top_p": 0.9, "reasoning_effort": "high"},
+        )
+
+    def test_not_sent_saves_null(self):
+        self.backend()
+        self.post(
+            action="save_model", model="cloud-chat", role="chat",
+            temperature="", temperature_not_sent="on", max_tokens="8192", max_tokens_not_sent="on",
+            top_p="", top_p_not_sent="on", reasoning_effort="", use_json_schema="on",
+        )
+        self.assertEqual(
+            self.saved_registry()["models"]["cloud-chat"]["parameters"],
+            {"temperature": None, "max_tokens": 8192, "use_json_schema": True,
+             "top_p": None, "reasoning_effort": None},
+        )
+
+    def page_with(self, **models):
+        """The Models page with some of the registry's models replaced."""
+        payload = json.loads(json.dumps(REGISTRY_PAYLOAD))
+        payload["registry"]["models"].update(models)
+        self.backend({("GET", "/llm/registry"): (200, payload)})
+        return self.client.get(reverse("models")).content.decode()
+
+    @staticmethod
+    def model_form(page, name):
+        return page.split(f'name="model" value="{name}"')[1].split("</form>")[0]
+
+    def test_a_chat_models_form_shows_its_values_and_not_sent_choices(self):
+        page = self.page_with(**{"cloud-chat": {
+            "provider": "cloud", "role": "chat",
+            "parameters": {**CHAT_PARAMETERS, "temperature": None, "top_p": 0.9, "reasoning_effort": "high"},
+        }})
+        form = self.model_form(page, "cloud-chat")
+        self.assertRegex(form, r'name="temperature_not_sent" checked')
+        self.assertNotRegex(form, r'name="temperature" value')
+        self.assertRegex(form, r'name="top_p" value="0.9" min="0" max="1" step="any"')
+        self.assertNotRegex(form, r'name="top_p_not_sent" checked')
+        self.assertRegex(form, r'<option value="high" selected>high</option>')
+        self.assertRegex(form, r'<option value="">not sent</option>')
+        for effort in ("none", "minimal", "low", "medium", "xhigh", "max"):
+            self.assertIn(f'<option value="{effort}">{effort}</option>', form)
+        # max_tokens and use_json_schema have no "not sent"
+        self.assertNotIn("max_tokens_not_sent", form)
+        self.assertNotIn("use_json_schema_not_sent", form)
+
+    def test_a_chat_model_with_null_values_shows_them_as_not_sent(self):
+        form = self.model_form(self.page_with(), "local-chat")
+        self.assertRegex(form, r'name="top_p_not_sent" checked')
+        self.assertRegex(form, r'<option value="" selected>not sent</option>')
+        self.assertRegex(form, r'name="temperature" value="0.0"')
+        self.assertNotRegex(form, r'name="temperature_not_sent" checked')
+
+    def test_new_and_ocr_forms_start_with_top_p_and_reasoning_effort_not_sent(self):
+        page = self.page_with()
+        # local-ocr's chat-only fields are hidden and disabled until its role is changed to chat
+        ocr_form = self.model_form(page, "local-ocr")
+        self.assertRegex(ocr_form, r'<input type="checkbox" name="top_p_not_sent" checked disabled>')
+        self.assertRegex(ocr_form, r'<select[^>]*name="reasoning_effort"[^>]*disabled>')
+        self.assertRegex(ocr_form, r'<option value="" selected>not sent</option>')
+        self.assertRegex(ocr_form, r'<input type="checkbox" name="temperature_not_sent" disabled>')
+        add_form = page.split('value="add_models"')[1].split("</form>")[0]
+        self.assertRegex(add_form, r'name="top_p_not_sent" checked>')
+        self.assertRegex(add_form, r'<option value="" selected>not sent</option>')
+        self.assertNotRegex(add_form, r'name="temperature_not_sent" checked')
+
+    def test_the_ocr_form_has_no_not_sent_choice(self):
+        self.backend()
+        self.post(
+            action="save_model", model="local-ocr", role="ocr", temperature="0", temperature_not_sent="on",
+            max_tokens="16384", request_timeout="600", top_p="0.5", top_p_not_sent="on", reasoning_effort="high",
+        )
+        self.assertEqual(
+            self.saved_registry()["models"]["local-ocr"]["parameters"],
+            {"temperature": 0.0, "max_tokens": 16384, "request_timeout": 600.0},
+        )
+
+    def test_a_value_with_not_sent_ticked_is_refused_before_sending(self):
+        self.backend()
+        response = self.post(
+            action="save_model", model="cloud-chat", role="chat", temperature="0", max_tokens="10",
+            top_p="0.9", top_p_not_sent="on", reasoning_effort="",
+        )
+        self.assertContains(response, "top_p is both set to 0.9 and ticked as not sent")
+        self.assertFalse(any(method == "PUT" for method, _, _ in self.calls))
+
+    def test_a_role_change_to_chat_saves_every_chat_key(self):
+        self.backend()
+        # what local-ocr's form sends once its role is changed to chat: the chat fields as it started
+        self.post(
+            action="save_model", model="local-ocr", role="chat", temperature="0", max_tokens="16384",
+            request_timeout="600", top_p="", top_p_not_sent="on", reasoning_effort="",
+        )
+        self.assertEqual(
+            self.saved_registry()["models"]["local-ocr"]["parameters"],
+            {"temperature": 0.0, "max_tokens": 16384, "use_json_schema": False,
+             "top_p": None, "reasoning_effort": None},
+        )
+
     def test_changing_the_role_takes_the_parameters_of_the_new_role(self):
         self.backend()
         self.post(
@@ -1447,7 +1557,11 @@ class ModelsPageTest(SimpleTestCase):
 
     def test_a_role_less_model_has_chat_parameters_or_none(self):
         self.backend()
-        self.post(action="save_model", model="cloud-chat", role="", temperature="", max_tokens="")
+        # the form's starting choices (top_p and reasoning_effort not sent) don't count as set
+        self.post(
+            action="save_model", model="cloud-chat", role="", temperature="", max_tokens="",
+            top_p_not_sent="on", reasoning_effort="",
+        )
         self.assertEqual(self.saved_registry()["models"]["cloud-chat"], {"provider": "cloud"})
         self.calls.clear()
         self.post(action="save_model", model="cloud-chat", role="", temperature="0.2", max_tokens="100", use_json_schema="on")
@@ -1464,6 +1578,9 @@ class ModelsPageTest(SimpleTestCase):
             {"temperature": "0", "max_tokens": "0"},
             {"temperature": "0", "max_tokens": "1.5"},
             {"temperature": "warm", "max_tokens": "10"},
+            {"temperature": "0", "max_tokens": "10", "top_p": "0"},
+            {"temperature": "0", "max_tokens": "10", "top_p": "1.1"},
+            {"temperature": "0", "max_tokens": "10", "reasoning_effort": "extreme"},
         ):
             response = self.post(action="save_model", model="cloud-chat", role="chat", **bad)
             self.assertContains(response, "Not saved")

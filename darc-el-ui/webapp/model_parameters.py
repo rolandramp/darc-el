@@ -23,6 +23,9 @@ FIELDS = {
 CHAT_OVERRIDES = ("temperature", "max_tokens")
 OCR_OVERRIDES = ("temperature", "max_tokens", "request_timeout")
 PREFILLED = "prefilled_"
+# The values the backend's ReasoningEffort allows; which of them a model accepts is left to the
+# Provider (spec decision 5).
+REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 
 
 def parse_number(post, key: str) -> float | int | None:
@@ -47,7 +50,24 @@ def parse_number(post, key: str) -> float | int | None:
         return int(value)
     if key == "request_timeout" and value <= 0:
         raise ValueError("request_timeout must be more than 0 seconds.")
+    if key == "top_p" and not 0 < value <= 1:
+        raise ValueError("top_p must be more than 0 and at most 1.")
     return value
+
+
+def parse_effort(post) -> str | None:
+    """The reasoning effort picked in the form; None for the "not sent" choice (blank).
+
+    ValueError when it is not one of REASONING_EFFORTS.
+    """
+    text = str(post.get("reasoning_effort", "")).strip()
+    if not text:
+        return None
+    if text not in REASONING_EFFORTS:
+        raise ValueError(
+            f"reasoning_effort must be one of {', '.join(REASONING_EFFORTS)}, not {text!r}."
+        )
+    return text
 
 
 def input_values(parameters: dict[str, Any] | None, keys: tuple[str, ...]) -> dict[str, str]:

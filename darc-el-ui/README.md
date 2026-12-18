@@ -48,7 +48,7 @@ docker compose up -d --build --force-recreate darc-el-ui
 ## Pages and Navigation
 
 - Monitor page: `/monitor` (health of every compose service, probed directly by the UI, plus the Provider Status of the Model Registry)
-- Models page: `/models` (add, edit and remove Providers, store their API keys, register models from what each endpoint lists or by name, and choose the default chat, embedding and OCR models; saved by the backend and live at once)
+- Models page: `/models` (add, edit and remove Providers, store their API keys, register models from what each endpoint lists or by name, edit each model's role and Model Parameters (a chat model's `temperature`, `top_p` and `reasoning_effort` can be "not sent", saved as `null`), and choose the default chat, embedding and OCR models; saved by the backend and live at once)
 - Document page: `/document`
 - Analysis page: `/analysis` (Property Analysis), with one page per run at `/analysis/runs/<id>/`
 

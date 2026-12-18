@@ -16,7 +16,7 @@ from django.contrib import messages
 from django.shortcuts import redirect, render
 
 from webapp.analysis_views import _call
-from webapp.model_parameters import parse_number
+from webapp.model_parameters import REASONING_EFFORTS, parse_effort, parse_number
 
 ROLES = [("chat", "Chat"), ("embedding", "Embedding"), ("ocr", "OCR")]
 ROLE_KEYS = {key for key, _ in ROLES}
@@ -28,13 +28,23 @@ DEFAULT_FIELDS = [
 ENV_VAR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # The Model Parameters each role declares (spec decision 2); a role-less model may declare the
 # chat ones, all or none. Bounds as in the backend's ChatParameters / OcrParameters.
+CHAT_PARAMETERS = ("temperature", "max_tokens", "use_json_schema", "top_p", "reasoning_effort")
 ROLE_PARAMETERS = {
-    "chat": ("temperature", "max_tokens", "use_json_schema"),
-    "": ("temperature", "max_tokens", "use_json_schema"),
+    "chat": CHAT_PARAMETERS,
+    "": CHAT_PARAMETERS,
     "ocr": ("temperature", "max_tokens", "request_timeout"),
     "embedding": (),
 }
-NUMBER_PARAMETERS = ("temperature", "max_tokens", "request_timeout")
+# temperature, top_p and reasoning_effort may be null, "not sent" (spec decision 3).
+NULLABLE_PARAMETERS = ("temperature", "top_p", "reasoning_effort")
+NOT_SENT = "_not_sent"
+# OCR's temperature stays a required number (spec decision 1).
+NOT_SENT_ROLES = ("chat", "")
+# A form starts with these not sent, so a new chat model or a role change to chat has every
+# chat key. Only a value of theirs, or any of SETS_PARAMETERS (null included), means the form
+# sets the model's parameters.
+STARTS_NOT_SENT = ("top_p", "reasoning_effort")
+SETS_PARAMETERS = ("temperature", "max_tokens", "request_timeout")
 # The add form's checkbox starts ticked; this is a form convenience, not a fallback: what is
 # saved is what the form sends.
 NEW_PARAMETERS = {"use_json_schema": True}
@@ -51,7 +61,8 @@ def _context(**extra: Any) -> dict[str, Any]:
     return {
         "active_page": "models",
         "roles": ROLES,
-        "new_parameters": NEW_PARAMETERS,
+        "new_parameters": _shown_parameters(NEW_PARAMETERS),
+        "reasoning_efforts": REASONING_EFFORTS,
         **extra,
     }
 
@@ -62,10 +73,24 @@ def _env_var_of(api_key: str) -> str:
 
 
 def _shown_parameters(parameters: dict[str, Any] | None) -> dict[str, Any]:
-    """The values as the inputs show them: numbers as text, so 0.0 is shown and not blank."""
+    """The values as the inputs show them: numbers as text, so 0.0 is shown and not blank.
+
+    <key>_not_sent is true for a null temperature, and for a top_p or reasoning_effort that is
+    null or not declared: a new chat model, or a model whose role is changed to chat, starts
+    with those two not sent, so it has every chat key.
+    """
+    parameters = parameters or {}
     shown: dict[str, Any] = {}
-    for key, value in (parameters or {}).items():
-        shown[key] = bool(value) if key == "use_json_schema" else str(value)
+    for key, value in parameters.items():
+        if key == "use_json_schema":
+            shown[key] = bool(value)
+        elif value is not None:
+            shown[key] = str(value)
+    if "temperature" in parameters and parameters["temperature"] is None:
+        shown["temperature" + NOT_SENT] = True
+    for key in STARTS_NOT_SENT:
+        if parameters.get(key) is None:
+            shown[key + NOT_SENT] = True
     return shown
 
 
@@ -180,10 +205,10 @@ def _form_provider(post) -> dict[str, Any]:
     return entry
 
 
-def _number(post, key: str) -> float | int | None:
-    """One numeric Model Parameter from the form, None when left blank."""
+def _parsed(parse: Callable[..., Any], post, *key: str) -> Any:
+    """One Model Parameter read by `parse`, its ValueError refusing the change."""
     try:
-        return parse_number(post, key)
+        return parse(post, *key)
     except ValueError as exc:
         raise ChangeRefused(str(exc)) from None
 
@@ -191,19 +216,34 @@ def _number(post, key: str) -> float | int | None:
 def _form_parameters(post, role: str) -> dict[str, Any] | None:
     """The Model Parameters of `role` from the form; fields of other roles are ignored.
 
-    A blank field is left out, so a save that lacks a parameter gets the backend's error naming
-    it; with every number blank the model gets no `parameters` at all.
+    A nullable parameter's "not sent" choice saves null: a ticked <key>_not_sent box for a
+    number, the blank option for reasoning_effort. A blank number is left out, so a save that
+    lacks a parameter gets the backend's error naming it. A form that sets nothing but the
+    choices it starts with (top_p and reasoning_effort not sent, the JSON schema box) gives the
+    model no `parameters` at all, which a role-less model may have.
     """
     keys = ROLE_PARAMETERS.get(role, ())
     parameters: dict[str, Any] = {}
     for key in keys:
         if key == "use_json_schema":
             parameters[key] = bool(post.get(key))
-        else:
-            value = _number(post, key)
+            continue
+        if key == "reasoning_effort":
+            if key in post:
+                parameters[key] = _parsed(parse_effort, post)
+            continue
+        value = _parsed(parse_number, post, key)
+        if key in NULLABLE_PARAMETERS and role in NOT_SENT_ROLES and post.get(key + NOT_SENT):
             if value is not None:
-                parameters[key] = value
-    if not any(key in parameters for key in NUMBER_PARAMETERS):
+                raise ChangeRefused(
+                    f"{key} is both set to {value} and ticked as not sent: clear one of them."
+                )
+            parameters[key] = None
+        elif value is not None:
+            parameters[key] = value
+    if not any(key in parameters for key in SETS_PARAMETERS) and not any(
+        parameters.get(key) is not None for key in STARTS_NOT_SENT
+    ):
         return None
     return parameters
 

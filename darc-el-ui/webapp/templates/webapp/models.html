@@ -114,7 +114,8 @@
     <p class="note">
         Chat and OCR models declare all of their Model Parameters; embedding models have none,
         and a model with role <em>any</em> declares the chat ones or none. A new role asks for
-        the parameters of that role.
+        the parameters of that role. A chat model's temperature, Top P and reasoning effort can be
+        <em>not sent</em>: the request leaves them out and the Provider's default applies.
     </p>
     <div class="table-wrap">
         <table class="data-table">
@@ -244,18 +245,25 @@
 </section>
 <script>
 // Show only the Model Parameters of the role picked in each model form; hidden fields are
-// disabled, so they are not sent.
+// disabled, so they are not sent. A ticked "not sent" box disables its number, which the view
+// would otherwise refuse alongside it.
 document.querySelectorAll("form[data-parameters]").forEach((form) => {
     const select = form.querySelector('select[name="role"]');
+    const notSent = form.querySelectorAll('input[name$="_not_sent"]');
     const update = () => {
         const role = select.value || "any";
         form.querySelectorAll(".param").forEach((field) => {
             const shown = field.dataset.roles.split(" ").includes(role);
             field.hidden = !shown;
-            field.querySelectorAll("input").forEach((input) => { input.disabled = !shown; });
+            field.querySelectorAll("input, select").forEach((input) => { input.disabled = !shown; });
+        });
+        notSent.forEach((box) => {
+            const number = form.querySelector(`input[name="${box.name.replace(/_not_sent$/, "")}"]`);
+            if (box.checked && !box.disabled) number.disabled = true;
         });
     };
     select.addEventListener("change", update);
+    notSent.forEach((box) => box.addEventListener("change", update));
     update();  // the browser may restore a changed role when the page is reloaded
 });
 </script>
