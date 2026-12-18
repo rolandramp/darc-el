@@ -30,7 +30,9 @@ def _workspace(request: Request) -> AbstractContextManager[Any]:
         "`dois`) into Markdown, one file per PDF and method, at `<output_dir>/<method>/<stem>.md`. "
         "Paths are relative to the EXTRACTION_SOURCE_ROOT and EXTRACTION_OUTPUT_ROOT folders. "
         "Existing files are skipped unless `overwrite` is true. Outcomes are merged into "
-        "`<output_dir>/_report.json`. Poll GET /extract/status for progress."
+        "`<output_dir>/_report.json`. `temperature`, `max_tokens` and `request_timeout` override "
+        "the OCR model's registry values for OCR only; the effective values are reported under "
+        "`ocr`, next to `model`. Poll GET /extract/status for progress."
     ),
     response_description="The started job.",
     responses={

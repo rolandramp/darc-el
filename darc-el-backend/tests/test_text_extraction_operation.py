@@ -3,12 +3,14 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import text_extraction
-from text_extraction import BatchExtractionRequest, TextExtractionOutcomes
+from pydantic import ValidationError
+from text_extraction import BatchExtractionRequest, OcrService, TextExtractionOutcomes
 from workspace import MemoryStorage, Workspace
 
-from tests.fakes import FakeModels, RecordingOperation
+from tests.fakes import OCR_PARAMETERS, FakeModels, RecordingOperation
 from tests.test_markdown_extraction_service import build_pdf
 
 DOI_A = "10.1002/adfm.202107862"
@@ -131,6 +133,86 @@ class TextExtractionOperationTest(unittest.TestCase):
     def test_cancelling_during_the_last_file_completes_normally(self):
         result = self.launch().work(RecordingOperation(cancel_after=2))
         self.assertNotIn("state", result)
+
+
+class OcrModelParametersTest(unittest.TestCase):
+    """An OCR Text Extraction uses the request's overrides, else the OCR model's registry values."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        source = root / "data"
+        source.mkdir()
+        (source / "10.1039_D3MH02090H.pdf").write_bytes(build_pdf(["Stability"]))
+        self.client = MagicMock()
+        self.client.chat.completions.create.return_value = {
+            "choices": [{"message": {"content": "Stability"}, "finish_reason": "stop"}]
+        }
+        # The registry values of the OCR model: temperature 0.0, max_tokens 16384, timeout 600.
+        ocr = OcrService(client=self.client, model_name="ocr-a", **OCR_PARAMETERS)
+        self.workspace = Workspace(
+            source_root=source,
+            extracted_root=root / "extracted",
+            prompts_dir=root / "prompts",
+            ground_truth=None,
+            doi_overrides={},
+            models=FakeModels(client=None, ocr=ocr),
+            storage=MemoryStorage(),
+        )
+
+    def run_ocr(self, **overrides):
+        request = BatchExtractionRequest(methods=["ocr"], **overrides)
+        launch = text_extraction.start(request)(self.workspace)
+        result = launch.work(RecordingOperation())
+        sent = self.client.chat.completions.create.call_args.kwargs
+        return launch, result, (sent["temperature"], sent["max_tokens"], sent["timeout"])
+
+    def test_without_overrides_the_registry_values_are_sent_and_recorded(self):
+        launch, result, sent = self.run_ocr()
+
+        self.assertEqual(sent, (0.0, 16384, 600))
+        expected = {
+            "model": "ocr-a",
+            "temperature": 0.0,
+            "max_tokens": 16384,
+            "request_timeout": 600,
+        }
+        self.assertEqual(launch.fields["ocr"], expected)
+        self.assertEqual(launch.reply["ocr"], expected)
+        self.assertEqual(result["ocr"], expected)
+
+    def test_overrides_replace_the_registry_values_they_name(self):
+        launch, result, sent = self.run_ocr(temperature=0.7, max_tokens=900)
+
+        self.assertEqual(sent, (0.7, 900, 600))
+        self.assertEqual(
+            result["ocr"],
+            {"model": "ocr-a", "temperature": 0.7, "max_tokens": 900, "request_timeout": 600},
+        )
+
+    def test_a_request_timeout_override_is_used(self):
+        _, result, sent = self.run_ocr(request_timeout=30)
+
+        self.assertEqual(sent, (0.0, 16384, 30))
+        self.assertEqual(result["ocr"]["request_timeout"], 30)
+
+    def test_an_extraction_without_ocr_records_no_ocr_parameters(self):
+        request = BatchExtractionRequest(methods=["pypdf"], max_tokens=900)
+        launch = text_extraction.start(request)(self.workspace)
+
+        self.assertNotIn("ocr", launch.fields)
+        self.assertNotIn("ocr", launch.work(RecordingOperation()))
+
+    def test_overrides_outside_the_bounds_are_refused(self):
+        for overrides in (
+            {"temperature": -0.1},
+            {"temperature": 2.1},
+            {"max_tokens": 0},
+            {"request_timeout": 0},
+        ):
+            with self.subTest(**overrides), self.assertRaises(ValidationError):
+                BatchExtractionRequest(**overrides)
 
 
 if __name__ == "__main__":

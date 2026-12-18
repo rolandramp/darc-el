@@ -119,6 +119,34 @@ class OcrService(BaseModel):
         description="Shared client registry, used to look up the OCR model client.",
     )
 
+    def with_overrides(
+        self,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        request_timeout: float | None = None,
+    ) -> "OcrService":
+        """A new service with a Text Extraction's overrides; a value not given keeps this
+        service's. The values are validated like the registry's."""
+        return OcrService(
+            **{
+                **dict(self),
+                "temperature": self.temperature if temperature is None else temperature,
+                "max_tokens": self.max_tokens if max_tokens is None else max_tokens,
+                "request_timeout": (
+                    self.request_timeout if request_timeout is None else request_timeout
+                ),
+            }
+        )
+
+    def model_parameters(self) -> dict[str, Any]:
+        """The model and the effective Model Parameters, as a Text Extraction records them."""
+        return {
+            "model": self.model_name,
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+            "request_timeout": self.request_timeout,
+        }
+
     def ocr_document(
         self,
         file_name: str,

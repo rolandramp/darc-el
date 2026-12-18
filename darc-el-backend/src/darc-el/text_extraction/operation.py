@@ -49,8 +49,15 @@ class ExtractionWorkspace(Protocol):
     def doi_overrides(self) -> Mapping[str, str]: ...
 
     def text_extraction_service(
-        self, methods: list[ExtractionMethod]
-    ) -> MarkdownExtractionService: ...
+        self,
+        methods: list[ExtractionMethod],
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        request_timeout: float | None = None,
+    ) -> MarkdownExtractionService:
+        """The OCR overrides apply to OCR only; a value not given is the registry's."""
+        ...
 
 
 def start(request: BatchExtractionRequest) -> Callable[[ExtractionWorkspace], Launch]:
@@ -70,8 +77,19 @@ def start(request: BatchExtractionRequest) -> Callable[[ExtractionWorkspace], La
         if not source_dir.is_dir():
             raise SourceFolderMissing(source_dir)
         pdfs = _requested_pdfs(request, source_dir, output_dir, workspace)
-        service = workspace.text_extraction_service(request.methods)
+        service = workspace.text_extraction_service(
+            request.methods,
+            temperature=request.temperature,
+            max_tokens=request.max_tokens,
+            request_timeout=request.request_timeout,
+        )
         methods = [method.value for method in request.methods]
+        # The effective OCR model and Model Parameters; recorded only when OCR runs.
+        ocr_record = (
+            {"ocr": service.ocr_service.model_parameters()}
+            if ExtractionMethod.OCR in request.methods
+            else {}
+        )
 
         def work(operation: OperationInterface) -> dict[str, Any]:
             stopped = False
@@ -89,7 +107,10 @@ def start(request: BatchExtractionRequest) -> Callable[[ExtractionWorkspace], La
                     raise StopExtraction
 
             report = _extract(service, request, source_dir, output_dir, pdfs, on_progress)
-            return _result(report, TextExtractionOutcomes(output_dir).path, stopped)
+            return {
+                **_result(report, TextExtractionOutcomes(output_dir).path, stopped),
+                **ocr_record,
+            }
 
         return Launch(
             work,
@@ -103,6 +124,7 @@ def start(request: BatchExtractionRequest) -> Callable[[ExtractionWorkspace], La
                 "total": None,
                 "recent": [],
                 "summary": None,
+                **ocr_record,
             },
             message="Extraction started.",
             reply={
@@ -112,6 +134,7 @@ def start(request: BatchExtractionRequest) -> Callable[[ExtractionWorkspace], La
                 "methods": methods,
                 "dois": request.dois,
                 "overwrite": request.overwrite,
+                **ocr_record,
             },
         )
 

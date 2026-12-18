@@ -49,6 +49,20 @@ class BatchExtractionRequest(BaseModel):
         default=False,
         description="Re-extract PDFs that already have a Markdown file.",
     )
+    temperature: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=2.0,
+        description="OCR only. Empty = the OCR model's registry value.",
+    )
+    max_tokens: int | None = Field(
+        default=None, ge=1, description="OCR only. Empty = the OCR model's registry value."
+    )
+    request_timeout: float | None = Field(
+        default=None,
+        gt=0,
+        description="OCR only, in seconds. Empty = the OCR model's registry value.",
+    )
 
 
 class BatchExtractionReport(BaseModel):

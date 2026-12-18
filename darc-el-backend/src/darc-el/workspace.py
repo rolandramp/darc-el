@@ -331,8 +331,23 @@ class Workspace:
     def text_extraction_outcomes(self) -> TextExtractionOutcomes:
         return TextExtractionOutcomes(self.extracted_root)
 
-    def text_extraction_service(self, methods: list[ExtractionMethod]) -> MarkdownExtractionService:
-        ocr = self.models.ocr() if ExtractionMethod.OCR in methods else None
+    def text_extraction_service(
+        self,
+        methods: list[ExtractionMethod],
+        *,
+        temperature: float | None = None,
+        max_tokens: int | None = None,
+        request_timeout: float | None = None,
+    ) -> MarkdownExtractionService:
+        """The OCR service, built only for OCR, takes the overrides given; the rest stay the
+        OCR model's registry values."""
+        ocr = (
+            self.models.ocr().with_overrides(
+                temperature=temperature, max_tokens=max_tokens, request_timeout=request_timeout
+            )
+            if ExtractionMethod.OCR in methods
+            else None
+        )
         return MarkdownExtractionService(ocr_service=ocr)
 
     # -- stores

@@ -349,10 +349,15 @@ class DocumentRoutesTest(CorpusFixture):
             ),
             patch("main.load_dotenv"),
             patch.object(Neo4jStorage, "chunk_store", return_value=self.chunk_store),
-            patch.object(workspace, "MarkdownExtractionService", return_value=self.extractor),
+            patch.object(workspace, "MarkdownExtractionService", side_effect=self.build_extractor),
         ):
             target.start()
             self.addCleanup(target.stop)
+
+    def build_extractor(self, ocr_service):
+        """The fake extractor keeps the OCR service it is built with, as the real one does."""
+        self.extractor.ocr_service = ocr_service
+        return self.extractor
 
     def wait_for_extraction(self, client):
         deadline = time.monotonic() + 5

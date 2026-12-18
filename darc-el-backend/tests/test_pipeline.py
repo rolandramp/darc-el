@@ -16,7 +16,7 @@ from workspace import MemoryStorage, Workspace
 
 import analyze_cli
 import main
-from tests.fakes import FakeChatClient, FakeModels, cli_workspace
+from tests.fakes import OCR_PARAMETERS, FakeChatClient, FakeModels, cli_workspace
 from tests.paths import REPO_ROOT
 from tests.test_retrieval import FakeEmbedder, answer_from_passage
 
@@ -43,6 +43,12 @@ class FakeOcr:
     def __init__(self, down=False):
         self.down = down
         self.calls = 0
+
+    def with_overrides(self, temperature=None, max_tokens=None, request_timeout=None):
+        return self
+
+    def model_parameters(self):
+        return {"model": "fake-ocr", **OCR_PARAMETERS}
 
     def ocr_document(self, file_name, content_type, data, mode):
         self.calls += 1

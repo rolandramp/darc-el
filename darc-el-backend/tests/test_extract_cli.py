@@ -66,6 +66,31 @@ class ExtractCliTest(unittest.TestCase):
         self.assertEqual(lines, [])
         self.assertEqual(err.strip(), f"Source directory not found: {self.source.resolve()}")
 
+    def test_ocr_takes_the_registry_parameters_also_from_a_url(self):
+        config = self.source.parent / "llm_models.yaml"
+        config.write_text(
+            "default_model: chat\n"
+            "default_embedding_model: embed\n"
+            "default_ocr_model: ocr-a\n"
+            "providers:\n  local:\n    base_url: http://ocr-container:8080\n"
+            "models:\n"
+            "  chat:\n    provider: local\n    role: chat\n"
+            "    parameters: {temperature: 0.0, max_tokens: 2048, use_json_schema: true}\n"
+            "  embed:\n    provider: local\n    role: embedding\n"
+            "  ocr-a:\n    provider: local\n    role: ocr\n"
+            "    parameters: {temperature: 0.2, max_tokens: 3000, request_timeout: 45}\n",
+            encoding="utf-8",
+        )
+        args = extract_cli.build_parser().parse_args(
+            ["--llm-config-path", str(config), "--ocr-base-url", "http://localhost:8200"]
+        )
+        ocr = extract_cli.workspace_from_args(args).models.ocr()
+
+        self.assertEqual(
+            ocr.model_parameters(),
+            {"model": "ocr-a", "temperature": 0.2, "max_tokens": 3000, "request_timeout": 45},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
