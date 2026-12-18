@@ -224,11 +224,44 @@ class AnalysisPageTest(SimpleTestCase):
         body = next(c for c in self.calls if c[1] == "/benchmark")[2]
         self.assertEqual(body, {"run_ids": ["run1"]})
 
-    def test_benchmark_without_selection_asks_for_latest(self):
+    def test_benchmark_without_selection_benchmarks_nothing(self):
         self.backend()
-        self.client.post(reverse("analysis"), {"action": "benchmark"})
-        body = next(c for c in self.calls if c[1] == "/benchmark")[2]
-        self.assertEqual(body, {"run_ids": None})
+        response = self.client.post(reverse("analysis"), {"action": "benchmark", "run_ids": [""]})
+        self.assertNotIn("/benchmark", [path for _, path, _ in self.calls])
+        self.assertContains(response, "No Analysis Runs selected.")
+
+    def test_benchmark_keeps_the_ticked_runs_ticked_and_the_scope_filter(self):
+        run = {**RUN, "scope": "ground_truth"}
+        self.backend({("GET", "/analysis/runs"): (200, {"runs": [run], "count": 1})})
+        response = self.client.post(
+            reverse("analysis") + "?scope=ground_truth",
+            {"action": "benchmark", "run_ids": ["run1"]},
+        )
+        self.assertContains(response, 'name="run_ids" value="run1" checked', html=False)
+        self.assertContains(response, 'href="?scope=ground_truth" aria-current="page"', html=False)
+
+    def test_a_post_after_select_latest_keeps_the_posted_ticks(self):
+        older = {**RUN, "id": "run0", "started_at": "2026-12-01T10:00:00+00:00"}
+        self.backend({("GET", "/analysis/runs"): (200, {"runs": [RUN, older], "count": 2})})
+        response = self.client.post(
+            reverse("analysis") + "?scope=all&select=latest",
+            {"action": "benchmark", "run_ids": ["run0"]},
+        )
+        self.assertContains(response, 'name="run_ids" value="run0" checked', html=False)
+        self.assertNotContains(response, 'name="run_ids" value="run1" checked', html=False)
+
+    def test_benchmark_without_ground_truth_overlap_is_a_notice_not_an_error(self):
+        self.backend(
+            {("POST", "/benchmark"): (400, {"detail": "No Ground Truth Documents in scope"})}
+        )
+        response = self.client.post(reverse("analysis"), {"action": "benchmark", "run_ids": ["c1"]})
+        self.assertContains(
+            response,
+            '<p class="note" id="benchmark-notice">No Ground Truth Documents in scope: '
+            "the ticked runs have nothing to benchmark.</p>",
+            html=True,
+        )
+        self.assertNotContains(response, "backend returned 400")
 
     def test_delete_selected_runs(self):
         self.backend(
@@ -845,11 +878,28 @@ class AnalysisExportTest(SimpleTestCase):
         self.assertEqual(
             self.calls[-1], ("POST", "/corpus/export?format=matrix.csv", {"run_ids": ["c1"]})
         )
-        response = self.client.get(reverse("analysis_export") + "?format=findings")
+        response = self.client.get(reverse("analysis_export") + "?format=findings&run_ids=r1")
         self.assertIn("findings.csv", response["Content-Disposition"])
         self.assertEqual(
-            self.calls[-1], ("POST", "/corpus/export?format=findings.csv", {"run_ids": None})
+            self.calls[-1], ("POST", "/corpus/export?format=findings.csv", {"run_ids": ["r1"]})
         )
+
+    def test_export_without_selection_exports_nothing(self):
+        self.backend()
+        response = self.client.post(
+            reverse("analysis_export"), {"format": "matrix", "run_ids": [""]}
+        )
+        self.assertRedirects(response, reverse("analysis"), fetch_redirect_response=False)
+        self.assertEqual(self.calls, [])
+        with patch.object(analysis_views.httpx, "Client", FakeBackend({}, [])):
+            page = self.client.get(reverse("analysis"))
+        self.assertContains(page, "No Analysis Runs selected.")
+
+    def test_benchmark_csv_without_runs_downloads_nothing(self):
+        self.backend()
+        response = self.client.get(reverse("benchmark_csv") + "?runs=")
+        self.assertRedirects(response, reverse("analysis"), fetch_redirect_response=False)
+        self.assertEqual(self.calls, [])
 
     def test_exports_can_be_posted_from_the_runs_form(self):
         self.backend()
@@ -942,14 +992,156 @@ class DocumentPickerTest(SimpleTestCase):
         )
 
 
-class AnalysisRunScopeTest(SimpleTestCase):
+def scoped_run(run_id, scope, started_at="2026-12-08T10:00:00+00:00", **fields):
+    return {
+        **RUN,
+        "id": run_id,
+        "scope": scope,
+        "started_at": started_at,
+        "dois": ["10.1/a"],
+        **fields,
+    }
+
+
+class RunsTableTest(SimpleTestCase):
+    """The one runs table of the Analysis page, for every Run Scope."""
+
+    def page(self, runs, query="", corpus=None):
+        routes = {("GET", "/analysis/runs"): (200, {"runs": list(runs), "count": len(runs)})}
+        if corpus is not None:
+            routes[("GET", "/corpus")] = corpus
+        self.calls = []
+        with patch.object(analysis_views.httpx, "Client", FakeBackend(routes, self.calls)):
+            return self.client.get(reverse("analysis") + query)
+
+    def run_links(self, response):
+        """The run ids the runs table lists, in order."""
+        html = response.content.decode()
+        return [
+            run_id
+            for run_id in ("g1", "c1", "x1", "g2")
+            if f'name="run_ids" value="{run_id}"' in html
+        ]
+
     def test_analysis_page_shows_run_scope(self):
-        routes = {("GET", "/analysis/runs"): (200, {"runs": [CORPUS_RUN], "count": 1})}
-        target = patch.object(analysis_views.httpx, "Client", FakeBackend(routes, []))
-        target.start()
-        self.addCleanup(target.stop)
-        response = self.client.get(reverse("analysis"))
+        response = self.page([CORPUS_RUN])
         self.assertContains(response, "<td>corpus</td>", html=False)
+
+    def test_the_scope_filter_shows_the_runs_of_one_scope(self):
+        runs = [
+            scoped_run("g1", "ground_truth"),
+            scoped_run("c1", "corpus"),
+            scoped_run("x1", "custom"),
+        ]
+        self.assertEqual(self.run_links(self.page(runs)), ["g1", "c1", "x1"])
+        self.assertEqual(self.run_links(self.page(runs, "?scope=corpus")), ["c1"])
+        self.assertEqual(self.run_links(self.page(runs, "?scope=custom")), ["x1"])
+        self.assertEqual(self.run_links(self.page(runs, "?scope=nonsense")), ["g1", "c1", "x1"])
+
+    def latest_runs(self):
+        """Newest first, as GET /analysis/runs lists them; all prompted/ocr/ministral but g3."""
+        return [
+            scoped_run("f1", "corpus", "2026-12-10T10:00:00+00:00", state="failed"),
+            scoped_run("g2", "ground_truth", "2026-12-09T10:00:00+00:00"),
+            scoped_run("c1", "corpus", "2026-12-08T12:00:00+00:00"),
+            scoped_run("g1", "ground_truth", "2026-12-08T10:00:00+00:00"),
+            scoped_run("g3", "ground_truth", "2026-12-07T10:00:00+00:00", model="other"),
+        ]
+
+    def marked_latest(self, response):
+        html = response.content.decode()
+        return [
+            run_id
+            for run_id in ("f1", "g2", "c1", "g1", "g3")
+            if f'data-run="{run_id}" data-latest="1"' in html
+        ]
+
+    def test_latest_marks_the_newest_completed_run_per_method_rendition_and_model(self):
+        response = self.page(self.latest_runs())
+        self.assertEqual(self.marked_latest(response), ["g2", "g3"])
+        self.assertContains(response, '<span class="pill">Latest</span>', count=2, html=True)
+
+    def test_latest_follows_the_scope_filter(self):
+        response = self.page(self.latest_runs(), "?scope=corpus")
+        self.assertEqual(self.marked_latest(response), ["c1"])
+
+    def test_select_latest_ticks_the_latest_runs_of_the_filter(self):
+        response = self.page(self.latest_runs(), "?scope=ground_truth&select=latest")
+        html = response.content.decode()
+        ticked = [
+            run_id
+            for run_id in ("g2", "g1", "g3")
+            if f'name="run_ids" value="{run_id}" checked' in html
+        ]
+        self.assertEqual(ticked, ["g2", "g3"])
+        self.assertContains(
+            response,
+            '<a class="btn btn-link" id="select-latest" '
+            'href="?scope=ground_truth&amp;select=latest">'
+            "Select latest</a>",
+            html=True,
+        )
+
+    def test_without_select_latest_nothing_is_ticked(self):
+        html = self.page(self.latest_runs()).content.decode()
+        self.assertNotIn('name="run_ids" value="g2" checked', html)
+
+    def test_documents_and_not_covered_columns(self):
+        runs = [
+            scoped_run("c1", "corpus", dois=["10.1/a", "10.1/b"]),
+            scoped_run("g1", "ground_truth", dois=["10.1/a", "10.1/b", "10.1/e"]),
+        ]
+        corpus = (200, {"runs": [{"id": "c1", "not_covered": ["10.1/c", "10.1/d"]}]})
+        response = self.page(runs, corpus=corpus)
+        self.assertContains(response, '<td class="documents">2</td>', html=True)
+        self.assertContains(response, '<td class="documents">3</td>', html=True)
+        self.assertContains(
+            response, '<td class="not-covered" title="10.1/c, 10.1/d">2</td>', html=True
+        )
+        self.assertContains(response, '<td class="not-covered">-</td>', count=1, html=True)
+
+    def test_corpus_overview_is_read_only_when_a_corpus_run_is_shown(self):
+        self.page([scoped_run("g1", "ground_truth")], corpus=(200, {"runs": []}))
+        self.assertNotIn("/corpus", [path for _, path, _ in self.calls])
+        self.page([scoped_run("c1", "corpus")], "?scope=custom", corpus=(200, {"runs": []}))
+        self.assertNotIn("/corpus", [path for _, path, _ in self.calls])
+
+    def test_not_covered_is_unknown_when_the_corpus_overview_fails(self):
+        response = self.page(
+            [scoped_run("c1", "corpus")], corpus=(502, {"detail": "Neo4j down"})
+        )
+        self.assertContains(
+            response,
+            '<td class="not-covered" title="GET /corpus: backend returned 502: Neo4j down">?</td>',
+            html=True,
+        )
+
+    def test_every_action_acts_on_the_ticked_runs(self):
+        response = self.page([scoped_run("g1", "ground_truth")])
+        export = reverse("analysis_export")
+        for button in [
+            '<button class="btn" type="submit" name="action" value="benchmark" data-needs-runs>'
+            "Benchmark</button>",
+            f'<button class="btn" type="submit" formaction="{export}" name="format" '
+            'value="findings" data-needs-runs>Findings CSV</button>',
+            f'<button class="btn" type="submit" formaction="{export}" name="format" '
+            'value="matrix" data-needs-runs>Reporting Matrix CSV</button>',
+        ]:
+            self.assertContains(response, button, html=True)
+        self.assertContains(response, 'value="delete_runs" data-needs-runs', html=False)
+        self.assertNotContains(response, "None selected")
+
+    def test_the_scope_filter_links_mark_the_current_scope(self):
+        response = self.page([scoped_run("g1", "ground_truth")], "?scope=ground_truth")
+        self.assertContains(
+            response,
+            '<a class="btn btn-link" href="?scope=ground_truth" aria-current="page">'
+            "Ground Truth</a>",
+            html=True,
+        )
+        self.assertContains(
+            response, '<a class="btn btn-link" href="?scope=all">All</a>', html=True
+        )
 
 
 REGISTRY = {

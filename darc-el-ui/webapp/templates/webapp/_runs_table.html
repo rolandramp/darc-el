@@ -1,0 +1,33 @@
+<script>
+    // The runs table: its actions need at least one ticked run, so they stay disabled until one
+    // is, and "Select latest" ticks the latest runs in place. Without this script the buttons
+    // are always enabled, "Select latest" reloads the page with them ticked, and the server
+    // refuses an action with no runs ticked.
+    (function () {
+        const form = document.getElementById("runs-form");
+        if (!form) return;
+        const boxes = Array.from(form.querySelectorAll('input[name="run_ids"]'));
+        const buttons = Array.from(form.querySelectorAll("button[data-needs-runs]"));
+        const busy = new Set(buttons.filter((button) => button.disabled)); // e.g. Delete while running
+        const count = document.getElementById("runs-count");
+
+        function update() {
+            const ticked = boxes.filter((box) => box.checked).length;
+            buttons.forEach((button) => {
+                if (!busy.has(button)) button.disabled = ticked === 0;
+            });
+            if (count) count.textContent = ticked ? ticked + " selected" : "Tick at least one run.";
+        }
+
+        const selectLatest = document.getElementById("select-latest");
+        if (selectLatest) {
+            selectLatest.addEventListener("click", (event) => {
+                event.preventDefault();
+                boxes.forEach((box) => { box.checked = box.closest("tr").dataset.latest === "1"; });
+                update();
+            });
+        }
+        form.addEventListener("change", update);
+        update();
+    })();
+</script>

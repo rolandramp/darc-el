@@ -135,7 +135,20 @@
     {% if runs_error %}
     <p class="error">{{ runs_error }}</p>
     {% elif runs %}
-    <form method="post">
+    <nav class="form-actions" aria-label="Filter the runs by Run Scope">
+        <span class="note">Scope:</span>
+        {% for key, label in scope_filters %}
+        <a class="btn btn-link" href="?scope={{ key }}"{% if key == scope_filter %} aria-current="page"{% endif %}>{{ label }}</a>
+        {% endfor %}
+    </nav>
+    <p class="form-actions">
+        <a class="btn btn-link" id="select-latest" href="?scope={{ scope_filter }}&amp;select=latest">Select latest</a>
+        <span class="note">Ticks the newest completed run per method × Rendition × model among the shown runs.</span>
+    </p>
+    {% if not runs_shown %}
+    <p>No Analysis Runs with this Run Scope.</p>
+    {% else %}
+    <form method="post" id="runs-form">
         {% csrf_token %}
         <div class="table-wrap">
             <table class="data-table">
@@ -148,40 +161,60 @@
                         <th>Model</th>
                         <th>State</th>
                         <th>Started</th>
+                        <th>Documents</th>
+                        <th title="Corpus Documents the run has no Finding for (corpus runs only)">Not covered</th>
                         <th>Analysed / reused / failed</th>
-                        <th>Findings</th>
+                        <th>Findings CSV</th>
+                        <th title="The newest completed run per method × Rendition × model among the shown runs">Latest</th>
                     </tr>
                 </thead>
                 <tbody>
-                    {% for run in runs %}
-                    <tr>
-                        <td><input type="checkbox" name="run_ids" value="{{ run.id }}" aria-label="Select run {{ run.id }}"></td>
+                    {% for run in runs_shown %}
+                    <tr data-run="{{ run.id }}" data-latest="{{ run.latest|yesno:'1,0' }}">
+                        <td><input type="checkbox" name="run_ids" value="{{ run.id }}"{% if run.ticked %} checked{% endif %} aria-label="Select run {{ run.id }}"></td>
                         <td><a href="{% url 'analysis_run' run.id %}">{{ run.id }}</a></td>
                         <td>{{ run.method }}/{{ run.rendition }}</td>
                         <td>{{ run.scope|default:"-" }}</td>
                         <td class="wrap">{{ run.model }}</td>
                         <td><span class="status-badge {% if run.state == 'completed' %}status-ok{% elif run.state == 'failed' %}status-fail{% else %}status-warn{% endif %}">{{ run.state }}</span></td>
                         <td>{{ run.started_at|slice:":16" }}</td>
+                        <td class="documents">{{ run.dois|length }}</td>
+                        {% if run.scope != "corpus" %}<td class="not-covered">-</td>
+                        {% elif run.not_covered is None %}<td class="not-covered" title="{{ run.not_covered_error|default:'Not in GET /corpus' }}">?</td>
+                        {% else %}<td class="not-covered"{% if run.not_covered %} title="{{ run.not_covered|join:', ' }}"{% endif %}>{{ run.not_covered|length }}</td>{% endif %}
                         <td>{{ run.summary.analysed }} / {{ run.summary.reused }} / {{ run.summary.failed }}</td>
                         <td><a href="{% url 'analysis_run_csv' run.id %}">CSV</a></td>
+                        <td>{% if run.latest %}<span class="pill">Latest</span>{% endif %}</td>
                     </tr>
                     {% endfor %}
                 </tbody>
             </table>
         </div>
         <p class="form-actions">
-            <button class="btn" type="submit" name="action" value="benchmark">Benchmark selected runs</button>
-            <button class="btn btn-danger" type="submit" name="action" value="delete_runs"
+            <button class="btn" type="submit" name="action" value="benchmark" data-needs-runs>Benchmark</button>
+            <button class="btn" type="submit" formaction="{% url 'analysis_export' %}" name="format" value="findings" data-needs-runs>Findings CSV</button>
+            <button class="btn" type="submit" formaction="{% url 'analysis_export' %}" name="format" value="matrix" data-needs-runs>Reporting Matrix CSV</button>
+            <button class="btn btn-danger" type="submit" name="action" value="delete_runs" data-needs-runs
                     {% if running %}disabled title="Something is already running"{% endif %}
-                    onclick="return confirmRunDelete(this.form);">Delete selected runs</button>
-            <span class="note">None selected: Benchmark uses the newest completed run per method × Rendition × model; Delete does nothing.</span>
+                    onclick="return confirmRunDelete(this.form);">Delete</button>
+            <span class="note" id="runs-count" aria-live="polite">Tick at least one run.</span>
         </p>
     </form>
+    {% endif %}
     {% else %}
     <p>No Analysis Runs yet.</p>
     {% endif %}
 </section>
 
+{% if benchmark_notice %}
+<section class="card spaced" id="benchmark">
+    <div class="title-row">
+        <span>Benchmark</span>
+        <span class="pill">POST /benchmark</span>
+    </div>
+    <p class="note" id="benchmark-notice">{{ benchmark_notice }}</p>
+</section>
+{% endif %}
 {% if benchmark %}
 <section class="card spaced" id="benchmark">
     <div class="title-row">
@@ -197,4 +230,5 @@
 {% endif %}
 {% include "webapp/_confirm_run_delete.html" %}
 {% include "webapp/_document_picker.html" %}
+{% include "webapp/_runs_table.html" %}
 {% endblock %}

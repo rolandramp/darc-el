@@ -10,6 +10,7 @@ are proxied, because the browser cannot reach the backend's compose host name.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from typing import Any
 from urllib.parse import quote
 
@@ -32,11 +33,23 @@ RENDITIONS = [("ocr", "OCR"), ("pypdf", "pypdf")]
 # The Run Scopes the start form offers; "custom" sends the picked DOIs instead of a scope.
 SCOPES = {"ground_truth", "corpus"}
 
+# The runs table's scope filter: ?scope= value -> label. "all" shows every run.
+SCOPE_FILTERS = [
+    ("all", "All"),
+    ("ground_truth", "Ground Truth"),
+    ("corpus", "Whole Corpus"),
+    ("custom", "Selected Documents"),
+]
+
 # Export format -> (backend POST /corpus/export format, download file name).
 EXPORT_FORMATS = {
     "findings": ("findings.csv", "findings.csv"),
     "matrix": ("matrix.csv", "reporting_matrix.csv"),
 }
+
+NO_RUNS_SELECTED = "No Analysis Runs selected."
+# POST /benchmark's 400 detail when the runs share no Document with the Ground Truth: a notice.
+NO_GROUND_TRUTH = "No Ground Truth Documents in scope"
 
 # Seconds between automatic reloads while a pipeline or Analysis Run is running.
 REFRESH_SECONDS = 5
@@ -170,12 +183,82 @@ def picker_rows(
     return rows
 
 
+def scope_filter(value: str) -> str:
+    """The runs table's scope filter from ?scope=; anything unknown shows all runs."""
+    return value if value in dict(SCOPE_FILTERS) else "all"
+
+
+def runs_table(
+    runs: list[dict[str, Any]],
+    scope: str,
+    select_latest: bool = False,
+    ticked: Iterable[str] = (),
+) -> list[dict[str, Any]]:
+    """The rows the runs table shows for the scope filter, in the backend's order.
+
+    Among the shown runs, the newest completed one per method x Rendition x model is marked
+    latest. The ticked runs (those just posted) stay ticked; with select_latest the latest
+    runs are ticked instead.
+    """
+    ticked = set(ticked)
+    shown = [run for run in runs if scope == "all" or run.get("scope") == scope]
+    latest: dict[tuple[Any, Any, Any], str] = {}
+    for run in sorted(shown, key=lambda run: run.get("started_at") or "", reverse=True):
+        group = (run.get("method"), run.get("rendition"), run.get("model"))
+        if run.get("state") == "completed" and group not in latest:
+            latest[group] = run["id"]
+    latest_ids = set(latest.values())
+    return [
+        {
+            **run,
+            "latest": run["id"] in latest_ids,
+            "ticked": run["id"] in latest_ids if select_latest else run["id"] in ticked,
+        }
+        for run in shown
+    ]
+
+
+def add_not_covered(rows: list[dict[str, Any]]) -> None:
+    """Give each corpus run among the rows the Corpus Documents it does not cover, from
+    GET /corpus, which is only read when such a run is shown. On a failed read the rows keep
+    not_covered None and carry the error instead."""
+    corpus_rows = [row for row in rows if row.get("scope") == "corpus"]
+    if not corpus_rows:
+        return
+    overview, error = _call("GET", "/corpus")
+    known = {run["id"]: run.get("not_covered") or [] for run in (overview or {}).get("runs", [])}
+    for row in corpus_rows:
+        row["not_covered"] = known.get(row["id"])
+        row["not_covered_error"] = error
+
+
+def _ticked(run_ids: list[str]) -> list[str]:
+    return [run_id.strip() for run_id in run_ids if run_id.strip()]
+
+
+def benchmark_context(run_ids: list[str]) -> dict[str, Any]:
+    """The page context of benchmarking the ticked runs: the report, or an error."""
+    if not run_ids:
+        return {"action_error": NO_RUNS_SELECTED}
+    report, error = _call("POST", "/benchmark", timeout=60.0, json={"run_ids": run_ids})
+    if error and error.endswith(NO_GROUND_TRUTH):
+        return {
+            "benchmark_notice": f"{NO_GROUND_TRUTH}: the ticked runs have nothing to benchmark."
+        }
+    if error:
+        return {"action_error": error}
+    return {
+        "benchmark": report,
+        "benchmark_run_ids": ",".join(sorted({row["run_id"] for row in report["rows"]})),
+    }
+
+
 def delete_runs(request, run_ids: list[str]) -> int:
     """Delete each Analysis Run in the backend, report how it went as messages, and return
     how many were deleted."""
-    run_ids = [run_id for run_id in run_ids if run_id.strip()]
+    run_ids = _ticked(run_ids)
     if not run_ids:
-        messages.error(request, "No Analysis Runs selected.")
+        messages.error(request, NO_RUNS_SELECTED)
         return 0
     deleted, findings_removed = 0, 0
     for run_id in run_ids:
@@ -228,17 +311,7 @@ def analysis_page(request):
             delete_runs(request, request.POST.getlist("run_ids"))
             return redirect("analysis")
         if action == "benchmark":
-            run_ids = request.POST.getlist("run_ids")
-            report, error = _call(
-                "POST", "/benchmark", timeout=60.0, json={"run_ids": run_ids or None}
-            )
-            if error:
-                context["action_error"] = error
-            else:
-                context["benchmark"] = report
-                context["benchmark_run_ids"] = ",".join(
-                    sorted({r["run_id"] for r in report["rows"]})
-                )
+            context.update(benchmark_context(_ticked(request.POST.getlist("run_ids"))))
         else:
             context["action_error"] = f"Unknown action {action!r}."
 
@@ -250,6 +323,16 @@ def analysis_page(request):
     context["pipeline_status"] = pipeline_status
     context["analysis_status"] = analysis_status
     context["runs"] = (runs or {}).get("runs", [])
+    context["scope_filters"] = SCOPE_FILTERS
+    context["scope_filter"] = scope_filter(str(request.GET.get("scope", "")))
+    context["runs_shown"] = runs_table(
+        context["runs"],
+        context["scope_filter"],
+        # A POST keeps the ticks it posted, even from a ?select=latest page.
+        select_latest=request.method == "GET" and request.GET.get("select") == "latest",
+        ticked=_ticked(request.POST.getlist("run_ids")),
+    )
+    add_not_covered(context["runs_shown"])
     context["picker"] = picker_rows((documents or {}).get("documents", []), context["runs"])
     running = any(
         (status or {}).get("state") == "running" for status in (pipeline_status, analysis_status)
@@ -306,29 +389,31 @@ def run_findings_csv(request, run_id: str):
 
 
 def benchmark_csv(request):
-    """?runs=a,b (empty: the newest completed run per method x Rendition x model)."""
+    """?runs=a,b; with no runs it downloads nothing and says so on the Analysis page."""
     kind = "documents.csv" if request.GET.get("format") == "documents" else "csv"
     run_ids = _split(str(request.GET.get("runs", "")))
+    if not run_ids:
+        messages.error(request, NO_RUNS_SELECTED)
+        return redirect("analysis")
     name = "benchmark_documents.csv" if kind == "documents.csv" else "benchmark.csv"
-    return _csv_download(
-        "POST", f"/benchmark?format={kind}", name, json={"run_ids": run_ids or None}
-    )
+    return _csv_download("POST", f"/benchmark?format={kind}", name, json={"run_ids": run_ids})
 
 
 def analysis_export(request):
     """format=findings|matrix&run_ids=a&run_ids=b, as query or as the posted runs form.
 
     Proxies the backend's POST /corpus/export: the Property Findings or the Reporting Matrix
-    of the chosen runs (none: the backend's newest Corpus runs).
+    of the ticked runs. With none ticked it exports nothing and says so on the Analysis page,
+    rather than letting the backend pick its newest Corpus runs.
     """
     params = request.POST if request.method == "POST" else request.GET
     endpoint_format, file_name = EXPORT_FORMATS.get(
         str(params.get("format", "")), EXPORT_FORMATS["findings"]
     )
-    run_ids = [run_id for run_id in params.getlist("run_ids") if run_id.strip()]
+    run_ids = _ticked(params.getlist("run_ids"))
+    if not run_ids:
+        messages.error(request, NO_RUNS_SELECTED)
+        return redirect("analysis")
     return _csv_download(
-        "POST",
-        f"/corpus/export?format={endpoint_format}",
-        file_name,
-        json={"run_ids": run_ids or None},
+        "POST", f"/corpus/export?format={endpoint_format}", file_name, json={"run_ids": run_ids}
     )
