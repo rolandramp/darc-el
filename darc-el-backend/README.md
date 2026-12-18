@@ -120,10 +120,12 @@ naming the model and the missing keys; an embedding model takes none. A model wi
 is usable for chat only if it declares chat parameters. With `--llm-base-url` or
 `--ocr-base-url` the parameters still come from the registry entry of the model recorded
 (ADR 0006).
-An Analysis Run can override the chat `temperature` and `max_tokens` (`POST /analysis/runs`
-with `"temperature"` and `"max_tokens"`, same bounds); `POST /pipeline` takes the same two and
-passes them to every run it starts. The effective values are stored on the
-run and on each Finding; runs and Findings stored before this are shown with them empty.
+An Analysis Run can override the chat `temperature`, `max_tokens`, `top_p` and
+`reasoning_effort` (`POST /analysis/runs`, same bounds); `POST /pipeline` takes the same four
+and passes them to every run it starts. For `temperature`, `top_p` and `reasoning_effort` a
+missing field is no override and a field given as `null` is "not sent" (ADR 0007). The
+effective values are stored on the run and on each Finding; runs and Findings stored before
+they were recorded (`max_tokens` null) show them as not recorded (`?`).
 A Text Extraction can override the OCR `temperature`, `max_tokens` and `request_timeout`
 (`POST /extract/batch`, same bounds, `request_timeout` > 0). The effective values are
 reported under `ocr`, next to `model`, in the job's status and result.

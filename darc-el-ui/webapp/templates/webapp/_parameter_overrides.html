@@ -2,15 +2,21 @@
 Optional Model Parameters overrides for a form. `fields` comes from model_parameters.override_fields,
 `id` names the fieldset, and `form_id`, when given, ties the inputs to a form they are not inside.
 Each input has a hidden prefilled_<key> twin with the value it was prefilled with, so the view sends
-only the values the user changed.
+only the values the user changed. A field with choices is a dropdown whose blank option is "not
+sent"; a number that may be not sent has a <key>_not_sent box, with a prefilled twin of its own.
 {% endcomment %}
 <fieldset class="check-group" id="{{ id }}">
     <legend>Model parameters</legend>
     <div class="parameter-form">
         {% for field in fields %}
         <span class="param"><label>{{ field.label }}
-            <input class="input input-narrow" type="number" name="{{ field.key }}" value="{{ field.value }}" min="{{ field.min }}"{% if field.max %} max="{{ field.max }}"{% endif %} step="{{ field.step }}" data-parameter="{{ field.key }}"{% if form_id %} form="{{ form_id }}"{% endif %}></label>
-            <input type="hidden" name="prefilled_{{ field.key }}" value="{{ field.value }}" data-prefilled="{{ field.key }}"{% if form_id %} form="{{ form_id }}"{% endif %}></span>
+            {% if field.choices %}<select class="input" name="{{ field.key }}" data-parameter="{{ field.key }}"{% if form_id %} form="{{ form_id }}"{% endif %}>
+                <option value=""{% if not field.value %} selected{% endif %}>not sent</option>
+                {% for choice in field.choices %}<option value="{{ choice }}"{% if field.value == choice %} selected{% endif %}>{{ choice }}</option>{% endfor %}
+            </select>{% else %}<input class="input input-narrow" type="number" name="{{ field.key }}" value="{{ field.value }}" min="{{ field.min }}"{% if field.max %} max="{{ field.max }}"{% endif %} step="{{ field.step }}" data-parameter="{{ field.key }}"{% if form_id %} form="{{ form_id }}"{% endif %}>{% endif %}</label>
+            <input type="hidden" name="prefilled_{{ field.key }}" value="{{ field.value }}" data-prefilled="{{ field.key }}"{% if form_id %} form="{{ form_id }}"{% endif %}>
+            {% if field.has_not_sent %}<label><input type="checkbox" name="{{ field.key }}_not_sent" data-parameter="{{ field.key }}_not_sent"{% if field.not_sent %} checked{% endif %}{% if form_id %} form="{{ form_id }}"{% endif %}> not sent</label>
+            <input type="hidden" name="prefilled_{{ field.key }}_not_sent" value="{% if field.not_sent %}on{% endif %}" data-prefilled="{{ field.key }}_not_sent"{% if form_id %} form="{{ form_id }}"{% endif %}>{% endif %}</span>
         {% endfor %}
     </div>
     <span class="note">{{ note }}</span>

@@ -20,7 +20,13 @@ from django.contrib import messages
 from django.http import HttpResponse
 from django.shortcuts import redirect, render
 
-from webapp.model_parameters import CHAT_OVERRIDES, input_values, override_fields, overrides
+from webapp.model_parameters import (
+    CHAT_NOT_SENT,
+    CHAT_OVERRIDES,
+    input_values,
+    override_fields,
+    overrides,
+)
 from webapp.readiness import rendition_badges
 
 PROPERTIES = [
@@ -100,8 +106,8 @@ def chat_model_choices() -> dict[str, Any]:
             "options": [],
             "default": None,
             "error": error or "no registry",
-            "parameters": {"": input_values(None, CHAT_OVERRIDES)},
-            "fields": override_fields(None, CHAT_OVERRIDES),
+            "parameters": {"": input_values(None, CHAT_OVERRIDES, CHAT_NOT_SENT)},
+            "fields": override_fields(None, CHAT_OVERRIDES, CHAT_NOT_SENT),
         }
     registry = data.get("registry", {})
     providers = registry.get("providers", {})
@@ -119,17 +125,17 @@ def chat_model_choices() -> dict[str, Any]:
     # Each option's values to prefill, "" being the default model; the page's script switches
     # the inputs to them when another model is picked.
     default_parameters = (models.get(default) or {}).get("parameters")
-    parameters = {"": input_values(default_parameters, CHAT_OVERRIDES)}
+    parameters = {"": input_values(default_parameters, CHAT_OVERRIDES, CHAT_NOT_SENT)}
     for option in options:
         parameters[option["name"]] = input_values(
-            models[option["name"]].get("parameters"), CHAT_OVERRIDES
+            models[option["name"]].get("parameters"), CHAT_OVERRIDES, CHAT_NOT_SENT
         )
     return {
         "options": options,
         "default": default,
         "error": None,
         "parameters": parameters,
-        "fields": override_fields(default_parameters, CHAT_OVERRIDES),
+        "fields": override_fields(default_parameters, CHAT_OVERRIDES, CHAT_NOT_SENT),
     }
 
 
@@ -154,7 +160,8 @@ def pipeline_payload(post) -> dict[str, Any]:
 
     ValueError when Selected Documents is chosen with none ticked, since the backend would
     otherwise quietly run the Ground Truth Documents, or when a changed Model Parameter is out
-    of bounds. Only Model Parameters changed from their prefilled values are sent.
+    of bounds. Only Model Parameters changed from their prefilled values are sent; one changed
+    to "not sent" is sent as null.
     """
     scope = str(post.get("scope", "")).strip()
     payload: dict[str, Any] = {
@@ -176,7 +183,7 @@ def pipeline_payload(post) -> dict[str, Any]:
     model = str(post.get("model", "")).strip()
     if model:
         payload["model"] = model
-    payload.update(overrides(post, CHAT_OVERRIDES))
+    payload.update(overrides(post, CHAT_OVERRIDES, CHAT_NOT_SENT))
     return payload
 
 

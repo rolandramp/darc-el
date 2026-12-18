@@ -6,6 +6,8 @@
                 <th>Model</th>
                 <th>Temperature</th>
                 <th>Max tokens</th>
+                <th>Top P</th>
+                <th>Reasoning effort</th>
                 <th>Property</th>
                 <th title="Scored Documents">Docs</th>
                 <th title="Documents without a Finding (the analysis failed)">Missing</th>
@@ -23,7 +25,7 @@
             {% for row in rows %}
             <tr>
                 <td><a href="{% url 'analysis_run' row.run_id %}">{{ row.method }}/{{ row.rendition }}</a></td>
-                <td class="wrap">{{ row.model }}</td><td class="temperature">{% if row.temperature is not None %}{{ row.temperature }}{% endif %}</td><td class="max-tokens">{% if row.max_tokens is not None %}{{ row.max_tokens }}{% endif %}</td>
+                <td class="wrap">{{ row.model }}</td>{% include "webapp/_parameter_cells.html" %}
                 <td>{{ row.property }}</td>
                 <td>{{ row.documents }}</td>
                 <td>{{ row.missing }}</td>
@@ -41,8 +43,10 @@
     </table>
 </div>
 <p class="note">
-    Runs are grouped by method × Rendition × model × temperature × max_tokens. Empty temperature
-    and max tokens mean the run did not record them; such runs are never merged with newer ones.
+    Runs are grouped by method × Rendition × model × temperature × max_tokens × top_p ×
+    reasoning_effort. "–" means the value was not sent, so the Provider's default applied; "?"
+    means the run did not record its Model Parameters, and such runs are never merged with newer
+    ones.
     "-" means not measurable: no Ground Truth column for the Property (found rate only), or no
     positive or negative case among the scored Documents. Hover a column header for its meaning.
     {% if report.excluded_dois %}Few-shot example sources are not scored: {{ report.excluded_dois|join:", " }}.{% endif %}

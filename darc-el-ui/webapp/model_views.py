@@ -16,7 +16,7 @@ from django.contrib import messages
 from django.shortcuts import redirect, render
 
 from webapp.analysis_views import _call
-from webapp.model_parameters import REASONING_EFFORTS, parse_effort, parse_number
+from webapp.model_parameters import NOT_SENT, REASONING_EFFORTS, parse_effort, parse_number
 
 ROLES = [("chat", "Chat"), ("embedding", "Embedding"), ("ocr", "OCR")]
 ROLE_KEYS = {key for key, _ in ROLES}
@@ -37,7 +37,6 @@ ROLE_PARAMETERS = {
 }
 # temperature, top_p and reasoning_effort may be null, "not sent" (spec decision 3).
 NULLABLE_PARAMETERS = ("temperature", "top_p", "reasoning_effort")
-NOT_SENT = "_not_sent"
 # OCR's temperature stays a required number (spec decision 1).
 NOT_SENT_ROLES = ("chat", "")
 # A form starts with these not sent, so a new chat model or a role change to chat has every

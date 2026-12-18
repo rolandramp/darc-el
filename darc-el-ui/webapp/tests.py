@@ -225,7 +225,10 @@ class AnalysisPageTest(SimpleTestCase):
         self.assertEqual(body, {"run_ids": ["run1"]})
 
     def test_benchmark_groups_are_labelled_by_all_their_dimensions(self):
-        new = {**ROW, "model": "ministral", "temperature": 0.0, "max_tokens": 2048}
+        new = {
+            **ROW, "model": "ministral", "temperature": 0.0, "max_tokens": 2048,
+            "top_p": None, "reasoning_effort": "high",
+        }
         old = {**ROW, "run_id": "run0", "model": "ministral", "temperature": None, "max_tokens": None}
         self.backend({("POST", "/benchmark"): (200, {**REPORT, "rows": [new, old]})})
         response = self.client.post(
@@ -233,15 +236,17 @@ class AnalysisPageTest(SimpleTestCase):
         )
         html = response.content.decode()
         table = html[html.index('id="benchmark"') :]
-        for header in ("<th>Model</th>", "<th>Temperature</th>", "<th>Max tokens</th>"):
-            self.assertIn(header, table)
+        for header in ("Model", "Temperature", "Max tokens", "Top P", "Reasoning effort"):
+            self.assertIn(f"<th>{header}</th>", table)
         self.assertIn(
-            '<td class="wrap">ministral</td><td class="temperature">0.0</td><td class="max-tokens">2048</td>',
+            '<td class="wrap">ministral</td><td class="temperature">0.0</td><td class="max-tokens">2048</td>'
+            '<td class="top-p">–</td><td class="reasoning-effort">high</td>',
             table,
         )
-        # Runs stored before the values were recorded are their own group, with empty values.
+        # Runs stored before the values were recorded are their own group, all "?".
         self.assertIn(
-            '<td class="wrap">ministral</td><td class="temperature"></td><td class="max-tokens"></td>',
+            '<td class="wrap">ministral</td><td class="temperature">?</td><td class="max-tokens">?</td>'
+            '<td class="top-p">?</td><td class="reasoning-effort">?</td>',
             table,
         )
 
@@ -1116,19 +1121,37 @@ class RunsTableTest(SimpleTestCase):
         response = self.page([CORPUS_RUN])
         self.assertContains(response, "<td>corpus</td>", html=False)
 
-    def test_the_runs_table_shows_temperature_and_max_tokens(self):
-        recorded = scoped_run("g1", "ground_truth", temperature=0.0, max_tokens=2048)
+    def test_the_runs_table_shows_the_model_parameters(self):
+        recorded = scoped_run(
+            "g1", "ground_truth", temperature=0.0, max_tokens=2048, top_p=0.9, reasoning_effort="high"
+        )
+        not_sent = scoped_run(
+            "c1", "corpus", temperature=None, max_tokens=2048, top_p=None, reasoning_effort=None
+        )
         old = scoped_run("g2", "ground_truth")  # stored before the values were recorded
-        response = self.page([recorded, old])
-        self.assertContains(response, "<th>Temperature</th>", html=False)
-        self.assertContains(response, "<th>Max tokens</th>", html=False)
+        response = self.page([recorded, not_sent, old], query="?scope=all")
+        for header in ("Temperature", "Max tokens", "Top P", "Reasoning effort"):
+            self.assertContains(response, f"<th>{header}</th>", html=False)
         html = response.content.decode()
-        g1 = html[html.index('data-run="g1"') : html.index('data-run="g2"')]
+        g1 = html[html.index('data-run="g1"') : html.index('data-run="c1"')]
+        c1 = html[html.index('data-run="c1"') : html.index('data-run="g2"')]
         g2 = html[html.index('data-run="g2"') :]
-        self.assertIn('<td class="temperature">0.0</td>', g1)
-        self.assertIn('<td class="max-tokens">2048</td>', g1)
-        self.assertIn('<td class="temperature"></td>', g2)
-        self.assertIn('<td class="max-tokens"></td>', g2)
+        self.assertIn(
+            '<td class="temperature">0.0</td><td class="max-tokens">2048</td>'
+            '<td class="top-p">0.9</td><td class="reasoning-effort">high</td>',
+            g1,
+        )
+        # "Not sent" is a dash, "not recorded" a question mark.
+        self.assertIn(
+            '<td class="temperature">–</td><td class="max-tokens">2048</td>'
+            '<td class="top-p">–</td><td class="reasoning-effort">–</td>',
+            c1,
+        )
+        self.assertIn(
+            '<td class="temperature">?</td><td class="max-tokens">?</td>'
+            '<td class="top-p">?</td><td class="reasoning-effort">?</td>',
+            g2,
+        )
 
     def test_latest_is_per_temperature_and_max_tokens_too(self):
         runs = [
@@ -1659,13 +1682,14 @@ class MonitorModelRegistryTest(SimpleTestCase):
 
 
 class ChatModelPickerTest(SimpleTestCase):
-    def backend(self):
+    def backend(self, overrides=None):
         routes = {
             ("GET", "/llm/registry"): (200, REGISTRY_PAYLOAD),
             ("GET", "/pipeline/status"): (200, {"state": "idle"}),
             ("GET", "/analysis/status"): (200, {"state": "idle"}),
             ("GET", "/analysis/runs"): (200, {"runs": [], "count": 0}),
             ("POST", "/pipeline"): (202, {"pipeline_id": "p1", "dois": ["a"], "missing_pdfs": []}),
+            **(overrides or {}),
         }
         self.calls = []
         target = patch.object(analysis_views.httpx, "Client", FakeBackend(routes, self.calls))
@@ -1696,15 +1720,43 @@ class ChatModelPickerTest(SimpleTestCase):
         self.assertContains(response, "Model parameters")
         self.assertContains(response, 'name="temperature" value="0.0"')
         self.assertContains(response, 'name="max_tokens" value="2048"')
+        # The default model's top_p and reasoning_effort are null: prefilled as not sent.
+        self.assertContains(response, 'name="top_p" value=""')
+        self.assertContains(response, 'name="top_p_not_sent" data-parameter="top_p_not_sent" checked')
+        self.assertContains(response, 'name="temperature_not_sent" data-parameter="temperature_not_sent">')
+        self.assertContains(response, '<select class="input" name="reasoning_effort"')
+        self.assertContains(response, '<option value="" selected>not sent</option>')
         # use_json_schema is set only in the registry (spec decision 7).
         self.assertNotContains(response, 'name="use_json_schema"')
+
+    def test_a_set_top_p_and_reasoning_effort_are_prefilled(self):
+        registry = json.loads(json.dumps(REGISTRY_PAYLOAD))
+        registry["registry"]["models"]["local-chat"]["parameters"].update(
+            temperature=None, top_p=0.9, reasoning_effort="high"
+        )
+        self.backend({("GET", "/llm/registry"): (200, registry)})
+        response = self.client.get(reverse("analysis"))
+        self.assertContains(response, 'name="top_p" value="0.9"')
+        self.assertContains(response, 'name="prefilled_top_p" value="0.9"')
+        self.assertContains(response, '<option value="high" selected>high</option>')
+        self.assertContains(response, 'name="prefilled_reasoning_effort" value="high"')
+        self.assertContains(response, 'name="temperature_not_sent" data-parameter="temperature_not_sent" checked')
+        self.assertContains(response, 'name="prefilled_temperature_not_sent" value="on"')
 
     def test_each_chat_model_carries_its_values_for_the_prefill(self):
         self.backend()
         response = self.client.get(reverse("analysis"))
         parameters = response.context["chat_models"]["parameters"]
-        self.assertEqual(parameters[""], {"temperature": "0.0", "max_tokens": "2048"})
-        self.assertEqual(parameters["cloud-chat"], {"temperature": "0.0", "max_tokens": "2048"})
+        expected = {
+            "temperature": "0.0",
+            "temperature_not_sent": False,
+            "max_tokens": "2048",
+            "top_p": "",
+            "top_p_not_sent": True,
+            "reasoning_effort": "",
+        }
+        self.assertEqual(parameters[""], expected)
+        self.assertEqual(parameters["cloud-chat"], expected)
         self.assertNotIn("local-ocr", parameters)
         self.assertContains(response, 'id="chat-model-parameters"')
 
@@ -1736,6 +1788,63 @@ class ChatModelPickerTest(SimpleTestCase):
         )
         self.assertEqual(body["temperature"], 0.7)
         self.assertNotIn("max_tokens", body)
+
+    # The form as the default chat model prefills it: temperature 0.0, max_tokens 2048, top_p
+    # and reasoning_effort not sent.
+    PREFILLED_FORM = {
+        "temperature": "0.0",
+        "prefilled_temperature": "0.0",
+        "prefilled_temperature_not_sent": "",
+        "max_tokens": "2048",
+        "prefilled_max_tokens": "2048",
+        "top_p_not_sent": "on",
+        "prefilled_top_p": "",
+        "prefilled_top_p_not_sent": "on",
+        "reasoning_effort": "",
+        "prefilled_reasoning_effort": "",
+    }
+
+    def test_an_unchanged_prefill_sends_no_model_parameters(self):
+        body = self.pipeline_body(self.PREFILLED_FORM)
+        for key in ("temperature", "max_tokens", "top_p", "reasoning_effort"):
+            self.assertNotIn(key, body)
+
+    def test_a_changed_top_p_and_reasoning_effort_are_sent_alone(self):
+        form = {**self.PREFILLED_FORM, "top_p": "0.9", "reasoning_effort": "high"}
+        del form["top_p_not_sent"]
+        body = self.pipeline_body(form)
+        self.assertEqual(body["top_p"], 0.9)
+        self.assertEqual(body["reasoning_effort"], "high")
+        self.assertNotIn("temperature", body)
+        self.assertNotIn("max_tokens", body)
+
+    def test_a_parameter_changed_to_not_sent_is_sent_as_null(self):
+        form = {
+            **self.PREFILLED_FORM,
+            "temperature_not_sent": "on",
+            "prefilled_reasoning_effort": "high",
+        }
+        del form["temperature"]  # the script disables the number while "not sent" is ticked
+        body = self.pipeline_body(form)
+        self.assertIn("temperature", body)
+        self.assertIsNone(body["temperature"])
+        self.assertIn("reasoning_effort", body)
+        self.assertIsNone(body["reasoning_effort"])
+        self.assertNotIn("top_p", body)
+
+    def test_a_value_ticked_as_not_sent_too_starts_nothing(self):
+        self.backend()
+        form = {"action": "start_pipeline", **self.PREFILLED_FORM, "top_p": "0.9"}
+        response = self.client.post(reverse("analysis"), form, follow=True)
+        self.assertContains(response, "top_p is both set to 0.9 and ticked as not sent")
+        self.assertNotIn("/pipeline", [path for method, path, _ in self.calls if method == "POST"])
+
+    def test_an_unknown_reasoning_effort_starts_nothing(self):
+        self.backend()
+        form = {"action": "start_pipeline", **self.PREFILLED_FORM, "reasoning_effort": "huge"}
+        response = self.client.post(reverse("analysis"), form, follow=True)
+        self.assertContains(response, "reasoning_effort must be one of")
+        self.assertNotIn("/pipeline", [path for method, path, _ in self.calls if method == "POST"])
 
     def test_a_model_parameter_out_of_bounds_starts_nothing(self):
         self.backend()

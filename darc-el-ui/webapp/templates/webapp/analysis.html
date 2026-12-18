@@ -123,7 +123,7 @@
         <p>
             {% include "webapp/_chat_model_select.html" %}
         </p>
-        {% include "webapp/_parameter_overrides.html" with id="chat-parameters" fields=chat_models.fields note="Prefilled from the chat model's registry values; only the values you change are sent, for every run the pipeline starts." %}
+        {% include "webapp/_parameter_overrides.html" with id="chat-parameters" fields=chat_models.fields note="Prefilled from the chat model's registry values; only the values you change are sent, for every run the pipeline starts. Not sent: the request leaves the value out and the Provider's default applies." %}
         <button class="btn" type="submit" id="start-pipeline" {% if running %}disabled title="Something is already running"{% endif %}>Start pipeline</button>
     </form>
 </section>
@@ -144,7 +144,7 @@
     </nav>
     <p class="form-actions">
         <a class="btn btn-link" id="select-latest" href="?scope={{ scope_filter }}&amp;select=latest">Select latest</a>
-        <span class="note">Ticks the newest completed run per method × Rendition × model × temperature × max_tokens among the shown runs.</span>
+        <span class="note">Ticks the newest completed run per method × Rendition × model × temperature × max_tokens × top_p × reasoning_effort among the shown runs.</span>
     </p>
     {% if not runs_shown %}
     <p>No Analysis Runs with this Run Scope.</p>
@@ -162,13 +162,15 @@
                         <th>Model</th>
                         <th>Temperature</th>
                         <th>Max tokens</th>
+                        <th>Top P</th>
+                        <th>Reasoning effort</th>
                         <th>State</th>
                         <th>Started</th>
                         <th>Documents</th>
                         <th title="Corpus Documents the run has no Finding for (corpus runs only)">Not covered</th>
                         <th>Analysed / reused / failed</th>
                         <th>Findings CSV</th>
-                        <th title="The newest completed run per method × Rendition × model × temperature × max_tokens among the shown runs">Latest</th>
+                        <th title="The newest completed run per method × Rendition × model × temperature × max_tokens × top_p × reasoning_effort among the shown runs">Latest</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -179,8 +181,7 @@
                         <td>{{ run.method }}/{{ run.rendition }}</td>
                         <td>{{ run.scope|default:"-" }}</td>
                         <td class="wrap">{{ run.model }}</td>
-                        <td class="temperature">{% if run.temperature is not None %}{{ run.temperature }}{% endif %}</td>
-                        <td class="max-tokens">{% if run.max_tokens is not None %}{{ run.max_tokens }}{% endif %}</td>
+                        {% include "webapp/_parameter_cells.html" with row=run %}
                         <td><span class="status-badge {% if run.state == 'completed' %}status-ok{% elif run.state == 'failed' %}status-fail{% else %}status-warn{% endif %}">{{ run.state }}</span></td>
                         <td>{{ run.started_at|slice:":16" }}</td>
                         <td class="documents">{{ run.dois|length }}</td>
@@ -239,19 +240,30 @@
 {{ chat_models.parameters|json_script:"chat-model-parameters" }}
 <script>
     // Prefill the Model parameters with the picked chat model's registry values, and record
-    // them as the prefilled ones, so only values changed from them are sent.
+    // them as the prefilled ones, so only values changed from them are sent. A ticked "not
+    // sent" box disables its number, which the view would otherwise refuse alongside it.
     (function () {
         const select = document.getElementById("model");
         const fieldset = document.getElementById("chat-parameters");
         if (!select || !fieldset) return;
         const parameters = JSON.parse(document.getElementById("chat-model-parameters").textContent);
+        const notSent = fieldset.querySelectorAll('input[type="checkbox"][name$="_not_sent"]');
+        const sync = () => notSent.forEach((box) => {
+            const number = fieldset.querySelector(`input[name="${box.name.replace(/_not_sent$/, "")}"]`);
+            if (number) number.disabled = box.checked;
+        });
         select.addEventListener("change", () => {
             const values = parameters[select.value] || {};
-            fieldset.querySelectorAll("input[data-parameter], input[data-prefilled]").forEach((input) => {
-                const key = input.dataset.parameter || input.dataset.prefilled;
-                input.value = values[key] ?? "";
+            fieldset.querySelectorAll("[data-parameter], [data-prefilled]").forEach((input) => {
+                const value = values[input.dataset.parameter || input.dataset.prefilled];
+                if (input.type === "checkbox") input.checked = value === true;
+                else if (typeof value === "boolean") input.value = value ? "on" : "";
+                else input.value = value ?? "";
             });
+            sync();
         });
+        notSent.forEach((box) => box.addEventListener("change", sync));
+        sync();  // the browser may restore a ticked box when the page is reloaded
     })();
 </script>
 {% endblock %}

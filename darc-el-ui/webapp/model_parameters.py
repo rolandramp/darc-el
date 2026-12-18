@@ -5,6 +5,10 @@ The Analysis page and the Text Extraction form prefill their parameter inputs fr
 chosen model's registry values. Next to each input a hidden prefilled_<key> input holds the
 value it was prefilled with, so the view sends only the values the user changed: an
 unchanged value is left to the backend, which reads it from the registry itself.
+
+A chat model's temperature, top_p and reasoning_effort may be "not sent" (null, ADR 0007): a
+<key>_not_sent box next to the number, the blank option of the dropdown. Changed to "not sent",
+such a value is sent as an explicit null.
 """
 
 from __future__ import annotations
@@ -12,20 +16,27 @@ from __future__ import annotations
 import math
 from typing import Any
 
-# The inputs' labels and bounds, as in the backend's ChatParameters / OcrParameters.
-# request_timeout must be more than 0, which HTML cannot say: parse_number refuses 0.
-FIELDS = {
-    "temperature": {"label": "Temperature", "min": "0", "max": "2", "step": "any"},
-    "max_tokens": {"label": "Max tokens", "min": "1", "step": "1"},
-    "request_timeout": {"label": "Request timeout (s)", "min": "0", "step": "any"},
-}
-# What can be overridden; use_json_schema is set only in the registry.
-CHAT_OVERRIDES = ("temperature", "max_tokens")
-OCR_OVERRIDES = ("temperature", "max_tokens", "request_timeout")
-PREFILLED = "prefilled_"
 # The values the backend's ReasoningEffort allows; which of them a model accepts is left to the
 # Provider (spec decision 5).
 REASONING_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+# The inputs' labels and bounds, as in the backend's ChatParameters / OcrParameters.
+# request_timeout and top_p must be more than 0, which HTML cannot say: parse_number refuses 0.
+FIELDS = {
+    "temperature": {"label": "Temperature", "min": "0", "max": "2", "step": "any"},
+    "max_tokens": {"label": "Max tokens", "min": "1", "step": "1"},
+    "top_p": {"label": "Top P", "min": "0", "max": "1", "step": "any"},
+    "reasoning_effort": {"label": "Reasoning effort", "choices": REASONING_EFFORTS},
+    "request_timeout": {"label": "Request timeout (s)", "min": "0", "step": "any"},
+}
+# What can be overridden; use_json_schema is set only in the registry.
+CHAT_OVERRIDES = ("temperature", "max_tokens", "top_p", "reasoning_effort")
+OCR_OVERRIDES = ("temperature", "max_tokens", "request_timeout")
+# The chat overrides that may be "not sent"; OCR's temperature stays a required number.
+CHAT_NOT_SENT = ("temperature", "top_p", "reasoning_effort")
+PREFILLED = "prefilled_"
+NOT_SENT = "_not_sent"
+# A blank field: no override, unlike None, which is "not sent".
+_BLANK = object()
 
 
 def parse_number(post, key: str) -> float | int | None:
@@ -55,12 +66,12 @@ def parse_number(post, key: str) -> float | int | None:
     return value
 
 
-def parse_effort(post) -> str | None:
+def parse_effort(post, key: str = "reasoning_effort") -> str | None:
     """The reasoning effort picked in the form; None for the "not sent" choice (blank).
 
     ValueError when it is not one of REASONING_EFFORTS.
     """
-    text = str(post.get("reasoning_effort", "")).strip()
+    text = str(post.get(key, "")).strip()
     if not text:
         return None
     if text not in REASONING_EFFORTS:
@@ -70,33 +81,88 @@ def parse_effort(post) -> str | None:
     return text
 
 
-def input_values(parameters: dict[str, Any] | None, keys: tuple[str, ...]) -> dict[str, str]:
+def _has_not_sent_box(key: str, not_sent: tuple[str, ...]) -> bool:
+    """Whether the key's input has a "not sent" box: a number that may be null."""
+    return key in not_sent and "choices" not in FIELDS[key]
+
+
+def input_values(
+    parameters: dict[str, Any] | None, keys: tuple[str, ...], not_sent: tuple[str, ...] = ()
+) -> dict[str, str | bool]:
     """The values as the inputs show them: numbers as text, so 0.0 is shown and not blank;
-    a value the model does not declare is blank."""
+    a value the model does not declare is blank. A number of `not_sent` also has
+    <key>_not_sent, true when the model's value is null; a dropdown's null is blank."""
     parameters = parameters or {}
-    return {key: "" if parameters.get(key) is None else str(parameters[key]) for key in keys}
+    values: dict[str, str | bool] = {}
+    for key in keys:
+        value = parameters.get(key)
+        values[key] = "" if value is None else str(value)
+        if _has_not_sent_box(key, not_sent):
+            values[key + NOT_SENT] = key in parameters and value is None
+    return values
 
 
-def override_fields(parameters: dict[str, Any] | None, keys: tuple[str, ...]) -> list[dict]:
+def override_fields(
+    parameters: dict[str, Any] | None, keys: tuple[str, ...], not_sent: tuple[str, ...] = ()
+) -> list[dict]:
     """The inputs of _parameter_overrides.html, prefilled with the model's values."""
-    values = input_values(parameters, keys)
-    return [{"key": key, "value": values[key], **FIELDS[key]} for key in keys]
+    values = input_values(parameters, keys, not_sent)
+    return [
+        {
+            "key": key,
+            "value": values[key],
+            "has_not_sent": _has_not_sent_box(key, not_sent),
+            "not_sent": values.get(key + NOT_SENT, False),
+            **FIELDS[key],
+        }
+        for key in keys
+    ]
 
 
-def overrides(post, keys: tuple[str, ...]) -> dict[str, float | int]:
-    """The values the user changed from the prefilled ones; a blank one is not sent.
+def _form_value(post, key: str, not_sent: tuple[str, ...], prefix: str = "") -> Any:
+    """One parameter as the form gives it: a value, None for "not sent", or _BLANK.
+
+    ValueError when it is not a number, out of bounds, not a known effort, or a number that is
+    also ticked as not sent.
+    """
+    name = prefix + key
+    if "choices" in FIELDS[key]:
+        return parse_effort(post, name) if name in post else _BLANK
+    # Bounds are checked on what the user entered, not on the prefilled twin.
+    value = parse_number(post, name)
+    if _has_not_sent_box(key, not_sent) and post.get(name + NOT_SENT):
+        if value is not None:
+            raise ValueError(f"{key} is both set to {value} and ticked as not sent: clear one of them.")
+        return None
+    return _BLANK if value is None else value
+
+
+def overrides(post, keys: tuple[str, ...], not_sent: tuple[str, ...] = ()) -> dict[str, Any]:
+    """The values the user changed from the prefilled ones; a blank one is not sent, one
+    changed to "not sent" is sent as None.
 
     ValueError when a changed value is not a number or out of bounds.
     """
-    changed: dict[str, float | int] = {}
+    changed: dict[str, Any] = {}
     for key in keys:
-        value = parse_number(post, key)
-        if value is None:
+        value = _form_value(post, key, not_sent)
+        if value is _BLANK:
             continue
         try:
-            prefilled = parse_number(post, PREFILLED + key)
+            prefilled = _form_value(post, key, not_sent, PREFILLED)
         except ValueError:
-            prefilled = None
-        if value != prefilled:
+            prefilled = _BLANK
+        if prefilled is _BLANK or value != prefilled:
             changed[key] = value
     return changed
+
+
+def parameter_cells(row: dict[str, Any]) -> dict[str, str]:
+    """A run's or Benchmark row's Model Parameters as table cells: `?` when not recorded (a
+    run stored before them, max_tokens null), `–` when not sent (ADR 0007)."""
+    recorded = row.get("max_tokens") is not None
+    cells = {}
+    for key in CHAT_OVERRIDES:
+        value = row.get(key)
+        cells[key] = "?" if not recorded else "–" if value is None else str(value)
+    return cells

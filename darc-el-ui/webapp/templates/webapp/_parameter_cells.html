@@ -1,0 +1,3 @@
+{% load model_parameters_tags %}{% comment %}
+The Model Parameters cells of a run or Benchmark row: "–" when not sent, "?" when not recorded.
+{% endcomment %}{% with cells=row|parameter_cells %}<td class="temperature">{{ cells.temperature }}</td><td class="max-tokens">{{ cells.max_tokens }}</td><td class="top-p">{{ cells.top_p }}</td><td class="reasoning-effort">{{ cells.reasoning_effort }}</td>{% endwith %}

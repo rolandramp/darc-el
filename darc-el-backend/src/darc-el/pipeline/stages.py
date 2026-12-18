@@ -14,12 +14,20 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
-from analysis import AnalysisRun, AnalysisRunRequest, AnalysisRunService, FindingOutcome, RunScope
+from analysis import (
+    NULLABLE_PARAMETERS,
+    AnalysisRun,
+    AnalysisRunRequest,
+    AnalysisRunService,
+    FindingOutcome,
+    RunScope,
+)
 from benchmark import BenchmarkReport, BenchmarkService, NoGroundTruthInScope
 from corpus import CorpusService
 from ground_truth import GroundTruth
 from indexing import IndexOutcome, RenditionIndexService
 from infra.doi import normalize_doi
+from infra.llm import ReasoningEffort
 from pydantic import BaseModel, Field
 from text_extraction import (
     ExtractionMethod,
@@ -56,10 +64,22 @@ class PipelineRequest(BaseModel):
     )
     model: str | None = Field(default=None, description="Chat model; empty = the default model.")
     temperature: float | None = Field(
-        default=None, ge=0.0, le=2.0, description="Empty = the chat model's registry value."
+        default=None,
+        ge=0.0,
+        le=2.0,
+        description="Missing = the chat model's registry value; null = not sent.",
     )
     max_tokens: int | None = Field(
-        default=None, ge=1, description="Empty = the chat model's registry value."
+        default=None, ge=1, description="Missing or null = the chat model's registry value."
+    )
+    top_p: float | None = Field(
+        default=None,
+        gt=0.0,
+        le=1.0,
+        description="Missing = the chat model's registry value; null = not sent.",
+    )
+    reasoning_effort: ReasoningEffort | None = Field(
+        default=None, description="Missing = the chat model's registry value; null = not sent."
     )
     overwrite_extraction: bool = False
     overwrite_index: bool = False
@@ -305,10 +325,13 @@ class Pipeline:
                     )
                     state = "partial"
                     continue
-                # The pipeline's empty temperature is no override, never "not sent".
-                overrides = (
-                    {} if request.temperature is None else {"temperature": request.temperature}
-                )
+                # Passed on only when given, so a missing one stays no override and one given
+                # as null stays "not sent" (ADR 0007).
+                overrides = {
+                    name: getattr(request, name)
+                    for name in NULLABLE_PARAMETERS
+                    if name in request.model_fields_set
+                }
                 run_request = AnalysisRunRequest(
                     method=method,
                     rendition=rendition,

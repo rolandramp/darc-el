@@ -142,7 +142,26 @@ class PipelineServiceTest(PipelineFixture):
     def test_without_overrides_every_run_uses_the_registry_parameters(self):
         report = self.service().run(PipelineRequest(properties=PROPERTIES))
         runs = [self.store.get_run(run_id) for run_id in report.run_ids]
-        self.assertEqual({(r.temperature, r.max_tokens) for r in runs}, {(0.0, 2048)})
+        self.assertEqual(
+            {(r.temperature, r.max_tokens, r.top_p, r.reasoning_effort) for r in runs},
+            {(0.0, 2048, None, None)},
+        )
+
+    def test_top_p_and_reasoning_effort_overrides_reach_every_run(self):
+        report = self.service().run(
+            PipelineRequest(properties=PROPERTIES, top_p=0.9, reasoning_effort="high")
+        )
+        runs = [self.store.get_run(run_id) for run_id in report.run_ids]
+        self.assertEqual(
+            {(r.temperature, r.top_p, r.reasoning_effort) for r in runs}, {(0.0, 0.9, "high")}
+        )
+
+    def test_a_null_temperature_is_an_override_to_not_sent(self):
+        # Missing is no override; present as null is "not sent" (ADR 0007), as for a run.
+        request = PipelineRequest.model_validate({"properties": PROPERTIES, "temperature": None})
+        report = self.service().run(request)
+        runs = [self.store.get_run(run_id) for run_id in report.run_ids]
+        self.assertEqual({r.temperature for r in runs}, {None})
 
     def test_second_run_reuses_everything(self):
         self.service().run(PipelineRequest(properties=PROPERTIES))
