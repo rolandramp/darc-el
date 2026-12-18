@@ -11,7 +11,7 @@ from analysis import (
 )
 from vocabulary import Property, Quantity
 
-from tests.fakes import FakeChatClient
+from tests.fakes import CHAT_PARAMETERS, FakeChatClient
 from tests.paths import REPO_ROOT
 
 PROMPT_SETS = load_prompt_sets(REPO_ROOT / "config" / "prompts")
@@ -115,24 +115,29 @@ class ParseAnswerTest(unittest.TestCase):
             parse_answer("The overpotential is 270 mV.", Property.OVERPOTENTIAL)
 
 
+def asker(client, **changes):
+    options = CHAT_PARAMETERS | changes
+    return PropertyAsker(client, "m", **options)
+
+
 class PropertyAskerTest(unittest.TestCase):
-    def test_sends_json_schema(self):
+    def test_sends_its_model_parameters_and_the_json_schema(self):
         client = FakeChatClient(lambda messages, n: GOOD)
-        answer = PropertyAsker(client, "m").ask(OVERPOTENTIAL, "text")
+        answer = asker(client, temperature=0.7, max_tokens=321).ask(OVERPOTENTIAL, "text")
         self.assertEqual(answer.values[0].value, 270)
         payload = client.calls[0]
         self.assertEqual(payload["model"], "m")
-        self.assertEqual(payload["temperature"], 0.0)
+        self.assertEqual((payload["temperature"], payload["max_tokens"]), (0.7, 321))
         self.assertEqual(payload["response_format"]["type"], "json_schema")
 
     def test_json_schema_can_be_switched_off(self):
         client = FakeChatClient(lambda messages, n: GOOD)
-        PropertyAsker(client, "m", use_json_schema=False).ask(OVERPOTENTIAL, "text")
+        asker(client, use_json_schema=False).ask(OVERPOTENTIAL, "text")
         self.assertNotIn("response_format", client.calls[0])
 
     def test_retries_once_with_feedback(self):
         client = FakeChatClient(lambda messages, n: "nonsense" if n == 1 else GOOD)
-        answer = PropertyAsker(client, "m").ask(OVERPOTENTIAL, "text")
+        answer = asker(client).ask(OVERPOTENTIAL, "text")
         self.assertTrue(answer.reported)
         self.assertEqual(len(client.calls), 2)
         self.assertIn("not usable", client.calls[1]["messages"][-1]["content"])
@@ -140,26 +145,26 @@ class PropertyAskerTest(unittest.TestCase):
     def test_gives_up_after_retries(self):
         client = FakeChatClient(lambda messages, n: "nonsense")
         with self.assertRaises(AskError):
-            PropertyAsker(client, "m", retries=1).ask(OVERPOTENTIAL, "text")
+            asker(client, retries=1).ask(OVERPOTENTIAL, "text")
         self.assertEqual(len(client.calls), 2)
 
     def test_empty_answer_is_not_echoed_back(self):
         # Mistral rejects an assistant message without content with a 400.
         client = FakeChatClient(lambda messages, n: "" if n == 1 else GOOD)
-        PropertyAsker(client, "m").ask(OVERPOTENTIAL, "text")
+        asker(client).ask(OVERPOTENTIAL, "text")
         self.assertEqual(len(client.calls), 2)
         self.assertEqual(client.calls[1]["messages"], client.calls[0]["messages"])
 
     def test_answer_cut_off_by_reasoning_gets_a_bigger_budget(self):
         client = FakeChatClient(lambda messages, n: (None, "length") if n == 1 else GOOD)
-        answer = PropertyAsker(client, "m", max_tokens=100).ask(OVERPOTENTIAL, "text")
+        answer = asker(client, max_tokens=100).ask(OVERPOTENTIAL, "text")
         self.assertTrue(answer.reported)
         self.assertEqual([c["max_tokens"] for c in client.calls], [100, 400])
 
     def test_cut_off_every_time_says_so(self):
         client = FakeChatClient(lambda messages, n: (None, "length"))
         with self.assertRaisesRegex(AskError, "without answering"):
-            PropertyAsker(client, "m").ask(OVERPOTENTIAL, "text")
+            asker(client).ask(OVERPOTENTIAL, "text")
 
     def test_provider_400_fails_the_page_with_its_message(self):
         error = RuntimeError("Error code: 400 - Provider returned error")
@@ -170,14 +175,14 @@ class PropertyAskerTest(unittest.TestCase):
         }
         client = FakeChatClient(lambda messages, n: error)
         with self.assertRaisesRegex(AskError, "Assistant message must have content"):
-            PropertyAsker(client, "m").ask(OVERPOTENTIAL, "text")
+            asker(client).ask(OVERPOTENTIAL, "text")
 
     def test_other_client_errors_still_propagate(self):
         error = RuntimeError("unauthorized")
         error.status_code = 401
         client = FakeChatClient(lambda messages, n: error)
         with self.assertRaises(RuntimeError) as caught:
-            PropertyAsker(client, "m").ask(OVERPOTENTIAL, "text")
+            asker(client).ask(OVERPOTENTIAL, "text")
         self.assertNotIsInstance(caught.exception, AskError)
 
 

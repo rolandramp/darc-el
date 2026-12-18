@@ -20,7 +20,7 @@ from corpus import RenditionStore
 from ground_truth import parse_ground_truth_rows
 from vocabulary import AnalysisMethod, Property, Rendition
 
-from tests.fakes import FakeChatClient, last_passage, markdown
+from tests.fakes import CHAT_PARAMETERS, FakeChatClient, last_passage, markdown
 from tests.paths import REPO_ROOT
 
 GROUND_TRUTH = parse_ground_truth_rows(
@@ -85,7 +85,7 @@ class RunFixture(unittest.TestCase):
         return AnalysisRunService(
             renditions=RenditionStore(root=self.root / "extracted"),
             prompts_dir=self.prompts,
-            asker_factory=lambda model: PropertyAsker(self.client, model or "m", retries=0),
+            asker_factory=lambda model: PropertyAsker(self.client, model or "m", **CHAT_PARAMETERS, retries=0),
             store=self.store,
             ground_truth=GROUND_TRUTH,
         )
@@ -168,6 +168,19 @@ class AnalysisRunServiceTest(RunFixture):
         self.assertEqual(statuses, ["analysed", "failed", "failed"])
         self.assertIn("gave a usable answer", run.outcomes[1].error)
         self.assertIn("no ocr Rendition", run.outcomes[2].error)
+
+    def test_a_model_without_chat_parameters_is_refused_when_the_run_starts(self):
+        from workspace import LlmModels
+
+        from tests.fakes import parameter_registry
+
+        registry, clients = parameter_registry()
+        service = self.service()
+        service.asker_factory = LlmModels(lambda: registry).asker
+        with self.assertRaisesRegex(ValueError, "model 'bare' has no chat parameters"):
+            service.plan(AnalysisRunRequest(model="bare"))
+        self.assertEqual(self.store.list_runs(), [])
+        self.assertEqual(clients, [])
 
     def test_unreachable_model_fails_the_run(self):
         def unreachable(messages, n):

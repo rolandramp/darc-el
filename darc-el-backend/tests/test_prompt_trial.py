@@ -17,7 +17,14 @@ from workspace import MemoryStorage, Workspace
 
 import analyze_cli
 import main
-from tests.fakes import FakeChatClient, FakeModels, cli_workspace, last_passage, markdown
+from tests.fakes import (
+    CHAT_PARAMETERS,
+    FakeChatClient,
+    FakeModels,
+    cli_workspace,
+    last_passage,
+    markdown,
+)
 from tests.paths import REPO_ROOT
 
 PROMPTS_DIR = REPO_ROOT / "config" / "prompts"
@@ -73,7 +80,7 @@ class TrialFixture(unittest.TestCase):
         return PromptTrialService(
             store=RenditionStore(root=self.root),
             prompts_dir=PROMPTS_DIR,
-            asker_factory=lambda model: PropertyAsker(self.client, model or "default-model"),
+            asker_factory=lambda model: PropertyAsker(self.client, model or "default-model", **CHAT_PARAMETERS),
             ground_truth=GROUND_TRUTH,
         )
 

@@ -26,7 +26,7 @@ from vocabulary import AnalysisMethod, Property, Rendition
 from workspace import MemoryStorage, Workspace
 
 import main
-from tests.fakes import FakeChatClient, FakeModels, last_passage, markdown
+from tests.fakes import CHAT_PARAMETERS, FakeChatClient, FakeModels, last_passage, markdown
 from tests.paths import REPO_ROOT
 
 PROMPT_SETS = load_prompt_sets(REPO_ROOT / "config" / "prompts")
@@ -98,7 +98,7 @@ class RetrievalFixture(unittest.TestCase):
         self.methods = MethodBuilder(self.renditions, embedder=self.embedder, chunks=self.chunks)
 
     def asker(self, model=None):
-        return PropertyAsker(self.client, model or "m", retries=0)
+        return PropertyAsker(self.client, model or "m", **CHAT_PARAMETERS, retries=0)
 
 
 class IndexingTest(RetrievalFixture):

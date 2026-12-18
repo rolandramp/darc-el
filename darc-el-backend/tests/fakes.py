@@ -7,6 +7,14 @@ from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
+# Model Parameters for tests, as a registry entry would give them.
+CHAT_PARAMETERS: dict[str, Any] = {"temperature": 0.0, "max_tokens": 2048, "use_json_schema": True}
+OCR_PARAMETERS: dict[str, Any] = {
+    "temperature": 0.0,
+    "max_tokens": 16384,
+    "request_timeout": 600,
+}
+
 
 class FakeChatClient:
     """OpenAI-compatible client whose replies come from `reply(messages, call_number)`.
@@ -61,7 +69,9 @@ class FakeModels:
     def asker(self, model: str | None) -> Any:
         from analysis import PropertyAsker
 
-        return PropertyAsker(self.client, model or self.default_model, retries=0)
+        return PropertyAsker(
+            self.client, model or self.default_model, **CHAT_PARAMETERS, retries=0
+        )
 
     def embedder(self) -> Any:
         if self._embedder is None:
@@ -169,3 +179,43 @@ class RecordingOperation:
 
     def cancelled(self) -> bool:
         return self.cancel_after is not None and len(self.progress_items) >= self.cancel_after
+
+
+def parameter_registry(**models):
+    """A live registry whose clients are FakeChatClients answering 'not reported'."""
+    from infra.llm import OpenAIClientService
+    from infra.llm_registry import parse_registry
+
+    raw = {
+        "default_model": "chat-a",
+        "default_embedding_model": "embed",
+        "default_ocr_model": "ocr-a",
+        "providers": {"local": {"base_url": "http://local:8080"}},
+        "models": {
+            "chat-a": {
+                "provider": "local",
+                "role": "chat",
+                "parameters": {"temperature": 0.3, "max_tokens": 777, "use_json_schema": False},
+            },
+            "chat-b": {
+                "provider": "local",
+                "role": "chat",
+                "parameters": {"temperature": 1.5, "max_tokens": 99, "use_json_schema": True},
+            },
+            "bare": {"provider": "local"},
+            "embed": {"provider": "local", "role": "embedding"},
+            "ocr-a": {
+                "provider": "local",
+                "role": "ocr",
+                "parameters": {"temperature": 0.1, "max_tokens": 5000, "request_timeout": 42},
+            },
+        }
+        | models,
+    }
+    clients = []
+
+    def client(base_url, api_key):
+        clients.append(FakeChatClient(lambda messages, n: {"reported": False, "values": []}))
+        return clients[-1]
+
+    return OpenAIClientService(registry_config=parse_registry(raw), client_factory=client), clients

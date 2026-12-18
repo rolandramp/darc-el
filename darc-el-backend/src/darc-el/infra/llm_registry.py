@@ -15,7 +15,7 @@ from typing import Any
 
 import yaml
 from infra.errors import Conflict, NotFound
-from infra.llm import LLMRegistryFileConfig, OpenAIClientService
+from infra.llm import LLMRegistryFileConfig, OpenAIClientService, validation_message
 from pydantic import ValidationError
 
 SECRETS_FILE_NAME = "llm_secrets.yaml"
@@ -37,16 +37,6 @@ class RegistryConflict(Conflict):
 
 def text_revision(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
-
-
-def validation_message(exc: ValidationError) -> str:
-    """The errors of a ValidationError, without pydantic's links and input echoes."""
-    parts = []
-    for error in exc.errors():
-        location = ".".join(str(part) for part in error.get("loc", ()))
-        message = str(error.get("msg", "")).removeprefix("Value error, ")
-        parts.append(f"{location}: {message}" if location else message)
-    return "; ".join(parts)
 
 
 def parse_registry(raw: Any) -> LLMRegistryFileConfig:

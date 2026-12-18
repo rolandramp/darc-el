@@ -66,11 +66,6 @@ def _add_model_options(parser: argparse.ArgumentParser, one_method: bool = True)
         ),
     )
     parser.add_argument("--llm-config-path", default=str(REPO_ROOT / "config" / "llm_models.yaml"))
-    parser.add_argument(
-        "--no-json-schema",
-        action="store_true",
-        help="Don't send response_format (for providers that reject JSON schemas)",
-    )
 
 
 def _add_storage_options(parser: argparse.ArgumentParser) -> None:
@@ -248,7 +243,6 @@ def workspace_from_args(args: argparse.Namespace):
             chat_url=getattr(args, "llm_base_url", None),
             embed_url=getattr(args, "embed_base_url", None),
             ocr_url=getattr(args, "ocr_base_url", None),
-            use_json_schema=not getattr(args, "no_json_schema", False),
         ),
         storage=MemoryStorage() if getattr(args, "no_store", False) else Neo4jStorage(neo4j),
     )

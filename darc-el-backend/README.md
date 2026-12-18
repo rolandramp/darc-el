@@ -106,8 +106,20 @@ providers:
   llama_cpp: {base_url: "http://darc-el-llama-cpp-backend:8080", profile: gpu}
   openai: {base_url: "https://api.openai.com/v1", api_key: "${OPENAI_API_KEY}", requires_key: true}
 models:
-  mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M: {provider: llama_cpp, role: chat}
+  mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M:
+    provider: llama_cpp
+    role: chat
+    parameters: {temperature: 0.0, max_tokens: 2048, use_json_schema: true}
 ```
+
+Each chat and OCR model declares its **Model Parameters** under `parameters:`: `temperature`,
+`max_tokens` and `use_json_schema` for a chat model, `temperature`, `max_tokens` and
+`request_timeout` for an OCR model (`temperature` 0–2, `max_tokens` ≥ 1, `request_timeout` > 0).
+The code has no defaults for them, so a registry whose chat or OCR model lacks one is refused,
+naming the model and the missing keys; an embedding model takes none. A model without a role
+is usable for chat only if it declares chat parameters. With `--llm-base-url` or
+`--ocr-base-url` the parameters still come from the registry entry of the model recorded
+(ADR 0006).
 
 A Provider's `api_key` is empty or a `${VAR}` reference to an environment variable; a key
 itself is refused there. Keys entered on the UI's Models page are kept in

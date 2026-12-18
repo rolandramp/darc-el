@@ -7,6 +7,10 @@ empty or a `${VAR}` reference to an environment variable, and a key entered on t
 page lives in the secrets file next to it, which wins over the environment variable.
 
 A Provider that needs a key and has none is not configured: it is never called.
+
+Each chat and OCR model declares its Model Parameters in a `parameters:` block whose keys depend
+on its role. The registry is the only place these values live: the code holds no defaults, so a
+chat or OCR model without all of its parameters makes the registry invalid (ADR 0006).
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Mapping
-from typing import Any, Callable, Literal
+from typing import Any, Callable, Literal, TypeVar
 
 from infra.errors import NotConfigured
 from pydantic import (
@@ -22,6 +26,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
+    ValidationError,
     field_validator,
     model_validator,
 )
@@ -98,13 +103,78 @@ class ProviderDefinition(BaseModel):
         return env_reference(self.api_key)
 
 
+def validation_message(exc: ValidationError, prefix: str = "") -> str:
+    """The errors of a ValidationError, without pydantic's links and input echoes; `prefix`
+    goes before each error's location."""
+    parts = []
+    for error in exc.errors():
+        location = ".".join(str(part) for part in (prefix, *error.get("loc", ())) if part)
+        message = str(error.get("msg", "")).removeprefix("Value error, ")
+        parts.append(f"{location}: {message}" if location else message)
+    return "; ".join(parts)
+
+
+class ChatParameters(BaseModel):
+    """The Model Parameters of a chat model."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    temperature: float = Field(ge=0.0, le=2.0)
+    max_tokens: int = Field(ge=1)
+    use_json_schema: bool = Field(
+        description="Whether to send the answer's JSON schema as response_format."
+    )
+
+
+class OcrParameters(BaseModel):
+    """The Model Parameters of an OCR model."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    temperature: float = Field(ge=0.0, le=2.0)
+    max_tokens: int = Field(ge=1)
+    request_timeout: float = Field(gt=0, description="Seconds to wait for one page.")
+
+
+ModelParameters = ChatParameters | OcrParameters
+P = TypeVar("P", ChatParameters, OcrParameters)
+
+
+def parameters_class(role: str | None) -> type[ChatParameters] | type[OcrParameters] | None:
+    """The parameters a model of this role declares: a role-less model's may only be chat
+    parameters, an embedding model has none."""
+    if role == "embedding":
+        return None
+    return OcrParameters if role == "ocr" else ChatParameters
+
+
 class ModelDefinition(BaseModel):
-    """One model: the Provider that serves it and, optionally, what it is used for."""
+    """One model: the Provider that serves it, optionally what it is used for, and its Model
+    Parameters (required for chat and OCR models, refused for embedding models)."""
 
     model_config = ConfigDict(extra="forbid")
 
     provider: str
     role: ModelRole | None = None
+    parameters: ModelParameters | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def parse_parameters(cls, data: Any) -> Any:
+        """Validate `parameters` with the class of the model's role, not as a loose union."""
+        if not isinstance(data, dict) or data.get("parameters") is None:
+            return data
+        raw = data["parameters"]
+        if isinstance(raw, BaseModel):
+            raw = raw.model_dump()
+        kind = parameters_class(data.get("role"))
+        if kind is None:
+            raise ValueError("an embedding model takes no parameters")
+        try:
+            parameters = kind.model_validate(raw)
+        except ValidationError as exc:
+            raise ValueError(validation_message(exc, prefix="parameters")) from exc
+        return data | {"parameters": parameters}
 
 
 class LLMRegistryFileConfig(BaseModel):
@@ -130,6 +200,32 @@ class LLMRegistryFileConfig(BaseModel):
                 "move base_url and api_key into a `providers:` section and give each model a "
                 "`provider:` name (see config/llm_models.yaml in the repository)"
             )
+        return data
+
+    @model_validator(mode="before")
+    @classmethod
+    def require_parameters(cls, data: Any) -> Any:
+        """Every chat and OCR model declares all of its parameters, and a role-less model that
+        declares any declares all of them; the code has no defaults."""
+        models = data.get("models") if isinstance(data, dict) else None
+        if not isinstance(models, dict):
+            return data
+        for name, entry in models.items():
+            if not isinstance(entry, dict):
+                continue
+            role, parameters = entry.get("role"), entry.get("parameters")
+            kind = parameters_class(role)
+            if kind is None or isinstance(parameters, BaseModel):
+                continue
+            if role is None and parameters is None:
+                continue  # usable for chat only once it declares chat parameters
+            given = parameters.keys() if isinstance(parameters, dict) else ()
+            missing = [key for key in kind.model_fields if key not in given]
+            if missing:
+                raise ValueError(
+                    f"model '{name}' lacks the parameters {', '.join(missing)} "
+                    f"(declare them under its `parameters:`)"
+                )
         return data
 
     @model_validator(mode="after")
@@ -169,6 +265,22 @@ class LLMRegistryFileConfig(BaseModel):
 
     def models_of(self, provider: str) -> list[str]:
         return [name for name, model in self.models.items() if model.provider == provider]
+
+    def _parameters(self, model_name: str, kind: type[P], label: str) -> P:
+        model = self.models.get(model_name)
+        if model is None:
+            raise ValueError(f"model '{model_name}' is not registered")
+        if not isinstance(model.parameters, kind):
+            raise ValueError(f"model '{model_name}' has no {label} parameters")
+        return model.parameters
+
+    def chat_parameters(self, model_name: str) -> ChatParameters:
+        """Raises ValueError for an unregistered model or one without chat parameters."""
+        return self._parameters(model_name, ChatParameters, "chat")
+
+    def ocr_parameters(self, model_name: str) -> OcrParameters:
+        """Raises ValueError for an unregistered model or one without OCR parameters."""
+        return self._parameters(model_name, OcrParameters, "OCR")
 
 
 class ApiKey(BaseModel):
@@ -241,6 +353,12 @@ class OpenAIClientService(BaseModel):
     @property
     def models(self) -> dict[str, ModelDefinition]:
         return self.registry_config.models
+
+    def chat_parameters(self, model_name: str) -> ChatParameters:
+        return self.registry_config.chat_parameters(model_name)
+
+    def ocr_parameters(self, model_name: str) -> OcrParameters:
+        return self.registry_config.ocr_parameters(model_name)
 
     def api_key(self, provider: str) -> ApiKey:
         return resolve_api_key(provider, self.providers[provider], self.secrets, self.environ)

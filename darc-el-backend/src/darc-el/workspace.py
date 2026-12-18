@@ -65,8 +65,10 @@ class Models(Protocol):
 class LlmModels:
     """Models from the LLM registry, each optionally served from a URL given directly instead.
 
-    `registry` is only called when a model is needed from it; the CLI's registry file is then
-    read once, and a URL-only setup never reads it at all.
+    The Model Parameters always come from the registry, also for a model served from a URL: its
+    entry is the one of the model recorded (the named chat model or the default chat model, the
+    default OCR model). `registry` is only called when a model is needed; the CLI's registry
+    file is then read once.
     """
 
     def __init__(
@@ -76,14 +78,12 @@ class LlmModels:
         chat_url: str | None = None,
         embed_url: str | None = None,
         ocr_url: str | None = None,
-        use_json_schema: bool = True,
     ) -> None:
         self._registry_factory = registry
         self._registry: Any | None = None
         self.chat_url = chat_url
         self.embed_url = embed_url
         self.ocr_url = ocr_url
-        self.use_json_schema = use_json_schema
         self._chat_client: Any | None = None
 
     def registry(self) -> Any:
@@ -92,16 +92,23 @@ class LlmModels:
         return self._registry
 
     def asker(self, model: str | None) -> PropertyAsker:
+        """Raises ValueError for an unregistered model or one without chat parameters."""
+        llm = self.registry()
+        name = model or llm.default_model
+        parameters = llm.chat_parameters(name)
         if self.chat_url:
             if self._chat_client is None:
                 self._chat_client = _url_client(self.chat_url)
             # llama.cpp serves one model and ignores the name; record what was asked for.
-            name = model or self.registry().default_model
-            return PropertyAsker(self._chat_client, name, use_json_schema=self.use_json_schema)
-        llm = self.registry()
-        name = model or llm.default_model
+            client = self._chat_client
+        else:
+            client = llm.get_client(model_name=name)
         return PropertyAsker(
-            llm.get_client(model_name=name), name, use_json_schema=self.use_json_schema
+            client,
+            name,
+            temperature=parameters.temperature,
+            max_tokens=parameters.max_tokens,
+            use_json_schema=parameters.use_json_schema,
         )
 
     def embedder(self) -> Any:
@@ -114,11 +121,24 @@ class LlmModels:
         return EmbeddingService(llm_client_service=self.registry())
 
     def ocr(self) -> Any:
+        """NotConfigured without a default OCR model, ValueError when it has no OCR parameters."""
         from text_extraction import OcrService
 
-        if self.ocr_url:
-            return OcrService(client=_url_client(self.ocr_url))
-        return OcrService(llm_client_service=self.registry())
+        llm = self.registry()
+        name = llm.ocr_model
+        if not name:
+            raise NotConfigured("the registry has no default OCR model")
+        parameters = llm.ocr_parameters(name)
+        source: dict[str, Any] = (
+            {"client": _url_client(self.ocr_url)} if self.ocr_url else {"llm_client_service": llm}
+        )
+        return OcrService(
+            model_name=name,
+            temperature=parameters.temperature,
+            max_tokens=parameters.max_tokens,
+            request_timeout=parameters.request_timeout,
+            **source,
+        )
 
 
 def _url_client(url: str) -> Any:

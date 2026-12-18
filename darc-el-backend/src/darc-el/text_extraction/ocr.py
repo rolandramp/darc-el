@@ -15,12 +15,10 @@ import re
 from typing import Any, ClassVar
 
 from infra.completion_text import extract_completion_text, extract_finish_reason
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field
 
 from .ocr_prompts import prompt_for_mode
 from .ocr_request import OcrDocumentResult, OcrMode, OcrPageResult
-
-DEFAULT_OCR_MODEL = "ATH-MaaS/OvisOCR3-GGUF:Q4_K_M"
 
 # Qwen3.5 vision encoder: 16px patches, 2x2 spatial merge.
 PATCH_SIZE = 16
@@ -95,19 +93,22 @@ def parse_page_spec(spec: str | None, page_count: int) -> list[int]:
 
 
 class OcrService(BaseModel):
-    """Run OvisOCR3 over PDFs and images."""
+    """Run OvisOCR3 over PDFs and images.
+
+    The model name and its Model Parameters (`temperature`, `max_tokens`, `request_timeout`)
+    come from the OCR model's registry entry; they have no defaults here (ADR 0006).
+    """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
-    default_max_tokens: ClassVar[int] = 16384
     default_max_image_tokens: ClassVar[int] = 4096
 
-    model_name: str = DEFAULT_OCR_MODEL
+    model_name: str = Field(min_length=1)
+    temperature: float = Field(ge=0.0, le=2.0)
+    max_tokens: int = Field(ge=1)
+    request_timeout: float = Field(gt=0)
     dpi: int = Field(default=200, ge=72, le=600)
     max_image_tokens: int = Field(default=default_max_image_tokens, ge=256)
-    max_tokens: int = Field(default=default_max_tokens, ge=1)
-    temperature: float = Field(default=0.0, ge=0.0, le=2.0)
-    request_timeout: float = Field(default=600.0, gt=0)
 
     client: Any | None = Field(
         default=None,
@@ -117,15 +118,6 @@ class OcrService(BaseModel):
         default=None,
         description="Shared client registry, used to look up the OCR model client.",
     )
-
-    @model_validator(mode="after")
-    def use_registry_ocr_model(self) -> OcrService:
-        """Without an explicit model_name, the registry's default OCR model, if it names one."""
-        if "model_name" not in self.model_fields_set and self.llm_client_service is not None:
-            registry_model = getattr(self.llm_client_service, "ocr_model", None)
-            if isinstance(registry_model, str) and registry_model:
-                self.model_name = registry_model
-        return self
 
     def ocr_document(
         self,
@@ -315,7 +307,6 @@ def describe_ocr_unavailable(error: Exception) -> str:
 
 
 __all__ = [
-    "DEFAULT_OCR_MODEL",
     "OcrService",
     "UnsupportedOcrInputError",
     "describe_ocr_unavailable",

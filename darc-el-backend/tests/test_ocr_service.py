@@ -23,6 +23,8 @@ from text_extraction.ocr_prompts import (
     prompt_for_mode,
 )
 
+from tests.fakes import OCR_PARAMETERS
+
 
 def _completion(text: str, finish_reason: str | None = "stop") -> dict:
     return {
@@ -108,7 +110,7 @@ class OcrServiceTests(unittest.TestCase):
     def _service(self, text: str = "Extracted text") -> tuple[OcrService, MagicMock]:
         client = MagicMock()
         client.chat.completions.create.return_value = _completion(text)
-        service = OcrService(client=client)
+        service = OcrService(client=client, model_name="ocr-model", **OCR_PARAMETERS)
         return service, client
 
     def test_pdf_pages_are_transcribed_and_joined(self) -> None:
@@ -154,9 +156,10 @@ class OcrServiceTests(unittest.TestCase):
             )
 
         kwargs = client.chat.completions.create.call_args.kwargs
-        self.assertEqual(kwargs["model"], "ATH-MaaS/OvisOCR3-GGUF:Q4_K_M")
+        self.assertEqual(kwargs["model"], "ocr-model")
         self.assertEqual(kwargs["max_tokens"], 16384)
         self.assertEqual(kwargs["temperature"], 0.0)
+        self.assertEqual(kwargs["timeout"], 600)
         self.assertEqual(
             kwargs["extra_body"], {"chat_template_kwargs": {"enable_thinking": False}}
         )
@@ -215,34 +218,34 @@ class OcrServiceTests(unittest.TestCase):
             service.ocr_document(file_name="archive.zip", content_type="application/zip", data=b"x")
 
     def test_missing_client_raises_actionable_error(self) -> None:
-        service = OcrService()
+        service = OcrService(model_name="ocr-model", **OCR_PARAMETERS)
         with self.assertRaises(RuntimeError):
             service._resolve_client()
 
     def test_client_is_looked_up_from_the_shared_registry(self) -> None:
         registry = MagicMock()
         registry.get_client.return_value = "sentinel-client"
-        service = OcrService(llm_client_service=registry)
+        service = OcrService(llm_client_service=registry, model_name="ocr-model", **OCR_PARAMETERS)
 
         self.assertEqual(service._resolve_client(), "sentinel-client")
-        registry.get_client.assert_called_once_with(model_name="ATH-MaaS/OvisOCR3-GGUF:Q4_K_M")
+        registry.get_client.assert_called_once_with(model_name="ocr-model")
 
-    def test_the_registry_default_ocr_model_is_used_unless_one_is_named(self) -> None:
-        registry = MagicMock()
-        registry.ocr_model = "other/ocr-model"
-        self.assertEqual(OcrService(llm_client_service=registry).model_name, "other/ocr-model")
-        named = OcrService(llm_client_service=registry, model_name="explicit")
-        self.assertEqual(named.model_name, "explicit")
+    def test_model_parameters_have_no_defaults(self) -> None:
+        from pydantic import ValidationError
+
+        for key in OCR_PARAMETERS:
+            with self.subTest(key), self.assertRaisesRegex(ValidationError, key):
+                OcrService(client=MagicMock(), **{k: v for k, v in OCR_PARAMETERS.items() if k != key})
 
     def test_render_scale_shrinks_towards_the_token_budget(self) -> None:
         # A4 in PDF points, rendered at 200 DPI would be ~3820 image tokens.
-        service = OcrService(client=MagicMock(), max_image_tokens=1000, dpi=200)
+        service = OcrService(client=MagicMock(), model_name="ocr-model", **OCR_PARAMETERS, max_image_tokens=1000, dpi=200)
         scale = service._render_scale(595, 842)
         tokens = estimate_image_tokens(round(595 * scale), round(842 * scale))
         self.assertLessEqual(tokens, 1000)
 
     def test_render_scale_stays_positive_for_oversized_pages(self) -> None:
-        service = OcrService(client=MagicMock(), max_image_tokens=256, dpi=200)
+        service = OcrService(client=MagicMock(), model_name="ocr-model", **OCR_PARAMETERS, max_image_tokens=256, dpi=200)
         scale = service._render_scale(30000, 40000)
         self.assertGreater(scale, 0)
         tokens = estimate_image_tokens(round(30000 * scale), round(40000 * scale))
@@ -272,7 +275,7 @@ class RasterisationTests(unittest.TestCase):
         buffer = io.BytesIO()
         writer.write(buffer)
 
-        service = OcrService(client=MagicMock())
+        service = OcrService(client=MagicMock(), model_name="ocr-model", **OCR_PARAMETERS)
         page_count, pages = service._rasterize_pdf(buffer.getvalue(), None)
 
         self.assertEqual(page_count, 1)
@@ -291,7 +294,7 @@ class RasterisationTests(unittest.TestCase):
         buffer = io.BytesIO()
         writer.write(buffer)
 
-        service = OcrService(client=MagicMock())
+        service = OcrService(client=MagicMock(), model_name="ocr-model", **OCR_PARAMETERS)
         page_count, pages = service._rasterize_pdf(buffer.getvalue(), "2,4")
 
         self.assertEqual(page_count, 4)

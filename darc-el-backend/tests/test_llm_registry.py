@@ -17,6 +17,8 @@ from infra.llm_registry import LlmRegistryFile, parse_registry
 from infra.routes import router
 
 REPO_REGISTRY = Path(__file__).resolve().parents[2] / "config" / "llm_models.yaml"
+CHAT = {"temperature": 0.0, "max_tokens": 2048, "use_json_schema": True}
+OCR = {"temperature": 0.0, "max_tokens": 16384, "request_timeout": 600}
 
 
 def registry(**changes):
@@ -32,9 +34,9 @@ def registry(**changes):
             },
         },
         "models": {
-            "local-chat": {"provider": "local", "role": "chat"},
+            "local-chat": {"provider": "local", "role": "chat", "parameters": dict(CHAT)},
             "local-embed": {"provider": "local", "role": "embedding"},
-            "cloud-chat": {"provider": "cloud", "role": "chat"},
+            "cloud-chat": {"provider": "cloud", "role": "chat", "parameters": dict(CHAT)},
         },
     }
     raw.update(changes)
@@ -84,6 +86,99 @@ class RegistryFormatTests(unittest.TestCase):
         }
         with self.assertRaisesRegex(ValueError, "old registry format"):
             parse_registry(old)
+
+
+class ModelParameterTests(unittest.TestCase):
+    def test_the_repository_registry_gives_every_chat_and_ocr_model_its_parameters(self):
+        config = LlmRegistryFile(REPO_REGISTRY, secrets_path="unused").load()
+        for name, model in config.models.items():
+            if model.role == "chat":
+                self.assertEqual(model.parameters.model_dump(), CHAT, name)
+            elif model.role == "ocr":
+                self.assertEqual(model.parameters.model_dump(), OCR, name)
+            else:
+                self.assertIsNone(model.parameters, name)
+
+    def test_chat_and_ocr_models_get_their_own_parameters(self):
+        raw = registry()
+        raw["models"]["ocr"] = {"provider": "local", "role": "ocr", "parameters": dict(OCR)}
+        config = parse_registry(raw)
+        self.assertEqual(config.chat_parameters("local-chat").max_tokens, 2048)
+        self.assertTrue(config.chat_parameters("local-chat").use_json_schema)
+        self.assertEqual(config.ocr_parameters("ocr").request_timeout, 600)
+
+    def test_a_chat_model_without_parameters_is_refused_naming_the_missing_keys(self):
+        raw = registry()
+        raw["models"]["local-chat"]["parameters"] = {"temperature": 0.2}
+        with self.assertRaisesRegex(
+            ValueError, r"model 'local-chat' lacks the parameters max_tokens, use_json_schema"
+        ):
+            parse_registry(raw)
+        del raw["models"]["local-chat"]["parameters"]
+        with self.assertRaisesRegex(ValueError, r"model 'local-chat' lacks the parameters temperature"):
+            parse_registry(raw)
+
+    def test_an_ocr_model_without_parameters_is_refused(self):
+        raw = registry()
+        raw["models"]["ocr"] = {"provider": "local", "role": "ocr"}
+        with self.assertRaisesRegex(ValueError, r"model 'ocr' lacks the parameters .*request_timeout"):
+            parse_registry(raw)
+
+    def test_keys_of_another_role_are_refused(self):
+        raw = registry()
+        raw["models"]["local-chat"]["parameters"]["request_timeout"] = 10
+        with self.assertRaisesRegex(ValueError, "request_timeout: Extra inputs are not permitted"):
+            parse_registry(raw)
+        raw = registry()
+        raw["models"]["ocr"] = {"provider": "local", "role": "ocr", "parameters": OCR | {"use_json_schema": True}}
+        with self.assertRaisesRegex(ValueError, "use_json_schema: Extra inputs are not permitted"):
+            parse_registry(raw)
+
+    def test_an_embedding_model_refuses_parameters(self):
+        raw = registry()
+        raw["models"]["local-embed"]["parameters"] = dict(CHAT)
+        with self.assertRaisesRegex(ValueError, "embedding model .*no parameters"):
+            parse_registry(raw)
+
+    def test_bounds(self):
+        for key, value in (("temperature", -0.1), ("temperature", 2.1), ("max_tokens", 0)):
+            raw = registry()
+            raw["models"]["local-chat"]["parameters"][key] = value
+            with self.assertRaisesRegex(ValueError, key, msg=f"{key}={value}"):
+                parse_registry(raw)
+        raw = registry()
+        raw["models"]["ocr"] = {"provider": "local", "role": "ocr", "parameters": OCR | {"request_timeout": 0}}
+        with self.assertRaisesRegex(ValueError, "request_timeout"):
+            parse_registry(raw)
+        raw = registry()
+        raw["models"]["local-chat"]["parameters"]["temperature"] = 2
+        self.assertEqual(parse_registry(raw).chat_parameters("local-chat").temperature, 2)
+
+    def test_a_role_less_model_has_parameters_only_if_it_declares_them(self):
+        raw = registry()
+        raw["models"]["bare"] = {"provider": "local"}
+        raw["models"]["chatty"] = {"provider": "local", "parameters": dict(CHAT)}
+        config = parse_registry(raw)
+        with self.assertRaisesRegex(ValueError, "model 'bare' has no chat parameters"):
+            config.chat_parameters("bare")
+        self.assertEqual(config.chat_parameters("chatty").max_tokens, 2048)
+        with self.assertRaisesRegex(ValueError, "model 'chatty' has no OCR parameters"):
+            config.ocr_parameters("chatty")
+
+    def test_a_role_less_model_declares_all_chat_parameters_or_none(self):
+        raw = registry()
+        raw["models"]["bare"] = {"provider": "local", "parameters": {"temperature": 0.2}}
+        with self.assertRaisesRegex(
+            ValueError, r"model 'bare' lacks the parameters max_tokens, use_json_schema"
+        ):
+            parse_registry(raw)
+        raw["models"]["bare"]["parameters"] = dict(OCR)
+        with self.assertRaisesRegex(ValueError, "lacks the parameters use_json_schema"):
+            parse_registry(raw)
+
+    def test_parameters_of_an_unregistered_model(self):
+        with self.assertRaisesRegex(ValueError, "model 'nowhere' is not registered"):
+            parse_registry(registry()).chat_parameters("nowhere")
 
 
 class ApiKeyTests(unittest.TestCase):
@@ -257,6 +352,15 @@ class RegistryFileTests(unittest.TestCase):
         self.assertIsInstance(config, LLMRegistryFileConfig)
         self.assertEqual(self.file.load().models["cloud-chat"].provider, "cloud")
         self.assertNotIn("default_ocr_model", self.path.read_text(encoding="utf-8"))
+        self.assertEqual(self.file.load().chat_parameters("cloud-chat").model_dump(), CHAT)
+
+    def test_a_save_without_parameters_writes_nothing(self):
+        before = self.path.read_text(encoding="utf-8")
+        raw = registry()
+        del raw["models"]["cloud-chat"]["parameters"]
+        with self.assertRaisesRegex(ValueError, "model 'cloud-chat' lacks the parameters"):
+            self.file.save(raw, self.file.revision())
+        self.assertEqual(self.path.read_text(encoding="utf-8"), before)
 
 
 class RegistryRouteTests(unittest.TestCase):
@@ -284,18 +388,30 @@ class RegistryRouteTests(unittest.TestCase):
         payload = self.client.get("/llm/registry").json()
         self.assertEqual(payload["revision"], self.file.revision())
         self.assertEqual(payload["keys"]["cloud"]["env_var"], "CLOUD_KEY")
-        self.assertIn("cloud-chat", payload["registry"]["models"])
+        self.assertEqual(payload["registry"]["models"]["cloud-chat"]["parameters"], CHAT)
+        self.assertNotIn("parameters", payload["registry"]["models"]["local-embed"])
 
     def test_save_makes_the_registry_live(self):
         payload = self.client.get("/llm/registry").json()
         raw = payload["registry"]
-        raw["models"]["new-chat"] = {"provider": "local", "role": "chat"}
+        raw["models"]["new-chat"] = {"provider": "local", "role": "chat", "parameters": dict(CHAT)}
         raw["default_model"] = "new-chat"
         response = self.client.put(
             "/llm/registry", json={"registry": raw, "base_revision": payload["revision"]}
         )
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(self.app.state.llm_client_service.default_model, "new-chat")
+        self.assertEqual(response.json()["registry"]["models"]["new-chat"]["parameters"], CHAT)
+
+    def test_a_save_with_bad_parameters_is_refused(self):
+        payload = self.client.get("/llm/registry").json()
+        raw = payload["registry"]
+        raw["models"]["local-chat"]["parameters"]["max_tokens"] = 0
+        response = self.client.put(
+            "/llm/registry", json={"registry": raw, "base_revision": payload["revision"]}
+        )
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertIn("max_tokens", response.text)
 
     def test_a_stale_save_is_a_conflict(self):
         response = self.client.put(

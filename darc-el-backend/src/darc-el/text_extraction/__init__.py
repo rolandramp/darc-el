@@ -16,7 +16,6 @@ from .models import (
     FileOutcome,
 )
 from .ocr import (
-    DEFAULT_OCR_MODEL,
     OcrService,
     UnsupportedOcrInputError,
     describe_ocr_unavailable,
@@ -37,7 +36,6 @@ from .pdf_pages import (
 )
 
 __all__ = [
-    "DEFAULT_OCR_MODEL",
     "DEFAULT_PDF_STREAM_PARSING_MAX_TOKENS",
     "DEFAULT_PDF_ZLIB_MAX_OUTPUT_LENGTH",
     "KIND",

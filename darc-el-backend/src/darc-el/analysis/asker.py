@@ -132,15 +132,20 @@ def parse_answer(raw: str, prop: Property) -> PropertyAnswer:
 
 
 class PropertyAsker:
-    """Sends one Prompt Set + one text to an OpenAI-compatible chat client."""
+    """Sends one Prompt Set + one text to an OpenAI-compatible chat client.
+
+    `temperature`, `max_tokens` and `use_json_schema` are the model's Model Parameters, from the
+    registry or a run's overrides; they have no defaults here (ADR 0006).
+    """
 
     def __init__(
         self,
         client: Any,
         model: str,
-        temperature: float = 0.0,
-        max_tokens: int = 2048,
-        use_json_schema: bool = True,
+        *,
+        temperature: float,
+        max_tokens: int,
+        use_json_schema: bool,
         retries: int = 1,
     ) -> None:
         self.client = client

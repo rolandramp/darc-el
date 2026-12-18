@@ -9,7 +9,7 @@ from text_extraction import BatchExtractionReport, ExtractionMethod, FileOutcome
 from vocabulary import AnalysisMethod, Property, Rendition
 from workspace import LlmModels, MemoryStorage, Neo4jStorage, Workspace
 
-from tests.fakes import BrokenStorage, FakeChatClient, FakeModels, markdown
+from tests.fakes import BrokenStorage, FakeChatClient, FakeModels, markdown, parameter_registry
 from tests.test_analysis_run_service import GROUND_TRUTH, reply
 from tests.test_corpus_analysis import make_finding, make_run
 from tests.test_retrieval import FakeEmbedder
@@ -178,20 +178,67 @@ class WorkspaceTest(WorkspaceFixture):
             workspace.text_extraction_service([ExtractionMethod.OCR])
 
 
+def sent(asker):
+    asker.ask(_overpotential_prompt_set(), "text")
+    return asker.client.calls[-1]
+
+
+def _overpotential_prompt_set():
+    from analysis import PromptSet
+
+    return PromptSet(property=Property.OVERPOTENTIAL, version=1, instructions="Find it.", examples=[])
+
+
 class LlmModelsTest(unittest.TestCase):
-    def test_chat_url_overrides_registry_and_names_the_registry_default(self):
-        registry = type("Registry", (), {"default_model": "registry-default"})()
-        models = LlmModels(registry=lambda: registry, chat_url="http://localhost:1235/")
-        asker = models.asker(None)
-        self.assertEqual(asker.model, "registry-default")
-        self.assertEqual(str(asker.client.base_url), "http://localhost:1235/v1/")
+    def test_the_asker_sends_the_registry_parameters_of_the_model(self):
+        registry, _ = parameter_registry()
+        models = LlmModels(lambda: registry)
+        payload = sent(models.asker(None))
+        self.assertEqual((payload["model"], payload["temperature"], payload["max_tokens"]), ("chat-a", 0.3, 777))
+        self.assertNotIn("response_format", payload)
+        payload = sent(models.asker("chat-b"))
+        self.assertEqual((payload["temperature"], payload["max_tokens"]), (1.5, 99))
+        self.assertIn("response_format", payload)
 
-    def test_registry_is_only_loaded_when_needed(self):
-        def registry():
-            raise AssertionError("registry loaded")
+    def test_a_role_less_model_without_chat_parameters_is_refused(self):
+        registry, _ = parameter_registry()
+        with self.assertRaisesRegex(ValueError, "model 'bare' has no chat parameters"):
+            LlmModels(lambda: registry).asker("bare")
 
-        models = LlmModels(registry=registry, chat_url="http://localhost:1235")
-        self.assertEqual(models.asker("named").model, "named")
+    def test_chat_url_reads_the_parameters_of_the_model_it_records(self):
+        registry, _ = parameter_registry()
+        url_client = FakeChatClient(lambda messages, n: {"reported": False, "values": []})
+        with patch("workspace._url_client", return_value=url_client) as built:
+            models = LlmModels(lambda: registry, chat_url="http://localhost:1235/")
+            payload = sent(models.asker(None))
+            self.assertEqual((payload["model"], payload["temperature"], payload["max_tokens"]), ("chat-a", 0.3, 777))
+            payload = sent(models.asker("chat-b"))
+            self.assertEqual((payload["model"], payload["max_tokens"]), ("chat-b", 99))
+        built.assert_called_once_with("http://localhost:1235/")
+
+    def test_ocr_takes_the_registry_parameters_of_the_default_ocr_model(self):
+        registry, _ = parameter_registry()
+        ocr = LlmModels(lambda: registry).ocr()
+        self.assertEqual(
+            (ocr.model_name, ocr.temperature, ocr.max_tokens, ocr.request_timeout),
+            ("ocr-a", 0.1, 5000, 42),
+        )
+
+    def test_ocr_url_reads_the_registry_parameters_too(self):
+        registry, _ = parameter_registry()
+        with patch("workspace._url_client", return_value="url-client"):
+            ocr = LlmModels(lambda: registry, ocr_url="http://localhost:8082").ocr()
+        self.assertEqual(ocr.client, "url-client")
+        self.assertEqual(
+            (ocr.model_name, ocr.temperature, ocr.max_tokens, ocr.request_timeout),
+            ("ocr-a", 0.1, 5000, 42),
+        )
+
+    def test_without_a_default_ocr_model_ocr_is_not_configured(self):
+        registry, _ = parameter_registry()
+        registry.ocr_model = ""
+        with self.assertRaisesRegex(ValueError, "no default OCR model"):
+            LlmModels(lambda: registry).ocr()
 
 
 if __name__ == "__main__":
