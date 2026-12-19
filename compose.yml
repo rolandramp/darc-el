@@ -252,6 +252,15 @@ services:
       # Empty means Strata picks the family and model that fit the card.
       - FAMILY=${STRATA_FAMILY:-}
       - MODEL=${STRATA_MODEL:-}
+      # Empty means Strata sizes these to the card. On an 8 GB card its own pick
+      # (128k context, fp32 KV, vision) leaves no VRAM for the experts' buffers, so
+      # set them in .env: e.g. 32k / 1 / int8 / off.
+      - CONTEXT=${STRATA_CONTEXT:-}
+      - PARALLEL=${STRATA_PARALLEL:-}
+      - KV=${STRATA_KV:-}
+      - VISION=${STRATA_VISION:-}
+      # auto | mtp | dflash2 | off: the MTP drafter costs VRAM; off frees it on small cards.
+      - DRAFTING=${STRATA_DRAFTING:-}
     # The image ships its own healthcheck (GET /v1/models with the key); only give
     # the first start time to download and tune several GB of weights.
     healthcheck:
