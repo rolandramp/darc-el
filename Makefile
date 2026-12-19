@@ -4,7 +4,7 @@ UI_SERVICE ?= darc-el-ui
 PYTHON ?= python
 LANGFUSE_SERVICES = langfuse-web langfuse-worker langfuse-postgres langfuse-clickhouse langfuse-redis langfuse-minio
 
-.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix
+.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix clean
 
 help:
 	@echo "Available targets:"
@@ -38,6 +38,7 @@ help:
 	@echo "  make langfuse-down - Stop and remove the Langfuse containers (data volumes are kept)"
 	@echo "  make lint          - Run static analysis with Ruff"
 	@echo "  make lint-fix      - Run Ruff with auto-fixes"
+	@echo "  make clean         - Remove build artifacts and caches (dist, egg-info, __pycache__, ruff/pytest/mypy caches)"
 
 build:
 	cd darc-el-backend && hatch build
@@ -128,3 +129,9 @@ lint-fix:
 
 docker-build: compose-build
 
+clean:
+	rm -rf darc-el-backend/dist darc-el-backend/build darc-el-ui/dist darc-el-ui/build
+	find . \( -name .git -o -name .venv -o -name node_modules \) -prune -o \
+		\( -type d \( -name __pycache__ -o -name .ruff_cache -o -name .pytest_cache \
+		-o -name .mypy_cache -o -name htmlcov -o -name '*.egg-info' \) \
+		-o -type f \( -name '*.py[co]' -o -name .coverage \) \) -prune -exec rm -rf {} +
