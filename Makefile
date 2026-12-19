@@ -4,7 +4,7 @@ UI_SERVICE ?= darc-el-ui
 PYTHON ?= python
 LANGFUSE_SERVICES = langfuse-web langfuse-worker langfuse-postgres langfuse-clickhouse langfuse-redis langfuse-minio
 
-.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix clean
+.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix clean
 
 help:
 	@echo "Available targets:"
@@ -32,6 +32,9 @@ help:
 	@echo "  make ocr-up        - Start the OCR profile (OvisOCR3 llama.cpp server)"
 	@echo "  make ocr-logs      - Follow darc-el-ocr-backend logs"
 	@echo "  make ocr-shell     - Open a shell in darc-el-ocr-backend"
+	@echo "  make strata-up     - Start the Strata profile (alternative to gpu; never run both)"
+	@echo "  make strata-logs   - Follow darc-el-strata-backend logs"
+	@echo "  make strata-shell  - Open a shell in darc-el-strata-backend"
 	@echo "  make langfuse-env  - Add missing Langfuse secrets and keys to .env (needed before any compose target)"
 	@echo "  make langfuse-up   - Start the Langfuse profile (http://localhost:3000)"
 	@echo "  make langfuse-logs - Follow langfuse-web and langfuse-worker logs"
@@ -108,6 +111,15 @@ ocr-logs:
 
 ocr-shell:
 	$(COMPOSE) --profile ocr run --rm darc-el-ocr-backend sh
+
+strata-up:
+	$(COMPOSE) --profile strata up darc-el-strata-backend
+
+strata-logs:
+	$(COMPOSE) logs -f darc-el-strata-backend
+
+strata-shell:
+	$(COMPOSE) --profile strata exec darc-el-strata-backend sh
 
 langfuse-env:
 	$(PYTHON) scripts/langfuse_env.py

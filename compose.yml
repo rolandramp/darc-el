@@ -65,6 +65,7 @@ services:
       - LLM_HEALTH_URL=http://darc-el-llama-cpp-backend:8080/health
       - OCR_HEALTH_URL=http://darc-el-ocr-backend:8080/health
       - OLLAMA_HEALTH_URL=http://darc-el-ollama-backend:11434/
+      - STRATA_HEALTH_URL=http://darc-el-strata-backend:8080/health
       - LANGFUSE_HEALTH_URL=http://langfuse-web:3000/api/public/health
     depends_on:
       darc-el-backend:
@@ -214,6 +215,48 @@ services:
       retries: 3
       start_period: 120s
 
+  darc-el-strata-backend:
+    # Strata (https://github.com/Niko1221/Strata): a prebuilt OpenAI-compatible
+    # engine serving a local chat model. It is an ALTERNATIVE to the `gpu` profile,
+    # not a companion: it sizes its context to fill the card, so running it next
+    # to darc-el-llama-cpp-backend (or OCR) exhausts VRAM on an 8 GB GPU. Start it
+    # with `docker compose --profile strata up -d darc-el-strata-backend`.
+    # Every request but GET /health needs `Authorization: Bearer $STRATA_API_KEY`.
+    profiles: ["strata"]
+    image: ${STRATA_IMAGE:-ghcr.io/niko1221/strata:0.2.20-cuda13}
+    container_name: darc-el-strata-llm
+    restart: unless-stopped
+    ports:
+      - "1236:8080"
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: ["gpu"]
+    # Strata needs locked memory, shared memory and time to flush its state on
+    # stop. Do not add a memory limit (upstream docs/DOCKER.md).
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    shm_size: 2g
+    stop_grace_period: 2m
+    volumes:
+      # Models, tuning results and state live under /data; not shared with the
+      # llama.cpp cache, whose layout differs.
+      - darc-el-strata-data:/data
+    environment:
+      - API_KEY=${STRATA_API_KEY:-}
+      # Empty means Strata picks the family and model that fit the card.
+      - FAMILY=${STRATA_FAMILY:-}
+      - MODEL=${STRATA_MODEL:-}
+    # The image ships its own healthcheck (GET /v1/models with the key); only give
+    # the first start time to download and tune several GB of weights.
+    healthcheck:
+      start_period: 1800s
+
   darc-el-embed-backend:
     # Embeddings run on CPU on purpose: the GPU is already saturated by the
     # Ministral server (27,648-token unified KV cache) and OCR. Nomic Embed is
@@ -271,3 +314,4 @@ volumes:
   darc-el-neo4j-logs:
   darc-el-llamacpp-models:
   darc-el-ocr-models:
+  darc-el-strata-data:

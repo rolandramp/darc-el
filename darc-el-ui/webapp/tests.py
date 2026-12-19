@@ -819,7 +819,7 @@ class ServiceHealthTest(SimpleTestCase):
             response = self.client.get(reverse("monitor"))
         for check in health.configured_checks():
             self.assertContains(response, check.name)
-        self.assertContains(response, "6 / 7 up")
+        self.assertContains(response, "7 / 8 up")
         self.assertContains(response, "unreachable")
 
 

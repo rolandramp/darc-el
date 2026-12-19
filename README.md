@@ -265,6 +265,26 @@ docker compose --profile ollama up -d darc-el-ollama-backend
 # or: make ollama-up
 ```
 
+### Strata chat server
+
+[Strata](https://github.com/Niko1221/Strata) serves a local chat model from a prebuilt image
+(profile `strata`, port 1236). It **replaces** the `gpu` profile: it sizes its context to fill the
+card, so never run it next to `darc-el-llama-cpp-backend` (or OCR) on an 8 GB GPU.
+
+```bash
+# once: set STRATA_API_KEY in .env, e.g. to the output of
+openssl rand -hex 24
+docker compose --profile strata up -d darc-el-strata-backend
+# or: make strata-up
+```
+
+The first start downloads and tunes several GB into the `darc-el-strata-data` volume; the
+container reports `healthy` once the model is loaded. Strata picks the model for the card
+unless `STRATA_FAMILY` / `STRATA_MODEL` are set. The registry has a `strata` provider but no
+model: after the first start, read the model id from `GET http://localhost:1236/v1/models`
+(with `Authorization: Bearer $STRATA_API_KEY`) and register it on the UI's Models page. On
+Windows it needs Docker Desktop with the WSL 2 backend and NVIDIA GPU support.
+
 ### Tracing with Langfuse
 
 Chat and OCR calls can be traced in a self-hosted Langfuse (profile `langfuse`). Each Analysis Run's Traces, one per Document, form a
@@ -304,6 +324,7 @@ After starting the stack, verify UI and service functionality:
 - Embedding API (nomic-embed-text-v1.5, CPU): http://localhost:8201
 - Ollama API (legacy fallback, `ollama` profile): http://localhost:6543
 - OCR API (OvisOCR3, `ocr` profile): http://localhost:8200
+- Strata chat API (`strata` profile): http://localhost:1236
 - Langfuse UI (tracing, `langfuse` profile): http://localhost:3000
 
 For backend endpoints, LLM client configuration, upload behavior, linting, and upload test scripts, see [`darc-el-backend/README.md`](darc-el-backend/README.md).

@@ -16,6 +16,11 @@ providers:
   ollama:
     base_url: http://darc-el-ollama-backend:11434
     profile: ollama
+  strata:
+    base_url: http://darc-el-strata-backend:8080
+    api_key: ${STRATA_API_KEY}
+    requires_key: true
+    profile: strata
   openai:
     base_url: https://api.openai.com/v1
     api_key: ${OPENAI_API_KEY}

@@ -96,6 +96,7 @@ SERVICE_HEALTH_URLS = {
     "llm": os.getenv("LLM_HEALTH_URL", "http://localhost:1235/health"),
     "ocr": os.getenv("OCR_HEALTH_URL", "http://localhost:8200/health"),
     "ollama": os.getenv("OLLAMA_HEALTH_URL", "http://localhost:6543/"),
+    "strata": os.getenv("STRATA_HEALTH_URL", "http://localhost:1236/health"),
     "langfuse": os.getenv("LANGFUSE_HEALTH_URL", "http://localhost:3000/api/public/health"),
 }
 # Opened by the browser, so it stays the host URL even inside compose.
