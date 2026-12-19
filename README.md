@@ -265,6 +265,26 @@ docker compose --profile ollama up -d darc-el-ollama-backend
 # or: make ollama-up
 ```
 
+### Tracing with Langfuse
+
+Chat and OCR calls can be traced in a self-hosted Langfuse (profile `langfuse`). Each Analysis Run's Traces, one per Document, form a
+Session; so do each Text Extraction's; each Prompt Trial is its own Trace. Embeddings are not traced.
+
+```bash
+make langfuse-env   # once per checkout: fills in the Langfuse secrets and keys in .env
+make langfuse-up    # starts Langfuse
+```
+
+Then open `http://localhost:3000` and sign in with `LANGFUSE_INIT_USER_EMAIL` and
+`LANGFUSE_INIT_USER_PASSWORD` from `.env`. `make langfuse-env` is needed even if you never start
+Langfuse: compose refuses to run without its secrets. Tracing is on only when `LANGFUSE_PUBLIC_KEY`,
+`LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` are all set (compose sets the base URL for the
+backend container); empty the two keys in `.env` to turn it off (a later
+`make langfuse-env` fills them in again). With the keys set but Langfuse not
+running, the backend logs one warning and works as usual; traces are dropped. The stack is heavy
+(upstream recommends 16 GiB RAM) and meant for local development only.
+`make langfuse-down` stops it and keeps its data volumes.
+
 ## 4. Verify Output
 
 After starting the stack, verify UI and service functionality:
@@ -284,6 +304,7 @@ After starting the stack, verify UI and service functionality:
 - Embedding API (nomic-embed-text-v1.5, CPU): http://localhost:8201
 - Ollama API (legacy fallback, `ollama` profile): http://localhost:6543
 - OCR API (OvisOCR3, `ocr` profile): http://localhost:8200
+- Langfuse UI (tracing, `langfuse` profile): http://localhost:3000
 
 For backend endpoints, LLM client configuration, upload behavior, linting, and upload test scripts, see [`darc-el-backend/README.md`](darc-el-backend/README.md).
 
