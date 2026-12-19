@@ -50,6 +50,7 @@ def monitor(request):
             "services_up": sum(1 for service in services if service.state == "up"),
             "llm_payload": llm_payload,
             "llm_error": llm_error,
+            "langfuse_ui_url": settings.LANGFUSE_UI_URL,
         }
     )
     return render(request, "webapp/moitor.html", context)

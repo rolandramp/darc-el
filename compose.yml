@@ -65,6 +65,7 @@ services:
       - LLM_HEALTH_URL=http://darc-el-llama-cpp-backend:8080/health
       - OCR_HEALTH_URL=http://darc-el-ocr-backend:8080/health
       - OLLAMA_HEALTH_URL=http://darc-el-ollama-backend:11434/
+      - LANGFUSE_HEALTH_URL=http://langfuse-web:3000/api/public/health
     depends_on:
       darc-el-backend:
         condition: service_started

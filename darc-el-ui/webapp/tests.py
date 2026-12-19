@@ -5,7 +5,7 @@ import httpx
 from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.http import QueryDict
-from django.test import SimpleTestCase
+from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
 
 from webapp import analysis_views, document_views, health, views
@@ -736,6 +736,9 @@ class ServiceHealthTest(SimpleTestCase):
         target.start()
         self.addCleanup(target.stop)
 
+    def langfuse_check(self):
+        return next(c for c in health.configured_checks() if c.profile == "langfuse")
+
     def test_classifies_each_service(self):
         checks = [
             health.ServiceCheck("Up", "http://up/health"),
@@ -768,6 +771,41 @@ class ServiceHealthTest(SimpleTestCase):
         self.assertEqual(results["Optional"].state, "not running")
         self.assertIn("--profile ocr", results["Optional"].detail)
 
+    def test_langfuse_is_an_optional_service(self):
+        langfuse = self.langfuse_check()
+        self.assertEqual(langfuse.name, "Langfuse (tracing)")
+        self.assertEqual(langfuse.url, settings.SERVICE_HEALTH_URLS["langfuse"])
+        self.assertEqual(langfuse.profile, "langfuse")
+
+    def test_healthy_langfuse_is_up_with_its_version(self):
+        self.transport(lambda request: httpx.Response(200, json={"status": "OK", "version": "3.2.1"}))
+        [result] = health.check_all([self.langfuse_check()])
+        self.assertEqual(result.state, "up")
+        self.assertEqual(result.version, "3.2.1")
+
+    def test_langfuse_without_its_profile_is_not_running(self):
+        def refused(request):
+            raise httpx.ConnectError("refused", request=request)
+
+        self.transport(refused)
+        [result] = health.check_all([self.langfuse_check()])
+        self.assertEqual(result.state, "not running")
+        self.assertEqual(result.badge, "status-warn")
+        self.assertIn("--profile langfuse", result.detail)
+
+    def test_monitor_page_links_to_langfuse_ui(self):
+        self.transport(lambda request: httpx.Response(200, json={"status": "ok"}))
+        with (
+            override_settings(LANGFUSE_UI_URL="http://langfuse.example:3000"),
+            patch.object(views.httpx, "Client", health.httpx.Client),
+        ):
+            response = self.client.get(reverse("monitor"))
+        self.assertContains(
+            response,
+            '<a href="http://langfuse.example:3000" target="_blank" rel="noopener">Open Langfuse</a>',
+            html=True,
+        )
+
     def test_monitor_page_lists_all_services(self):
         def handler(request):
             if request.url.path == "/llm/status":
@@ -781,7 +819,7 @@ class ServiceHealthTest(SimpleTestCase):
             response = self.client.get(reverse("monitor"))
         for check in health.configured_checks():
             self.assertContains(response, check.name)
-        self.assertContains(response, "5 / 6 up")
+        self.assertContains(response, "6 / 7 up")
         self.assertContains(response, "unreachable")
 
 

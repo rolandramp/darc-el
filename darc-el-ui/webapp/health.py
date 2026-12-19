@@ -50,6 +50,7 @@ def configured_checks() -> list[ServiceCheck]:
         ServiceCheck("Chat LLM (llama.cpp)", urls["llm"], profile="gpu"),
         ServiceCheck("OCR Server (llama.cpp)", urls["ocr"], profile="ocr"),
         ServiceCheck("Ollama", urls["ollama"], profile="ollama"),
+        ServiceCheck("Langfuse (tracing)", urls["langfuse"], profile="langfuse"),
     ]
 
 
