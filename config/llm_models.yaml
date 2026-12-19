@@ -47,11 +47,11 @@ models:
     provider: strata
     role: chat
     parameters:
-      temperature: 0.0
-      max_tokens: 2048
+      temperature: 0.6
+      max_tokens: 8192
       use_json_schema: true
-      top_p: null
-      reasoning_effort: null
+      top_p: 0.95
+      reasoning_effort: low
   nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0:
     provider: llama_cpp_embed
     role: embedding
@@ -96,8 +96,8 @@ models:
     provider: openrouter
     role: chat
     parameters:
-      temperature: 0.0
-      max_tokens: 2048
+      temperature: 1.0
+      max_tokens: 32768
       use_json_schema: true
       top_p: null
-      reasoning_effort: null
+      reasoning_effort: high

@@ -252,6 +252,11 @@ class PropertyAsker:
         try:
             completion = self.client.chat.completions.create(**payload)
         except Exception as exc:
+            # Strata answers a JSON-schema request that ran out of tokens with an error
+            # (a 502) instead of a cut-off completion: treat it as one, so the answer
+            # gets a bigger budget rather than failing the whole Analysis Run.
+            if "finish_reason=length" in str(exc):
+                return "", "length"
             # A 400 is about this request (its text, its length), not the model being
             # unreachable: it fails the page, not the whole Analysis Run.
             if getattr(exc, "status_code", None) == 400:

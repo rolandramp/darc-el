@@ -189,6 +189,25 @@ class PropertyAskerTest(unittest.TestCase):
         with self.assertRaisesRegex(AskError, "without answering"):
             asker(client).ask(OVERPOTENTIAL, "text")
 
+    def test_provider_error_for_a_cut_off_answer_gets_a_bigger_budget(self):
+        # Strata answers a JSON-schema request that ran out of tokens with a 502.
+        def strata_cut_off():
+            error = RuntimeError(
+                "Error code: 502 - structured output was incomplete (finish_reason=length); "
+                "increase the output budget"
+            )
+            error.status_code = 502
+            return error
+
+        client = FakeChatClient(lambda messages, n: strata_cut_off() if n == 1 else GOOD)
+        answer = asker(client, max_tokens=100).ask(OVERPOTENTIAL, "text")
+        self.assertTrue(answer.reported)
+        self.assertEqual([c["max_tokens"] for c in client.calls], [100, 400])
+
+        client = FakeChatClient(lambda messages, n: strata_cut_off())
+        with self.assertRaisesRegex(AskError, "without answering"):
+            asker(client).ask(OVERPOTENTIAL, "text")
+
     def test_provider_400_fails_the_page_with_its_message(self):
         error = RuntimeError("Error code: 400 - Provider returned error")
         error.status_code = 400
