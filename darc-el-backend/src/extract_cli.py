@@ -84,6 +84,15 @@ def describe(outcome: dict) -> str:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
+    from infra.tracing import load_tracing_env, tracing_active
+
+    load_tracing_env(REPO_ROOT / ".env")
+    with tracing_active():
+        return extract_all(args)
+
+
+def extract_all(args: argparse.Namespace) -> int:
+    """Extract every PDF in --source with the chosen methods, printing a line per file."""
     import text_extraction
     from infra.background_operations import PrintingOperation
 

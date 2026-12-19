@@ -519,7 +519,10 @@ def main(argv: list[str] | None = None) -> int:
         "benchmark": cmd_benchmark,
         "pipeline": cmd_pipeline,
     }
-    with workspace_from_args(args) as workspace:
+    from infra.tracing import load_tracing_env, tracing_active
+
+    load_tracing_env(REPO_ROOT / ".env")
+    with tracing_active(), workspace_from_args(args) as workspace:
         return commands[args.command](args, workspace)
 
 

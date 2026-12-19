@@ -23,7 +23,10 @@ if str(PACKAGE_ROOT) not in sys.path:
 async def lifespan(app: FastAPI):
     repo_root = Path(__file__).resolve().parents[2]
     load_dotenv(dotenv_path=repo_root / ".env", override=False)
-    yield
+    from infra.tracing import tracing_active  # type: ignore[import-not-found]
+
+    with tracing_active():
+        yield
 
 
 from infra.version import backend_version  # noqa: E402  (needs PACKAGE_ROOT on sys.path)

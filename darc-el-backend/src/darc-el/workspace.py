@@ -98,7 +98,7 @@ class LlmModels:
         parameters = llm.chat_parameters(name)
         if self.chat_url:
             if self._chat_client is None:
-                self._chat_client = _url_client(self.chat_url)
+                self._chat_client = _url_client(self.chat_url, traced=True)
             # llama.cpp serves one model and ignores the name; record what was asked for.
             client = self._chat_client
         else:
@@ -118,7 +118,8 @@ class LlmModels:
 
         if self.embed_url:
             return EmbeddingService(
-                client=_url_client(self.embed_url), model_name=self.registry().embedding_model
+                client=_url_client(self.embed_url, traced=False),
+                model_name=self.registry().embedding_model,
             )
         return EmbeddingService(llm_client_service=self.registry())
 
@@ -132,7 +133,9 @@ class LlmModels:
             raise NotConfigured("the registry has no default OCR model")
         parameters = llm.ocr_parameters(name)
         source: dict[str, Any] = (
-            {"client": _url_client(self.ocr_url)} if self.ocr_url else {"llm_client_service": llm}
+            {"client": _url_client(self.ocr_url, traced=True)}
+            if self.ocr_url
+            else {"llm_client_service": llm}
         )
         return OcrService(
             model_name=name,
@@ -143,11 +146,12 @@ class LlmModels:
         )
 
 
-def _url_client(url: str) -> Any:
+def _url_client(url: str, *, traced: bool) -> Any:
+    """A client for a CLI URL override: traced for chat and OCR, never for embeddings."""
     from infra.llm import normalize_base_url
-    from openai import OpenAI  # type: ignore[import-not-found]
+    from infra.tracing import openai_client
 
-    return OpenAI(base_url=normalize_base_url(url), api_key="not-needed")
+    return openai_client(normalize_base_url(url), "not-needed", traced=traced)
 
 
 # -- Storage --------------------------------------------------------------------------------------

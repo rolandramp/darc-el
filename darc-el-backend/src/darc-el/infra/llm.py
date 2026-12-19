@@ -382,7 +382,10 @@ class OpenAIClientService(BaseModel):
         return not definition.requires_key or bool(self.api_key(provider).value)
 
     def _build_client(self, model_name: str) -> Any:
-        provider_name = self.models[model_name].provider
+        """A client from the client factory as it comes, else one through infra.tracing:
+        traced for chat and OCR models, never for embedding models."""
+        model = self.models[model_name]
+        provider_name = model.provider
         provider = self.providers[provider_name]
         key = self.api_key(provider_name)
         if provider.requires_key and not key.value:
@@ -395,9 +398,9 @@ class OpenAIClientService(BaseModel):
         api_key = key.value or "not-needed"
         if self.client_factory is not None:
             return self.client_factory(base_url, api_key)
-        from openai import OpenAI  # type: ignore[import-not-found]
+        from infra.tracing import openai_client
 
-        return OpenAI(base_url=base_url, api_key=api_key)
+        return openai_client(base_url, api_key, traced=model.role != "embedding")
 
     def get_client(self, model_name: str | None = None) -> Any:
         """The client for a registered model (the default chat model when none is named).

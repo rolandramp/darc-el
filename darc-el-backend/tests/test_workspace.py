@@ -219,7 +219,7 @@ class LlmModelsTest(unittest.TestCase):
             payload = sent(models.asker("chat-b"))
             self.assertEqual((payload["model"], payload["max_tokens"]), ("chat-b", 99))
             self.assertNotIn("top_p", payload)
-        built.assert_called_once_with("http://localhost:1235/")
+        built.assert_called_once_with("http://localhost:1235/", traced=True)
 
     def test_ocr_takes_the_registry_parameters_of_the_default_ocr_model(self):
         registry, _ = parameter_registry()
