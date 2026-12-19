@@ -1,8 +1,10 @@
 COMPOSE ?= docker compose
 SERVICE ?= darc-el-backend
 UI_SERVICE ?= darc-el-ui
+PYTHON ?= python
+LANGFUSE_SERVICES = langfuse-web langfuse-worker langfuse-postgres langfuse-clickhouse langfuse-redis langfuse-minio
 
-.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell lint lint-fix
+.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix
 
 help:
 	@echo "Available targets:"
@@ -30,6 +32,10 @@ help:
 	@echo "  make ocr-up        - Start the OCR profile (OvisOCR3 llama.cpp server)"
 	@echo "  make ocr-logs      - Follow darc-el-ocr-backend logs"
 	@echo "  make ocr-shell     - Open a shell in darc-el-ocr-backend"
+	@echo "  make langfuse-env  - Add missing Langfuse secrets and keys to .env (needed before any compose target)"
+	@echo "  make langfuse-up   - Start the Langfuse profile (http://localhost:3000)"
+	@echo "  make langfuse-logs - Follow langfuse-web and langfuse-worker logs"
+	@echo "  make langfuse-down - Stop and remove the Langfuse containers (data volumes are kept)"
 	@echo "  make lint          - Run static analysis with Ruff"
 	@echo "  make lint-fix      - Run Ruff with auto-fixes"
 
@@ -102,11 +108,23 @@ ocr-logs:
 ocr-shell:
 	$(COMPOSE) --profile ocr run --rm darc-el-ocr-backend sh
 
+langfuse-env:
+	$(PYTHON) scripts/langfuse_env.py
+
+langfuse-up:
+	$(COMPOSE) --profile langfuse up langfuse-web langfuse-worker
+
+langfuse-logs:
+	$(COMPOSE) logs -f langfuse-web langfuse-worker
+
+langfuse-down:
+	$(COMPOSE) --profile langfuse rm --stop --force $(LANGFUSE_SERVICES)
+
 lint:
-	ruff check darc-el-backend/src darc-el-backend/tests darc-el-ui
+	ruff check darc-el-backend/src darc-el-backend/tests darc-el-ui scripts
 
 lint-fix:
-	ruff check --fix darc-el-backend/src darc-el-backend/tests darc-el-ui
+	ruff check --fix darc-el-backend/src darc-el-backend/tests darc-el-ui scripts
 
 docker-build: compose-build
 

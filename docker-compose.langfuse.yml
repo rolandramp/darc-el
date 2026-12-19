@@ -1,0 +1,203 @@
+# Self-hosted Langfuse for tracing chat and OCR calls (local dev and research
+# only: no TLS, firewalling or HA). Pulled into compose.yml with `include:`;
+# every service is in the `langfuse` profile, so plain `docker compose up` starts
+# none of them. Start it with `make langfuse-up`
+# (`docker compose --profile langfuse up`); the UI is at http://localhost:3000.
+#
+# Based on the upstream file
+# https://raw.githubusercontent.com/langfuse/langfuse/main/docker-compose.yml
+# (checked 2026-12-19), with these changes:
+#   - no langfuse-ai-gateway;
+#   - the data stores are named langfuse-postgres/-clickhouse/-redis/-minio, so
+#     they cannot clash with other services in this project;
+#   - every secret comes from the root .env with no default. `make langfuse-env`
+#     generates the missing ones; without them compose stops with
+#     "run make langfuse-env". The names carry a LANGFUSE_ prefix so they do not
+#     clash with other settings in the shared .env;
+#   - optional upstream settings (AI features, in-app agent, code evaluators,
+#     egress allowlists, Azure/OCI storage, SMTP) are left out, and non-secret
+#     settings are fixed values rather than .env lookups;
+#   - headless init creates the org, project, API keys and admin user from .env.
+# Ports keep the upstream bindings: web on 3000 and the MinIO API on 9090 (the
+# browser fetches media from it), everything else on 127.0.0.1 only.
+
+x-langfuse-depends-on: &langfuse-depends-on
+  langfuse-postgres:
+    condition: service_healthy
+  langfuse-minio:
+    condition: service_healthy
+  langfuse-redis:
+    condition: service_healthy
+  langfuse-clickhouse:
+    condition: service_healthy
+
+x-langfuse-env: &langfuse-env
+  NEXTAUTH_URL: http://localhost:3000
+  DATABASE_URL: postgresql://postgres:${LANGFUSE_POSTGRES_PASSWORD:?run make langfuse-env}@langfuse-postgres:5432/postgres
+  SALT: ${LANGFUSE_SALT:?run make langfuse-env}
+  # 64 hex characters (256 bits).
+  ENCRYPTION_KEY: ${LANGFUSE_ENCRYPTION_KEY:?run make langfuse-env}
+  TELEMETRY_ENABLED: ${LANGFUSE_TELEMETRY_ENABLED:-true}
+  LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES: "false"
+  CLICKHOUSE_MIGRATION_URL: clickhouse://langfuse-clickhouse:9000
+  CLICKHOUSE_URL: http://langfuse-clickhouse:8123
+  CLICKHOUSE_USER: clickhouse
+  CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:?run make langfuse-env}
+  CLICKHOUSE_CLUSTER_ENABLED: "false"
+  # Every S3 secret is the MinIO root password: MinIO is the only S3 store here.
+  LANGFUSE_S3_EVENT_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_EVENT_UPLOAD_REGION: auto
+  LANGFUSE_S3_EVENT_UPLOAD_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_ROOT_PASSWORD:?run make langfuse-env}
+  LANGFUSE_S3_EVENT_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+  LANGFUSE_S3_EVENT_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_EVENT_UPLOAD_PREFIX: events/
+  LANGFUSE_S3_MEDIA_UPLOAD_BUCKET: langfuse
+  LANGFUSE_S3_MEDIA_UPLOAD_REGION: auto
+  LANGFUSE_S3_MEDIA_UPLOAD_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_ROOT_PASSWORD:?run make langfuse-env}
+  LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://langfuse-minio:9000
+  LANGFUSE_S3_MEDIA_UPLOAD_FORCE_PATH_STYLE: "true"
+  LANGFUSE_S3_MEDIA_UPLOAD_PREFIX: media/
+  LANGFUSE_S3_BATCH_EXPORT_ENABLED: "false"
+  LANGFUSE_S3_BATCH_EXPORT_BUCKET: langfuse
+  LANGFUSE_S3_BATCH_EXPORT_PREFIX: exports/
+  LANGFUSE_S3_BATCH_EXPORT_REGION: auto
+  LANGFUSE_S3_BATCH_EXPORT_ENDPOINT: http://langfuse-minio:9000
+  LANGFUSE_S3_BATCH_EXPORT_EXTERNAL_ENDPOINT: http://localhost:9090
+  LANGFUSE_S3_BATCH_EXPORT_ACCESS_KEY_ID: minio
+  LANGFUSE_S3_BATCH_EXPORT_SECRET_ACCESS_KEY: ${LANGFUSE_MINIO_ROOT_PASSWORD:?run make langfuse-env}
+  LANGFUSE_S3_BATCH_EXPORT_FORCE_PATH_STYLE: "true"
+  REDIS_HOST: langfuse-redis
+  REDIS_PORT: "6379"
+  REDIS_AUTH: ${LANGFUSE_REDIS_AUTH:?run make langfuse-env}
+  REDIS_TLS_ENABLED: "false"
+
+services:
+  langfuse-worker:
+    profiles: [langfuse]
+    image: docker.langfuse.com/langfuse/langfuse-worker:${LANGFUSE_IMAGE_TAG:-4}
+    container_name: darc-el-langfuse-worker
+    restart: always
+    depends_on: *langfuse-depends-on
+    ports:
+      - 127.0.0.1:3030:3030
+    environment: *langfuse-env
+
+  langfuse-web:
+    profiles: [langfuse]
+    image: docker.langfuse.com/langfuse/langfuse:${LANGFUSE_IMAGE_TAG:-4}
+    container_name: darc-el-langfuse-web
+    restart: always
+    depends_on: *langfuse-depends-on
+    ports:
+      - 3000:3000
+    environment:
+      <<: *langfuse-env
+      NEXTAUTH_SECRET: ${LANGFUSE_NEXTAUTH_SECRET:?run make langfuse-env}
+      # Presigned media URLs are opened by the browser, so they point at the host
+      # port; the web service itself uploads through the internal endpoint.
+      LANGFUSE_S3_MEDIA_UPLOAD_ENDPOINT: http://localhost:9090
+      LANGFUSE_S3_MEDIA_UPLOAD_INTERNAL_ENDPOINT: http://langfuse-minio:9000
+      # Headless init. The backend's LANGFUSE_PUBLIC_KEY/_SECRET_KEY equal these keys.
+      LANGFUSE_INIT_ORG_ID: ${LANGFUSE_INIT_ORG_ID:?run make langfuse-env}
+      LANGFUSE_INIT_ORG_NAME: ${LANGFUSE_INIT_ORG_NAME:?run make langfuse-env}
+      LANGFUSE_INIT_PROJECT_ID: ${LANGFUSE_INIT_PROJECT_ID:?run make langfuse-env}
+      LANGFUSE_INIT_PROJECT_NAME: ${LANGFUSE_INIT_PROJECT_NAME:?run make langfuse-env}
+      LANGFUSE_INIT_PROJECT_PUBLIC_KEY: ${LANGFUSE_INIT_PROJECT_PUBLIC_KEY:?run make langfuse-env}
+      LANGFUSE_INIT_PROJECT_SECRET_KEY: ${LANGFUSE_INIT_PROJECT_SECRET_KEY:?run make langfuse-env}
+      LANGFUSE_INIT_USER_EMAIL: ${LANGFUSE_INIT_USER_EMAIL:?run make langfuse-env}
+      LANGFUSE_INIT_USER_NAME: ${LANGFUSE_INIT_USER_NAME:?run make langfuse-env}
+      LANGFUSE_INIT_USER_PASSWORD: ${LANGFUSE_INIT_USER_PASSWORD:?run make langfuse-env}
+
+  langfuse-clickhouse:
+    profiles: [langfuse]
+    image: docker.io/clickhouse/clickhouse-server:26.3.62.3
+    container_name: darc-el-langfuse-clickhouse
+    restart: always
+    user: "101:101"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: clickhouse
+      CLICKHOUSE_PASSWORD: ${LANGFUSE_CLICKHOUSE_PASSWORD:?run make langfuse-env}
+    volumes:
+      - darc-el-langfuse-clickhouse-data:/var/lib/clickhouse
+      - darc-el-langfuse-clickhouse-logs:/var/log/clickhouse-server
+    ports:
+      - 127.0.0.1:8123:8123
+      - 127.0.0.1:9000:9000
+    healthcheck:
+      test: wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 1s
+
+  langfuse-minio:
+    profiles: [langfuse]
+    image: cgr.dev/chainguard/minio
+    container_name: darc-el-langfuse-minio
+    restart: always
+    entrypoint: sh
+    # Create the 'langfuse' bucket before starting the service (as upstream).
+    command: -c 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'
+    environment:
+      MINIO_ROOT_USER: minio
+      MINIO_ROOT_PASSWORD: ${LANGFUSE_MINIO_ROOT_PASSWORD:?run make langfuse-env}
+    ports:
+      - 9090:9000
+      - 127.0.0.1:9091:9001
+    volumes:
+      - darc-el-langfuse-minio-data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 1s
+      timeout: 5s
+      retries: 5
+      start_period: 1s
+
+  langfuse-redis:
+    profiles: [langfuse]
+    image: docker.io/redis:7
+    container_name: darc-el-langfuse-redis
+    restart: always
+    command: >
+      --requirepass ${LANGFUSE_REDIS_AUTH:?run make langfuse-env}
+      --maxmemory-policy noeviction
+    ports:
+      - 127.0.0.1:6379:6379
+    volumes:
+      - darc-el-langfuse-redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 10s
+      retries: 10
+
+  langfuse-postgres:
+    profiles: [langfuse]
+    image: docker.io/postgres:${LANGFUSE_POSTGRES_VERSION:-17}
+    container_name: darc-el-langfuse-postgres
+    restart: always
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${LANGFUSE_POSTGRES_PASSWORD:?run make langfuse-env}
+      POSTGRES_DB: postgres
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      - 127.0.0.1:5432:5432
+    volumes:
+      - darc-el-langfuse-postgres-data:/var/lib/postgresql/data
+
+volumes:
+  darc-el-langfuse-postgres-data:
+  darc-el-langfuse-clickhouse-data:
+  darc-el-langfuse-clickhouse-logs:
+  darc-el-langfuse-minio-data:
+  darc-el-langfuse-redis-data:
