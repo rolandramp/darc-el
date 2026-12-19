@@ -2,7 +2,7 @@
 # Its secrets must be in .env even when the profile is off, because compose
 # interpolates every included service: run `make langfuse-env` once.
 include:
-  - docker-compose.langfuse.yml
+  - compose.langfuse.yml
 
 services:
   darc-el-backend:
