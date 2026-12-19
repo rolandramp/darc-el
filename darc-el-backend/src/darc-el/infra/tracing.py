@@ -142,7 +142,8 @@ def trace_scope(
     """One Langfuse Trace named `name` for every traced call made inside the block, in the
     Session `session_id` when one is given, carrying `metadata` and `tags`.
 
-    Open it in the thread that makes the calls: the Trace follows the thread's context. With
+    The Trace is always a new one, never nested under a span already current. Open it in the
+    thread that makes the calls: the Trace follows the thread's context. With
     tracing off it does nothing. A failure to open or close the Trace is logged once and never
     reaches the caller; an error raised by the block is passed on unchanged.
     """
@@ -153,7 +154,12 @@ def trace_scope(
     scope = ExitStack()
     try:
         from langfuse import propagate_attributes  # type: ignore[import-not-found]
+        from opentelemetry import context as otel_context
 
+        # A Trace is a root: start from an empty context, or the observation nests under any
+        # span the caller inherited, such as FastAPI's request span, which a Background
+        # Operation's worker thread carries. Every Document would then share that one trace.
+        scope.callback(otel_context.detach, otel_context.attach(otel_context.Context()))
         scope.enter_context(client.start_as_current_observation(name=name, as_type="span"))
         scope.enter_context(
             propagate_attributes(

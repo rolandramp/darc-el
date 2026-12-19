@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import openai
 from infra import tracing
+from opentelemetry import trace
 
 ENV = {
     "LANGFUSE_PUBLIC_KEY": "pk-lf-test",
@@ -51,6 +52,8 @@ class FakeLangfuse:
     def __init__(self, **kwargs):
         self.kwargs = kwargs
         self.calls: list[str] = []
+        # The OTel span current as each observation opens: the real SDK nests under it.
+        self.parents: list[trace.SpanContext] = []
         type(self).instances.append(self)
 
     def auth_check(self) -> bool:
@@ -65,6 +68,7 @@ class FakeLangfuse:
     @contextlib.contextmanager
     def start_as_current_observation(self, *, name, as_type="span"):
         self.calls.append(f"open {as_type} {name}")
+        self.parents.append(trace.get_current_span().get_span_context())
         try:
             yield
         except BaseException as error:
@@ -427,6 +431,21 @@ class TraceScopeTest(EnabledTracingTestCase):
             with tracing.trace_scope("analysis"):
                 pass
         self.assertEqual(len(logs.records), 1)
+
+    def test_a_scope_is_a_new_trace_even_inside_another_span(self):
+        # The server's request span is current when a Background Operation starts, and its
+        # worker thread inherits it: every Document's Trace would nest under it, in one trace.
+        ambient = trace.NonRecordingSpan(
+            trace.SpanContext(trace_id=0xA1, span_id=0xB2, is_remote=False)
+        )
+        with trace.use_span(ambient):
+            for doi in ("a", "b"):
+                with tracing.trace_scope("analysis", metadata={"doi": doi}):
+                    pass
+            self.assertIs(trace.get_current_span(), ambient)
+        self.assertEqual(
+            [parent.is_valid for parent in FakeLangfuse.instances[0].parents], [False, False]
+        )
 
     def test_without_a_langfuse_client_a_scope_does_nothing(self):
         with patch.object(tracing, "_setup_failed", True):
