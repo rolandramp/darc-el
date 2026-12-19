@@ -34,6 +34,19 @@ class BackgroundOperationsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(status["finished_at"])
         self.assertIsNone(status["current"])
 
+    async def test_each_operation_has_its_own_id_which_its_work_sees(self):
+        seen = []
+        for _ in range(2):
+            with self.operations.reserve("extraction") as slot:
+                task = slot.start(
+                    lambda operation: seen.append(operation.id) or {},
+                    fields={},
+                    message="Extraction started.",
+                )
+            await task
+            self.assertEqual(self.operations.status("extraction")["operation_id"], seen[-1])
+        self.assertNotEqual(seen[0], seen[1])
+
     async def test_work_that_raises_leaves_a_failed_job(self):
         def work(operation):
             raise RuntimeError("embedder down")

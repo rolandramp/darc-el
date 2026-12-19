@@ -166,6 +166,14 @@ class ImportRuleTests(unittest.TestCase):
         self.assertEqual(len(found), 1)
         self.assertIn("pipeline.operation imports workspace", found[0])
 
+    def test_only_infra_tracing_imports_langfuse(self) -> None:
+        importers = sorted(
+            module
+            for module, imported in project_imports().items()
+            if any(_top(name) == "langfuse" for name in imported)
+        )
+        self.assertEqual(importers, ["infra.tracing"])
+
     def test_imports_are_read_from_the_source_including_relative_ones(self) -> None:
         source = "import os\nfrom . import chunks\nfrom ..corpus import Document\n"
         self.assertEqual(

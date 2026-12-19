@@ -334,7 +334,7 @@ class DocumentRoutesTest(CorpusFixture):
         self.chunk_store.index_states.return_value = {}
         self.chunk_store.delete_document.return_value = 4
         self.extractor = MagicMock()
-        self.extractor.extract_files.side_effect = lambda pdfs, out, methods, overwrite, cb: (
+        self.extractor.extract_files.side_effect = lambda pdfs, out, methods, overwrite, cb, **_: (
             report()
         )
         for target in (

@@ -106,7 +106,9 @@ def start(request: BatchExtractionRequest) -> Callable[[ExtractionWorkspace], La
                     stopped = True
                     raise StopExtraction
 
-            report = _extract(service, request, source_dir, output_dir, pdfs, on_progress)
+            report = _extract(
+                service, request, source_dir, output_dir, pdfs, on_progress, operation.id
+            )
             return {
                 **_result(report, TextExtractionOutcomes(output_dir).path, stopped),
                 **ocr_record,
@@ -168,13 +170,25 @@ def _extract(
     output_dir: Path,
     pdfs: list[Path] | None,
     on_progress: Callable[[FileOutcome, int, int], None],
+    operation_id: str,
 ) -> BatchExtractionReport:
+    """Each OCR'd Document's Trace goes in the Session of this operation."""
     if pdfs is None:
         return service.extract_directory(
-            source_dir, output_dir, request.methods, request.overwrite, on_progress
+            source_dir,
+            output_dir,
+            request.methods,
+            request.overwrite,
+            on_progress,
+            trace_session=operation_id,
         )
     report = service.extract_files(
-        pdfs, output_dir, request.methods, request.overwrite, on_progress
+        pdfs,
+        output_dir,
+        request.methods,
+        request.overwrite,
+        on_progress,
+        trace_session=operation_id,
     )
     service.write_report(output_dir, report)
     return report

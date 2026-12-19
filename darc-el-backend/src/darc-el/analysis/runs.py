@@ -15,7 +15,9 @@ from pathlib import Path
 
 from corpus import RenditionStore
 from ground_truth import GroundTruth
+from infra import tracing
 from infra.doi import normalize_doi
+from infra.llm import ReasoningEffort
 from vocabulary import AnalysisMethod, Property, Rendition
 
 from .asker import AskError, PropertyAsker
@@ -45,6 +47,35 @@ def _now_iso() -> str:
 
 class RunCancelled(Exception):
     pass
+
+
+def trace_metadata(
+    doi: str,
+    method: AnalysisMethod,
+    rendition: Rendition,
+    model: str,
+    *,
+    temperature: float | None,
+    max_tokens: int | None,
+    use_json_schema: bool,
+    top_p: float | None,
+    reasoning_effort: ReasoningEffort | None,
+    prompt_versions: dict[Property, str],
+) -> dict[str, object]:
+    """What a Trace of one Document's chat calls records: the Document, the Analysis Method,
+    the model and its effective Model Parameters (None: not sent), and the Prompt Set versions."""
+    return {
+        "doi": doi,
+        "method": method.value,
+        "rendition": rendition.value,
+        "model": model,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        "use_json_schema": use_json_schema,
+        "top_p": top_p,
+        "reasoning_effort": reasoning_effort,
+        "prompt_versions": {prop.value: version for prop, version in prompt_versions.items()},
+    }
 
 
 class AnalysisRunService:
@@ -144,14 +175,22 @@ class AnalysisRunService:
         try:
             method = self.methods.build(run.method, asker)
             for doi in run.dois:
-                for prop in run.properties:
-                    if should_stop():
-                        raise RunCancelled
-                    outcome = self._one(run, method, doi, prompt_sets[prop], overwrite)
-                    run.outcomes.append(outcome)
-                    self.store.save_run(run)
-                    if on_progress:
-                        on_progress(run, outcome)
+                # One Trace per Document, in the run's Session. This runs in the operation's
+                # worker thread, so the Trace holds every call the method makes for it.
+                with tracing.trace_scope(
+                    "analysis",
+                    session_id=run.id,
+                    metadata=self._trace_metadata(run, asker, doi),
+                    tags=[run.method.value, run.model],
+                ):
+                    for prop in run.properties:
+                        if should_stop():
+                            raise RunCancelled
+                        outcome = self._one(run, method, doi, prompt_sets[prop], overwrite)
+                        run.outcomes.append(outcome)
+                        self.store.save_run(run)
+                        if on_progress:
+                            on_progress(run, outcome)
         except RunCancelled:
             run.state, run.message = "cancelled", "Run cancelled."
         except Exception as exc:
@@ -166,6 +205,25 @@ class AnalysisRunService:
         run.finished_at = _now_iso()
         self.store.save_run(run)
         return run
+
+    @staticmethod
+    def _trace_metadata(run: AnalysisRun, asker: PropertyAsker, doi: str) -> dict[str, object]:
+        """The run's identity and the Model Parameters recorded on it, for a Document's Trace."""
+        return {
+            "run_id": run.id,
+            **trace_metadata(
+                doi,
+                run.method,
+                run.rendition,
+                run.model,
+                temperature=run.temperature,
+                max_tokens=run.max_tokens,
+                use_json_schema=asker.use_json_schema,
+                top_p=run.top_p,
+                reasoning_effort=run.reasoning_effort,
+                prompt_versions=run.prompt_versions,
+            ),
+        }
 
     def _one(
         self,

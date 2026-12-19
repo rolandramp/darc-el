@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+import threading
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 # Model Parameters for tests, as a registry entry would give them.
 CHAT_PARAMETERS: dict[str, Any] = {
@@ -161,6 +165,8 @@ class RecordingOperation:
     is told: the merged status `fields`, every `updates` call, the `progress_items` and the
     `announcements`. `cancel_after` progress items, `cancelled()` starts returning True."""
 
+    id = "op-recorded"
+
     def __init__(self, cancel_after: int | None = None) -> None:
         self.fields: dict[str, Any] = {}
         self.updates: list[dict[str, Any]] = []
@@ -237,3 +243,60 @@ def parameter_registry(**models):
         return clients[-1]
 
     return OpenAIClientService(registry_config=parse_registry(raw), client_factory=client), clients
+
+
+@dataclass
+class RecordedScope:
+    name: str
+    session_id: str | None
+    metadata: dict[str, Any]
+    tags: list[str]
+    thread: int = 0
+    calls: list[dict[str, Any]] = field(default_factory=list)
+
+
+class RecordingTraces:
+    """Stands in for `infra.tracing.trace_scope`: records each scope it is given and, when told a
+    client, the calls that client got while the scope was open."""
+
+    def __init__(self, client: Any | None = None) -> None:
+        self.scopes: list[RecordedScope] = []
+        self._client = client
+
+    @contextmanager
+    def __call__(
+        self,
+        name: str,
+        *,
+        session_id: str | None = None,
+        metadata: dict[str, Any] | None = None,
+        tags: Sequence[str] = (),
+    ) -> Iterator[None]:
+        scope = RecordedScope(
+            name, session_id, dict(metadata or {}), list(tags), threading.get_ident()
+        )
+        self.scopes.append(scope)
+        before = len(self._calls())
+        try:
+            yield
+        finally:
+            scope.calls = self._calls()[before:]
+
+    def _calls(self) -> list[Any]:
+        if self._client is None:
+            return []
+        calls = getattr(self._client, "calls", None)
+        if not isinstance(calls, list):  # a MagicMock client
+            calls = self._client.chat.completions.create.call_args_list
+        return list(calls)
+
+
+def recording_traces(test: Any, client: Any | None = None) -> RecordingTraces:
+    """Patch `infra.tracing.trace_scope` with a recorder for the rest of `test`."""
+    from infra import tracing
+
+    traces = RecordingTraces(client)
+    patcher = patch.object(tracing, "trace_scope", traces)
+    patcher.start()
+    test.addCleanup(patcher.stop)
+    return traces

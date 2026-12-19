@@ -63,7 +63,7 @@ class ExtractRouteTests(unittest.TestCase):
         self.release = threading.Event()
         self.release.set()
 
-    def _fake_extract(self, source_dir, output_dir, methods, overwrite, on_progress):
+    def _fake_extract(self, source_dir, output_dir, methods, overwrite, on_progress, **_):
         self.release.wait(timeout=5)
         outcome = extraction.FileOutcome(
             source="paper.pdf", method=methods[0], status="written", output_path="x"

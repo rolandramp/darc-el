@@ -12,6 +12,7 @@ from pathlib import Path
 from corpus import RenditionStore
 from ground_truth import ExpectedFinding, GroundTruth
 from indexing import RetrievedChunk
+from infra import tracing
 from infra.doi import normalize_doi
 from pydantic import BaseModel, Field
 from vocabulary import AnalysisMethod, Property, Rendition
@@ -21,6 +22,7 @@ from .methods import MethodBuilder
 from .models import PropertyFinding
 from .prompt_sets import load_prompt_sets
 from .prompted import PageOutcome
+from .runs import trace_metadata
 
 
 class PromptTrialRequest(BaseModel):
@@ -84,7 +86,23 @@ class PromptTrialService:
         method = self.methods.build(request.method, asker)
 
         started = time.monotonic()
-        result = method.find(doi, request.rendition, prompt_set, on_page=on_page)
+        with tracing.trace_scope(
+            "prompt-trial",
+            metadata=trace_metadata(
+                doi,
+                request.method,
+                request.rendition,
+                asker.model,
+                temperature=asker.temperature,
+                max_tokens=asker.max_tokens,
+                use_json_schema=asker.use_json_schema,
+                top_p=asker.top_p,
+                reasoning_effort=asker.reasoning_effort,
+                prompt_versions={request.property: prompt_set.version_tag()},
+            ),
+            tags=["prompt-trial", request.method.value, asker.model],
+        ):
+            result = method.find(doi, request.rendition, prompt_set, on_page=on_page)
         return PromptTrialResult(
             doi=doi,
             property=request.property,

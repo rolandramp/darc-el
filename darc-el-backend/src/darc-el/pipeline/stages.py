@@ -250,6 +250,7 @@ class Pipeline:
             methods,
             overwrite=request.overwrite_extraction,
             on_progress=events.on_extraction,
+            trace_session=report.id,  # the pipeline's OCR Traces share its Session
         )
         # The Document page reads failures from the merged report.
         extractor.write_report(output, result)

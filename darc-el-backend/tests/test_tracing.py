@@ -62,15 +62,35 @@ class FakeLangfuse:
     def flush(self) -> None:
         self.calls.append("flush")
 
+    @contextlib.contextmanager
+    def start_as_current_observation(self, *, name, as_type="span"):
+        self.calls.append(f"open {as_type} {name}")
+        try:
+            yield
+        except BaseException as error:
+            self.calls.append(f"close {name} after {type(error).__name__}")
+            raise
+        self.calls.append(f"close {name}")
+
     def shutdown(self) -> None:
         self.calls.append("shutdown")
         if self.shutdown_error is not None:
             raise self.shutdown_error
 
 
+PROPAGATED: list[dict] = []
+
+
+@contextlib.contextmanager
+def fake_propagate_attributes(**attributes):
+    PROPAGATED.append(attributes)
+    yield
+
+
 def fake_sdk(langfuse_class: type = FakeLangfuse) -> dict[str, types.ModuleType]:
     langfuse = types.ModuleType("langfuse")
     langfuse.Langfuse = langfuse_class
+    langfuse.propagate_attributes = fake_propagate_attributes
     langfuse.LangfuseOtelSpanAttributes = types.SimpleNamespace(
         OBSERVATION_TYPE="langfuse.observation.type"
     )
@@ -84,10 +104,11 @@ def fake_sdk(langfuse_class: type = FakeLangfuse) -> dict[str, types.ModuleType]
 class TracingTestCase(unittest.TestCase):
     def setUp(self):
         # Each test starts with no Langfuse client set up.
-        for name in ("_langfuse", "_setup_failed"):
+        for name in ("_langfuse", "_setup_failed", "_scope_failure_logged"):
             patcher = patch.object(tracing, name, None if name == "_langfuse" else False)
             patcher.start()
             self.addCleanup(patcher.stop)
+        PROPAGATED.clear()
 
 
 class DisabledTracingTestCase(TracingTestCase):
@@ -321,6 +342,97 @@ class TracingActiveTest(EnabledTracingTestCase):
             self.assertEqual(FakeLangfuse.instances[0].calls, ["auth_check"])
             raise KeyError("command failed")
         self.assertEqual(FakeLangfuse.instances[0].calls, ["auth_check", "flush", "shutdown"])
+
+
+class DisabledTraceScopeTest(DisabledTracingTestCase):
+    def test_a_scope_does_nothing_and_never_loads_langfuse(self):
+        with self.assertNoLogs("infra.tracing"):
+            with tracing.trace_scope("analysis", session_id="run1", metadata={"doi": "x"}):
+                ran = True
+        self.assertTrue(ran)
+        self.assertEqual(PROPAGATED, [])
+
+    def test_an_error_in_the_block_passes_through(self):
+        with self.assertRaises(KeyError), tracing.trace_scope("analysis"):
+            raise KeyError("work failed")
+
+
+class TraceScopeTest(EnabledTracingTestCase):
+    def test_a_scope_is_one_root_observation_carrying_the_trace_attributes(self):
+        with tracing.trace_scope(
+            "analysis",
+            session_id="run1",
+            metadata={
+                "doi": "10.1/x",
+                "temperature": 0.0,
+                "max_tokens": 2048,
+                "use_json_schema": True,
+                "top_p": None,
+                "prompt_versions": {"overpotential": "v3+abc"},
+            },
+            tags=["prompted", "m"],
+        ):
+            self.assertEqual(FakeLangfuse.instances[0].calls, ["open span analysis"])
+
+        self.assertEqual(FakeLangfuse.instances[0].calls, ["open span analysis", "close analysis"])
+        self.assertEqual(
+            PROPAGATED,
+            [
+                {
+                    "session_id": "run1",
+                    "metadata": {
+                        "doi": "10.1/x",
+                        "temperature": 0.0,
+                        "max_tokens": 2048,
+                        "use_json_schema": True,
+                        "top_p": "null",
+                        "prompt_versions.overpotential": "v3+abc",
+                    },
+                    "tags": ["prompted", "m"],
+                    "trace_name": "analysis",
+                }
+            ],
+        )
+
+    def test_an_error_in_the_block_closes_the_observation_and_passes_through(self):
+        with self.assertRaises(KeyError), tracing.trace_scope("analysis"):
+            raise KeyError("work failed")
+        self.assertEqual(
+            FakeLangfuse.instances[0].calls, ["open span analysis", "close analysis after KeyError"]
+        )
+
+    def test_a_failure_to_open_is_logged_once_and_the_block_still_runs(self):
+        def broken(**_):
+            raise RuntimeError("bad attribute")
+
+        sys.modules["langfuse"].propagate_attributes = broken
+        ran = []
+        with self.assertLogs("infra.tracing", "WARNING") as logs:
+            for doi in ("a", "b"):
+                with tracing.trace_scope("analysis", metadata={"doi": doi}):
+                    ran.append(doi)
+        self.assertEqual(ran, ["a", "b"])
+        self.assertEqual(len(logs.records), 1)
+        # The observation already opened is closed again.
+        self.assertEqual(FakeLangfuse.instances[0].calls.count("close analysis"), 2)
+
+    def test_a_failure_to_close_is_logged_and_not_raised(self):
+        @contextlib.contextmanager
+        def failing_on_exit(**_):
+            yield
+            raise RuntimeError("export failed")
+
+        sys.modules["langfuse"].propagate_attributes = failing_on_exit
+        with self.assertLogs("infra.tracing", "WARNING") as logs:
+            with tracing.trace_scope("analysis"):
+                pass
+        self.assertEqual(len(logs.records), 1)
+
+    def test_without_a_langfuse_client_a_scope_does_nothing(self):
+        with patch.object(tracing, "_setup_failed", True):
+            with tracing.trace_scope("analysis"):
+                pass
+        self.assertEqual(FakeLangfuse.instances, [])
 
 
 class WiringTest(unittest.TestCase):

@@ -10,8 +10,9 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import ExitStack, contextmanager
+from enum import Enum
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ ENV_VARS = ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL")
 _lock = threading.Lock()
 _langfuse: Any | None = None
 _setup_failed = False
+_scope_failure_logged = False
 
 
 def tracing_enabled() -> bool:
@@ -127,6 +129,90 @@ def tracing_active() -> Iterator[None]:
         yield
     finally:
         stop_tracing()
+
+
+@contextmanager
+def trace_scope(
+    name: str,
+    *,
+    session_id: str | None = None,
+    metadata: Mapping[str, Any] | None = None,
+    tags: Sequence[str] = (),
+) -> Iterator[None]:
+    """One Langfuse Trace named `name` for every traced call made inside the block, in the
+    Session `session_id` when one is given, carrying `metadata` and `tags`.
+
+    Open it in the thread that makes the calls: the Trace follows the thread's context. With
+    tracing off it does nothing. A failure to open or close the Trace is logged once and never
+    reaches the caller; an error raised by the block is passed on unchanged.
+    """
+    client = _langfuse_client() if tracing_enabled() else None
+    if client is None:
+        yield
+        return
+    scope = ExitStack()
+    try:
+        from langfuse import propagate_attributes  # type: ignore[import-not-found]
+
+        scope.enter_context(client.start_as_current_observation(name=name, as_type="span"))
+        scope.enter_context(
+            propagate_attributes(
+                session_id=session_id,
+                metadata=_flatten_metadata(metadata or {}),
+                tags=list(tags),
+                trace_name=name,
+            )
+        )
+    except Exception:
+        _scope_failed()
+        _close_scope(scope, None)
+        scope = ExitStack()
+    try:
+        yield
+    except BaseException as error:
+        _close_scope(scope, error)
+        raise
+    _close_scope(scope, None)
+
+
+def _close_scope(scope: ExitStack, error: BaseException | None) -> None:
+    try:
+        if error is None:
+            scope.close()
+        else:
+            scope.__exit__(type(error), error, error.__traceback__)
+    except Exception as closing_error:
+        if closing_error is not error:
+            _scope_failed()
+
+
+def _scope_failed() -> None:
+    global _scope_failure_logged
+    with _lock:
+        if _scope_failure_logged:
+            return
+        _scope_failure_logged = True
+    logger.warning("A Langfuse Trace could not be opened or closed: its calls may go ungrouped", exc_info=True)
+
+
+def _flatten_metadata(metadata: Mapping[str, Any], prefix: str = "") -> dict[str, Any]:
+    """Metadata as the SDK takes it: flat, with JSON scalar values it encodes itself. The SDK
+    drops None, so "not sent" is the string "null"; a nested mapping becomes `key.subkey`
+    entries, so no value nears the SDK's 200-character limit."""
+    flat: dict[str, Any] = {}
+    for key, value in metadata.items():
+        name = f"{prefix}{key}"
+        if isinstance(value, Mapping):
+            flat.update(_flatten_metadata(value, f"{name}."))
+        elif value is None:
+            flat[name] = "null"
+        elif isinstance(value, Enum):
+            flat[name] = value.value
+        elif isinstance(value, (str, bool, int, float)):
+            flat[name] = value
+        else:
+            flat[name] = str(value)
+    return flat
 
 
 def load_tracing_env(dotenv_path: Path) -> None:

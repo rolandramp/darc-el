@@ -14,6 +14,7 @@ import asyncio
 import logging
 import sys
 import threading
+import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -28,6 +29,10 @@ logger = logging.getLogger(__name__)
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _new_id() -> str:
+    return uuid.uuid4().hex[:12]
 
 
 @dataclass(frozen=True)
@@ -61,6 +66,11 @@ class NotRunning(Conflict):
 class OperationInterface(Protocol):
     """What the work of an operation reports through, wherever it runs."""
 
+    @property
+    def id(self) -> str:
+        """This run of the operation, for instance as the Session of its Langfuse Traces."""
+        ...
+
     def update(self, **fields: Any) -> None: ...
 
     def progress(
@@ -81,9 +91,10 @@ class Operation:
     The work runs in a worker thread; every method here is safe to call from it.
     """
 
-    def __init__(self, status: dict[str, Any], cancel: threading.Event) -> None:
+    def __init__(self, status: dict[str, Any], cancel: threading.Event, operation_id: str) -> None:
         self._status = status
         self._cancel = cancel
+        self.id = operation_id
 
     def update(self, **fields: Any) -> None:
         self._status.update(fields, updated_at=_now_iso())
@@ -115,6 +126,7 @@ class PrintingOperation:
         describe_event: Callable[[dict[str, Any]], str | None] = lambda event: None,
     ) -> None:
         self.status: dict[str, Any] = {}
+        self.id = _new_id()
         self._describe = describe
         self._describe_event = describe_event
         self._out = out
@@ -199,7 +211,9 @@ class Slot:
         cancel = self._operations._cancel_flag(self._kind)
         cancel.clear()
         status.clear()
+        operation_id = _new_id()
         status.update(
+            operation_id=operation_id,
             state="running",
             started_at=_now_iso(),
             updated_at=_now_iso(),
@@ -208,7 +222,7 @@ class Slot:
         )
         status.update(fields, message=message)
         self._operations._release(self._kind)  # the running state holds the policy from here on
-        operation = Operation(status, cancel)
+        operation = Operation(status, cancel, operation_id)
         closers = list(cleanup)
 
         async def run() -> None:

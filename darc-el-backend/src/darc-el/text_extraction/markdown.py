@@ -4,12 +4,14 @@ import json
 import os
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from corpus import rendition_file
+from infra import tracing
+from infra.doi import doi_from_file_stem
 from pydantic import BaseModel, ConfigDict, Field
 from vocabulary import Rendition
 
@@ -161,12 +163,19 @@ class MarkdownExtractionService(BaseModel):
         methods: list[ExtractionMethod],
         overwrite: bool = False,
         on_progress: ProgressCallback | None = None,
+        *,
+        trace_session: str | None = None,
     ) -> BatchExtractionReport:
         if not source_dir.is_dir():
             raise FileNotFoundError(f"Source directory not found: {source_dir}")
 
         report = self.extract_files(
-            self.find_pdfs(source_dir), output_dir, methods, overwrite, on_progress
+            self.find_pdfs(source_dir),
+            output_dir,
+            methods,
+            overwrite,
+            on_progress,
+            trace_session=trace_session,
         )
         report.source_dir = str(source_dir)
         self.write_report(output_dir, report)
@@ -184,10 +193,14 @@ class MarkdownExtractionService(BaseModel):
         methods: list[ExtractionMethod],
         overwrite: bool = False,
         on_progress: ProgressCallback | None = None,
+        *,
+        trace_session: str | None = None,
     ) -> BatchExtractionReport:
         """Extract the given PDFs; existing Markdown is skipped unless `overwrite`.
 
         `on_progress` may raise StopExtraction to end the batch after the file it was given.
+        Each OCR'd PDF is one Langfuse Trace, in the Session `trace_session` when given (the
+        Background Operation that runs the batch).
         """
         # Fast method first, so pypdf output is usable while OCR is still running.
         ordered_methods = sorted(set(methods), key=lambda m: m != ExtractionMethod.PYPDF)
@@ -203,7 +216,12 @@ class MarkdownExtractionService(BaseModel):
                 aborted_reason: str | None = None
                 for pdf_path in pdfs:
                     outcome, server_unreachable = self._process_one(
-                        pdf_path, method, output_dir, overwrite, aborted_reason
+                        pdf_path,
+                        method,
+                        output_dir,
+                        overwrite,
+                        aborted_reason,
+                        trace_session=trace_session,
                     )
                     if server_unreachable and aborted_reason is None:
                         aborted_reason = f"Skipped after earlier failure: {outcome.error}"
@@ -223,6 +241,8 @@ class MarkdownExtractionService(BaseModel):
         output_dir: Path,
         overwrite: bool,
         aborted_reason: str | None,
+        *,
+        trace_session: str | None = None,
     ) -> tuple[FileOutcome, bool]:
         """Extract one PDF; the flag is True when the extraction server was unreachable."""
         target = self.target_path(output_dir, method, pdf_path)
@@ -235,7 +255,15 @@ class MarkdownExtractionService(BaseModel):
 
         started = time.perf_counter()
         try:
-            self.extract_file(pdf_path, method, target)
+            if method == ExtractionMethod.OCR:
+                with tracing.trace_scope(
+                    "text-extraction",
+                    session_id=trace_session,
+                    metadata=self._trace_metadata(pdf_path),
+                ):
+                    self.extract_file(pdf_path, method, target)
+            else:  # no model call: nothing to trace
+                self.extract_file(pdf_path, method, target)
         except Exception as exc:
             outcome = FileOutcome(
                 status="failed",
@@ -253,6 +281,18 @@ class MarkdownExtractionService(BaseModel):
             **base,
         )
         return outcome, False
+
+    def _trace_metadata(self, pdf_path: Path) -> dict[str, Any]:
+        """The Document (its DOI, or the file name when it isn't named after one), the OCR model
+        and its effective Model Parameters."""
+        try:
+            document = doi_from_file_stem(pdf_path.stem)
+        except ValueError:
+            document = pdf_path.name
+        parameters = getattr(self.ocr_service, "model_parameters", None)
+        recorded = parameters() if callable(parameters) else None
+        recorded = dict(recorded) if isinstance(recorded, Mapping) else {}
+        return {"doi": document, **recorded}
 
 
 __all__ = ["MarkdownExtractionService", "ProgressCallback", "StopExtraction"]
