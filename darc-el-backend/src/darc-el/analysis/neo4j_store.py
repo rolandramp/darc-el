@@ -3,7 +3,7 @@
 (:Document)-[:HAS_FINDING]->(:PropertyFinding {key})<-[:INCLUDES]-(:AnalysisRun {id})
 
 A Finding is shared by every run with the same inputs (see analysis.models.finding_key).
-Documents are keyed by DOI (docs/adr/0001).
+Documents are keyed by DOI.
 """
 
 from __future__ import annotations

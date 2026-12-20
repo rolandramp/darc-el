@@ -275,7 +275,7 @@ def get_analysis_run_findings_csv(request: Request, run_id: str) -> Response:
     summary="Delete an Analysis Run",
     description=(
         "Removes the run and the Property Findings no other run includes; Findings another run "
-        "still includes are kept (docs/adr/0005)."
+        "still includes are kept."
     ),
     responses={
         404: {"description": "Unknown run."},

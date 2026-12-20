@@ -160,8 +160,7 @@ def finding_key(
     `settings` holds the method's own inputs, e.g. top_k and embedding model for Retrieval.
     `temperature`, `max_tokens`, `top_p` and `reasoning_effort` are the requested Model
     Parameters; a raised retry budget does not change them. A nullable parameter is hashed only
-    when it is sent (not None), so the keys of Findings stored before it existed stay valid
-    (ADR 0007)."""
+    when it is sent (not None), so the keys of Findings stored before it existed stay valid."""
     parts = [doi, prop.value, method.value, rendition.value, model, prompt_version, settings]
     if temperature is not None:
         parts.append(repr(float(temperature)))
@@ -180,7 +179,7 @@ def parameters_recorded(max_tokens: int | None) -> TypeGuard[int]:
     """Whether a stored run, Finding or Benchmark group recorded its Model Parameters.
     Records stored before Model Parameters were recorded have `max_tokens` None: all their
     parameters are "not recorded". Otherwise a None `temperature`, `top_p` or `reasoning_effort`
-    means "not sent" (ADR 0007)."""
+    means "not sent"."""
     return max_tokens is not None
 
 
@@ -234,7 +233,7 @@ class StoredFinding(PropertyFinding):
 RunScope = Literal["corpus", "ground_truth", "custom"]
 
 
-# The Model Parameters that may be None, "not sent" (ADR 0007).
+# The Model Parameters that may be None, "not sent".
 NULLABLE_PARAMETERS = ("temperature", "top_p", "reasoning_effort")
 
 
@@ -280,7 +279,7 @@ class AnalysisRunRequest(BaseModel):
 
     def nullable_overrides(self) -> dict[str, Any]:
         """The `temperature`, `top_p` and `reasoning_effort` overrides given: a field present
-        as null is an override to "not sent", a missing field is no override (ADR 0007)."""
+        as null is an override to "not sent", a missing field is no override."""
         return {
             name: getattr(self, name)
             for name in NULLABLE_PARAMETERS

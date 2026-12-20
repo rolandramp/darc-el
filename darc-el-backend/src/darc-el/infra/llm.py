@@ -10,8 +10,8 @@ A Provider that needs a key and has none is not configured: it is never called.
 
 Each chat and OCR model declares its Model Parameters in a `parameters:` block whose keys depend
 on its role. The registry is the only place these values live: the code holds no defaults, so a
-chat or OCR model without all of its parameters makes the registry invalid (ADR 0006). A chat
-model's `temperature`, `top_p` and `reasoning_effort` may be null, "not sent" (ADR 0007).
+chat or OCR model without all of its parameters makes the registry invalid. A chat
+model's `temperature`, `top_p` and `reasoning_effort` may be null, "not sent".
 """
 
 from __future__ import annotations
@@ -122,7 +122,7 @@ class ChatParameters(BaseModel):
     """The Model Parameters of a chat model.
 
     `temperature`, `top_p` and `reasoning_effort` may be null, which means "not sent": the
-    field is left out of the request and the provider's default applies (ADR 0007). The keys
+    field is left out of the request and the provider's default applies. The keys
     are still required: a null must be written down.
     """
 

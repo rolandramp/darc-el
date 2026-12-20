@@ -1,7 +1,7 @@
 """The shared domain enums every slice may use, and which Quantities belong to each Property. Terms follow GLOSSARY.md at the repo root.
 
 This package imports nothing from the project, so any slice can depend on it without
-depending on another slice (docs/adr/0003).
+depending on another slice.
 """
 
 from __future__ import annotations

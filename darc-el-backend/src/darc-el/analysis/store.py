@@ -29,7 +29,7 @@ class AnalysisStore(Protocol):
     def delete_run(self, run_id: str) -> int:
         """Remove the run and the Findings no other run includes; return the Findings removed.
 
-        Findings another run still includes are kept (docs/adr/0005).
+        Findings another run still includes are kept.
         """
 
 

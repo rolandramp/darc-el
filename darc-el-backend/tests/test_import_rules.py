@@ -1,4 +1,4 @@
-"""The import rules of docs/adr/0003, checked by walking every module's imports with `ast`."""
+"""The import rules are checked by walking every module's imports with `ast`."""
 
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def _project_names() -> frozenset[str]:
 
 PROJECT = _project_names()
 
-# One package per glossary concept (docs/adr/0003), whether or not it exists yet.
+# One package per concept, whether or not it exists yet.
 SLICES = frozenset(
     {
         "corpus",
@@ -38,7 +38,7 @@ SLICES = frozenset(
     }
 )
 
-# Which slices each slice may import (docs/adr/0003): one direction only, Corpus at the bottom.
+# Which slices each slice may import: one direction only, Corpus at the bottom.
 BELOW: dict[str, frozenset[str]] = {
     "corpus": frozenset(),
     "text_extraction": frozenset({"corpus"}),

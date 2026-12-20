@@ -146,9 +146,9 @@ class PropertyAsker:
     """Sends one Prompt Set + one text to an OpenAI-compatible chat client.
 
     `temperature`, `max_tokens`, `use_json_schema`, `top_p` and `reasoning_effort` are the
-    model's Model Parameters, from the registry or a run's overrides; they have no defaults here
-    (ADR 0006). A `temperature`, `top_p` or `reasoning_effort` of None is not sent, so the
-    provider's default applies (ADR 0007).
+    model's Model Parameters, from the registry or a run's overrides; they have no defaults here. 
+    A `temperature`, `top_p` or `reasoning_effort` of None is not sent, so the
+    provider's default applies.
     """
 
     def __init__(

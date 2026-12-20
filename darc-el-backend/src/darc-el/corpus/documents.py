@@ -1,7 +1,7 @@
 """The Documents: which exist, how far each one has got, adding and deleting them.
 
-A Document exists when its PDF is in the source folder, named after its DOI
-(docs/adr/0002). Its Markdown Renditions are the files Text Extraction wrote under
+A Document exists when its PDF is in the source folder, named after its DOI. 
+Its Markdown Renditions are the files Text Extraction wrote under
 the extracted folder. Its Text Extraction Outcomes and its Chunks are reached through the
 `TextExtractionOutcomes` and `ChunkRecords` the Workspace passes in.
 """
@@ -271,7 +271,7 @@ class CorpusService:
     def delete(self, doi: str) -> dict[str, Any]:
         """Remove the Document's PDF, Markdown Renditions, Text Extraction Outcomes and Chunks.
 
-        Property Findings are kept (docs/adr/0002). A chunk store that can't be reached does
+        Property Findings are kept. A chunk store that can't be reached does
         not stop the rest: `chunks_removed` is then 0 and `chunk_error` says why.
         """
         normalized = normalize_doi(doi)

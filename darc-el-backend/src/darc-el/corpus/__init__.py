@@ -1,4 +1,4 @@
-"""Corpus: the Documents and their Markdown Renditions (GLOSSARY.md, docs/adr/0002).
+"""Corpus: the Documents and their Markdown Renditions.
 
 The bottom slice. It owns the PDFs named after their DOI, upload, the Document list and
 deleting a Document, and reading Markdown Renditions: where each file lives, its pages, its back

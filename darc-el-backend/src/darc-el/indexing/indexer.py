@@ -1,7 +1,7 @@
 """Cut a Markdown Rendition into Chunks, embed them and store them for the Retrieval Method.
 
 Chunks are cut from the same text the Prompted Method reads (back matter removed), and
-never cross a page, so every retrieved Chunk has an exact page (docs/adr/0001).
+never cross a page, so every retrieved Chunk has an exact page.
 """
 
 from __future__ import annotations

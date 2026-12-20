@@ -96,7 +96,7 @@ class OcrService(BaseModel):
     """Run OvisOCR3 over PDFs and images.
 
     The model name and its Model Parameters (`temperature`, `max_tokens`, `request_timeout`)
-    come from the OCR model's registry entry; they have no defaults here (ADR 0006).
+    come from the OCR model's registry entry; they have no defaults here.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)

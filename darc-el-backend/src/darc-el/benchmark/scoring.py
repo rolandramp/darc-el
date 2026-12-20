@@ -4,7 +4,7 @@ Runs are grouped by method x Rendition x model x temperature x max_tokens x top_
 reasoning_effort. Runs stored before the Model Parameters were recorded (max_tokens None) form
 their own group, with every parameter "not recorded". Otherwise a None temperature, top_p or
 reasoning_effort was not sent, so runs stored before top_p and reasoning_effort existed group
-with new runs that do not send them (ADR 0007).
+with new runs that do not send them.
 
 Per run x Property, over the scored Documents (in the run and in the Ground Truth,
 minus few-shot example sources):

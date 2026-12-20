@@ -331,7 +331,7 @@ class SchemaTest(unittest.TestCase):
         )
         ensure_schema(session, "bolt://test")
         statements = [s for s, _ in session.statements]
-        # What the retired POST /upload wrote is removed (docs/adr/0002).
+        # What the retired POST /upload wrote is removed.
         self.assertTrue(any("c.rendition = $upload DETACH DELETE c" in s for s in statements))
         self.assertTrue(any("DocumentMetadata" in s for s in statements))
         doi_updates = [p for s, p in session.statements if "SET d.doi = $doi" in s]

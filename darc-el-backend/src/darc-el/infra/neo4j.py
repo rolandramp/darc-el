@@ -1,12 +1,12 @@
 """The Neo4j connection: its settings, driver creation and schema setup.
 
-The schema follows docs/adr/0001 and is applied idempotently:
+The schema is applied idempotently:
 - every Document that has a DOI is unique by it;
 - every DocumentChunk says which Rendition it was cut from;
 - Documents written before this schema get their DOI from their file name;
 - what the old POST /upload wrote (Chunks of its own parse, tagged `upload`, metadata
   nodes, the parsed text) is removed, and so are Documents left with no DOI and
-  nothing attached (docs/adr/0002).
+  nothing attached.
 """
 
 from __future__ import annotations
@@ -70,7 +70,7 @@ class Neo4jConnection(BaseModel):
 
 UPLOAD_RENDITION = "upload"
 
-# Remove what the retired POST /upload ingest path wrote (docs/adr/0002).
+# Remove what the retired POST /upload ingest path wrote.
 UPLOAD_CLEANUP = (
     "MATCH (c:DocumentChunk) WHERE c.rendition IS NULL OR c.rendition = $upload DETACH DELETE c",
     "MATCH (m:DocumentMetadata) DETACH DELETE m",

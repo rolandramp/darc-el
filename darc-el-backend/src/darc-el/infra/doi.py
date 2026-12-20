@@ -1,4 +1,4 @@
-"""DOI handling: a Document is identified by its DOI (docs/adr/0001)."""
+"""DOI handling: a Document is identified by its DOI."""
 
 from __future__ import annotations
 

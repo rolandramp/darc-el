@@ -157,7 +157,7 @@ class PipelineServiceTest(PipelineFixture):
         )
 
     def test_a_null_temperature_is_an_override_to_not_sent(self):
-        # Missing is no override; present as null is "not sent" (ADR 0007), as for a run.
+        # Missing is no override; present as null is "not sent", as for a run.
         request = PipelineRequest.model_validate({"properties": PROPERTIES, "temperature": None})
         report = self.service().run(request)
         runs = [self.store.get_run(run_id) for run_id in report.run_ids]

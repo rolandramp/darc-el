@@ -327,7 +327,7 @@ class Pipeline:
                     state = "partial"
                     continue
                 # Passed on only when given, so a missing one stays no override and one given
-                # as null stays "not sent" (ADR 0007).
+                # as null stays "not sent".
                 overrides = {
                     name: getattr(request, name)
                     for name in NULLABLE_PARAMETERS

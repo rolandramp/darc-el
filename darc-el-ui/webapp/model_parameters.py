@@ -6,7 +6,7 @@ chosen model's registry values. Next to each input a hidden prefilled_<key> inpu
 value it was prefilled with, so the view sends only the values the user changed: an
 unchanged value is left to the backend, which reads it from the registry itself.
 
-A chat model's temperature, top_p and reasoning_effort may be "not sent" (null, ADR 0007): a
+A chat model's temperature, top_p and reasoning_effort may be "not sent": a
 <key>_not_sent box next to the number, the blank option of the dropdown. Changed to "not sent",
 such a value is sent as an explicit null.
 """
@@ -159,7 +159,7 @@ def overrides(post, keys: tuple[str, ...], not_sent: tuple[str, ...] = ()) -> di
 
 def parameter_cells(row: dict[str, Any]) -> dict[str, str]:
     """A run's or Benchmark row's Model Parameters as table cells: `?` when not recorded (a
-    run stored before them, max_tokens null), `–` when not sent (ADR 0007)."""
+    run stored before them, max_tokens null), `–` when not sent ."""
     recorded = row.get("max_tokens") is not None
     cells = {}
     for key in CHAT_OVERRIDES:
