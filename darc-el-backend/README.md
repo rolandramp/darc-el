@@ -96,7 +96,8 @@ Property Analysis (see [Property Analysis](#property-analysis)):
 - `GET /prompt-sets/{prop}/download[?version=N]` and `POST /prompt-sets/{prop}/upload` download
   and upload one `<property>.yaml`; `GET /prompt-sets/download.zip` and
   `POST /prompt-sets/upload.zip` do the same for every Property at once (see [Prompt Sets](#prompt-sets)).
-- `POST /analysis/trial` runs the latest Prompt Set Version on one Document (Prompt Trial; nothing stored).
+- `POST /analysis/trial` runs a Prompt Set Version on one Document (Prompt Trial; nothing
+  stored): the one numbered `version`, or the latest when `version` is left out.
 - `POST /analysis/runs`, `GET /analysis/status`, `POST /analysis/runs/cancel` run an Analysis Run in the background.
 - `GET /analysis/runs`, `GET /analysis/runs/{id}`, `GET /analysis/runs/{id}/findings`, `GET /analysis/runs/{id}/findings.csv` read stored runs and Property Findings.
 - `DELETE /analysis/runs/{id}` deletes a run and the Property Findings no other run includes.
@@ -656,6 +657,7 @@ there. The full history stays in Neo4j only.
    python src/analyze_cli.py trial --doi 10.1039/D3MH02090H --property stability \
      --rendition ocr --llm-base-url http://localhost:1235
    # retrieval: add --method retrieval --embed-base-url http://localhost:8201
+   # an older version: add --version 2 (default: the latest)
    ```
 
 2. Change the Stability Prompt Set on the UI's Prompts page (or upload an edited
@@ -664,7 +666,8 @@ there. The full history stays in Neo4j only.
    (below) to see that it holds for all of them.
 
 With the API, the same is `POST /analysis/trial` with
-`{"doi": "...", "property": "stability", "rendition": "ocr", "method": "prompted"}`.
+`{"doi": "...", "property": "stability", "rendition": "ocr", "method": "prompted"}`; add
+`"version": 2` to try that Prompt Set Version instead of the latest.
 
 ### Analysis Runs, the Benchmark and the pipeline (CLI)
 
@@ -672,7 +675,8 @@ From `darc-el-backend/`, with the stack running. `--llm-base-url`, `--embed-base
 and `--ocr-base-url` point to the host ports of the model containers. Without them, the
 URLs come from `config/llm_models.yaml`, whose host names only resolve inside compose.
 Findings, runs and chunks go to Neo4j at `bolt://localhost:7687` (see
-[Neo4j schema](#neo4j-schema)), with the credentials read from `.env`; `--no-store` keeps everything in memory.
+[Neo4j schema](#neo4j-schema)), with the credentials read from `.env`; `--no-store` keeps Findings, runs and chunks in
+memory. Prompt Sets are always read from Neo4j, also with `--no-store`.
 
 ```bash
 # which Ground Truth Documents have which Rendition
