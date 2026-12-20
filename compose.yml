@@ -137,10 +137,11 @@ services:
     # `docker compose --profile ocr up -d darc-el-ocr-backend`.
     profiles: ["ocr"]
     build:
-      context: ./dockerimage/ocr
+      # Shared llama.cpp image; the version is pinned in its Dockerfile.
+      context: ./dockerimage/llama-cpp
       dockerfile: Dockerfile
       args:
-        LLAMA_CPP_IMAGE: ${OCR_LLAMA_CPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server-cuda}
+        LLAMA_CPP_VARIANT: server-cuda
     container_name: darc-el-ocr-llm
     restart: unless-stopped
     ports:
@@ -160,7 +161,7 @@ services:
       - "-hf"
       - "prithivMLmods/ATH-MaaS-OvisOCR3-GGUF:Q4_K_M"
       # Vision tower stays on CPU: CUDA flash attention corrupts Qwen3.5 image
-      # embeddings (llama.cpp issue #29629). See dockerimage/ocr/README.md.
+      # embeddings (llama.cpp issue #29629). See dockerimage/llama-cpp/README.md.
       - "--no-mmproj-offload"
       - "--jinja"
       - "-c"
@@ -186,8 +187,11 @@ services:
   darc-el-llama-cpp-backend:
     profiles: ["llamacpp"]
     build:
-      context: dockerimage/llama-cpp
+      # Shared llama.cpp image; the version is pinned in its Dockerfile.
+      context: ./dockerimage/llama-cpp
       dockerfile: Dockerfile
+      args:
+        LLAMA_CPP_VARIANT: server-cuda
     container_name: darc-el-llama-cpp-llm
     restart: unless-stopped
     ports:
@@ -271,10 +275,11 @@ services:
     # Ministral server (27,648-token unified KV cache) and OCR. Nomic Embed is
     # a 137M-parameter BERT encoder (~146 MB at Q8_0), so CPU is plenty.
     build:
-      context: ./dockerimage/embed
+      # Shared llama.cpp image (CPU variant); the version is pinned in its Dockerfile.
+      context: ./dockerimage/llama-cpp
       dockerfile: Dockerfile
       args:
-        LLAMA_CPP_IMAGE: ${EMBED_LLAMA_CPP_IMAGE:-ghcr.io/ggml-org/llama.cpp:server}
+        LLAMA_CPP_VARIANT: server
     container_name: darc-el-embed-llm
     restart: unless-stopped
     ports:
