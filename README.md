@@ -119,12 +119,12 @@ flowchart TD
 	LLM -.-> OLLP[Ollama Provider\nlegacy fallback]
 	LLM --> ORP[OpenRouter Provider]
 
-	STATUS --> CFG[GET /health, /upload/status, /llm/status]
+	STATUS --> CFG[GET /health, /upload/status, /llm/status, /services/health]
 ```
 
 Inside the backend, the code is split by glossary concept.
 There is one package, or slice, per concept: Corpus, Text Extraction, Indexing, Analysis,
-Ground Truth, Benchmark, Corpus Analysis and Pipeline. Each slice holds its routes, its
+Ground Truth, Benchmark, Corpus Analysis, Pipeline and Service Health. Each slice holds its routes, its
 Background Operation, its models and its storage, with both the Neo4j and the in-memory
 implementation. Below the slices sit `infra`, technical code that names no domain concept,
 and `vocabulary`, the shared enums. The Workspace builds and wires the slices for the server

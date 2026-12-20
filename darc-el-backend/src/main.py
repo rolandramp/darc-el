@@ -46,6 +46,9 @@ def routers() -> list[APIRouter]:
     from indexing.routes import router as indexing_routes  # type: ignore[import-not-found]
     from infra.routes import router as infra_routes  # type: ignore[import-not-found]
     from pipeline.routes import router as pipeline_routes  # type: ignore[import-not-found]
+    from service_health.routes import (  # type: ignore[import-not-found]
+        router as service_health_routes,
+    )
     from text_extraction.routes import (  # type: ignore[import-not-found]
         router as text_extraction_routes,
     )
@@ -60,6 +63,7 @@ def routers() -> list[APIRouter]:
         benchmark_routes,
         corpus_analysis_routes,
         pipeline_routes,
+        service_health_routes,
     ]
 
 
@@ -99,6 +103,7 @@ def initialize_app_state(
         app.state.llm_registry_file = None
         app.state.llm_client_service = OpenAIClientService(registry_config=registry_file)
     app.state.llm_probe_transport = None
+    app.state.service_health_transport = None  # tests give an httpx.MockTransport
     # Each request builds its own Workspace from the environment; tests replace this factory.
     app.state.workspace = lambda: Workspace.from_env(app.state.llm_client_service)
 

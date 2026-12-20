@@ -31,6 +31,19 @@ class MainOrchestrationTests(unittest.TestCase):
         )
 
     @patch("main.load_dotenv")
+    def test_service_health_endpoint_is_served(self, load_dotenv_mock):
+        main.app.state.service_health_transport = httpx.MockTransport(
+            lambda request: httpx.Response(200, json={"status": "ok"})
+        )
+        with TestClient(main.app) as client:
+            response = client.get("/services/health")
+
+        self.assertEqual(response.status_code, 200)
+        services = response.json()["services"]
+        self.assertEqual(len(services), 8)
+        self.assertEqual(services[0]["name"], "Backend API")
+
+    @patch("main.load_dotenv")
     def test_health_endpoint_returns_ok(self, load_dotenv_mock):
         with TestClient(main.app) as client:
             response = client.get("/health")

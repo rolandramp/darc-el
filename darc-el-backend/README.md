@@ -13,7 +13,7 @@ The backend is split by glossary concept.
 Everything lives under `src/darc-el/`:
 
 - **Slices**, one package per concept: `corpus`, `text_extraction`, `indexing`, `analysis`,
-  `ground_truth`, `benchmark`, `corpus_analysis` and `pipeline`. A slice holds its HTTP routes
+  `ground_truth`, `benchmark`, `corpus_analysis`, `pipeline` and `service_health`. A slice holds its HTTP routes
   (`routes.py`), its Background Operation (`operation.py`) if it has one, its models and its
   storage: each store's interface sits next to its Neo4j and in-memory implementations. There
   is no separate persistence layer. A slice's `__init__` is its public interface.
@@ -71,6 +71,7 @@ docker compose up -d --build --force-recreate darc-el-backend
 
 - `GET /health` checks backend service health.
 - `GET /upload/status` reports the state of the latest upload.
+- `GET /services/health` probes every service in the compose stack now and returns each one's state (`up`, `loading`, `down`, `not running`, `unreachable`), detail and live version, in the Monitor page's order; the Backend API row is built without a request.
 - `GET /llm/status` probes every Provider now and returns its Provider Status (`available`, `unreachable`, `not configured`) and the models it lists; keys are only described.
 - `GET`, `PUT /llm/registry` read and save the Model Registry (with `base_revision`; a save is live at once).
 - `POST /llm/providers/{name}/probe` tests a Provider, saved or not, and lists its models.
@@ -690,6 +691,7 @@ scope" and the pipeline's Benchmark stage is `skipped` with that message:
 | `benchmark/` | Benchmark: scoring Findings against the Ground Truth, the summaries, the CSV and text output, and the `/benchmark` route |
 | `corpus_analysis/` | Corpus Analysis: the Reporting Matrix, readiness, export, and the `/corpus` and `/corpus/export` routes |
 | `pipeline/` | Pipeline: the stage order from Text Extraction to the Benchmark, cancelling between stages, the stage reports, its Background Operation and the `/pipeline` routes |
+| `service_health/` | Service Health: probing each compose service for its state and version (Strata's `/props` with the registry key), and the `/services/health` route |
 | `src/main.py` | The server: app state, and the router built from every slice's routes |
 | `src/extract_cli.py` | The `extract-pdfs` CLI |
 | `src/analyze_cli.py` | The `analyze` CLI |
