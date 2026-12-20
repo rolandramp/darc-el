@@ -1,6 +1,7 @@
 # Prompt Set: Overpotential. See GLOSSARY.md and .scratch/property-analysis/plan.md.
-# Raise `version` when the meaning of the prompt changes; small edits change the
-# fingerprint anyway, and every Analysis Run records both.
+# This file only seeds a fresh database: Prompt Sets live in Neo4j, and every save on the
+# Prompts page (or upload) is a new version. Editing it does not change a running install.
+# `version` is only the number the seeded version gets.
 # Examples come from papers that are NOT in the Ground Truth: an example's source_doi
 # is excluded from Benchmark scoring. `source_doi: null` marks a constructed example.
 #

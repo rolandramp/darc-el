@@ -34,14 +34,16 @@ services:
       # writable. Text Extraction writes Markdown under EXTRACTION_OUTPUT_ROOT.
       - ./data:/app/data
       - ./extracted:/app/extracted
-      # Property Analysis: Prompt Sets and DOI overrides are read on every request,
-      # so tailoring a prompt needs no image rebuild. The Ground Truth comes from
+      # Property Analysis: Prompt Sets live in Neo4j as versions (the UI's Prompts page
+      # saves, restores, downloads and uploads them). config/prompts only seeds a fresh
+      # database, once per Property, so editing those files does not change a running
+      # install. DOI overrides are read on every request. The Ground Truth comes from
       # /app/data/ground_truth/ground_truth.xlsx (GROUND_TRUTH_PATH); the UI's Documents
       # page uploads, replaces, restores and deletes it there.
-      # config/ is writable as a folder, because saves replace files atomically (a
-      # rename, which a single-file bind mount refuses): the UI's Prompts page saves
-      # Prompt Sets in config/prompts, and its Models page saves the Model Registry
-      # (llm_models.yaml) and the API keys entered there (llm_secrets.yaml, gitignored).
+      # config/ is still mounted, writable as a folder, for the Model Registry: saves
+      # replace files atomically (a rename, which a single-file bind mount refuses), and
+      # the UI's Models page saves llm_models.yaml and the API keys entered there
+      # (llm_secrets.yaml, gitignored).
       - ./config:/app/config
       - ./config/doi_overrides.yaml:/app/config/doi_overrides.yaml:ro
     healthcheck:

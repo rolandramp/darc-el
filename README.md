@@ -37,8 +37,8 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
 - `darc-el-backend/` contains the FastAPI backend, its `pyproject.toml`, and backend Dockerfile
 - `darc-el-ui/` contains the Django web UI, its `pyproject.toml`, and UI Dockerfile
 - `docker-compose.yml` builds and runs backend + UI together with Neo4j and LLM providers
-- `config/` holds the model registry (`llm_models.yaml`), the Prompt Sets (`prompts/`) and
-  DOI overrides for Property Analysis
+- `config/` holds the model registry (`llm_models.yaml`), the DOI overrides for Property
+  Analysis and the seed Prompt Sets (`prompts/`), which only fill a fresh Neo4j database
 - `data/` holds the PDFs and the Ground Truth (`ground_truth/ground_truth.xlsx`, also managed
   from the UI's Documents page); `extracted/` the
   Markdown Renditions, run exports and benchmark reports (both are git-ignored)
@@ -160,10 +160,11 @@ vs. Ground Truth
 ground_truth.xlsx]
 ```
 
-- **Two methods, same prompts.** Each Property has one Prompt Set
-  (`config/prompts/<property>.yaml`): instructions, few-shot examples and search
-  queries. `prompted` sends every page of a paper to the chat model; `retrieval` sends
-  only the 8 chunks most similar to the Property's queries.
+- **Two methods, same prompts.** Each Property has one Prompt Set: instructions,
+  few-shot examples and search queries, written as YAML and kept in Neo4j as a history
+  of numbered versions (see [Prompt Sets](#prompt-sets-backup-and-moving)). `prompted`
+  sends every page of a paper to the chat model; `retrieval` sends only the 8 chunks most
+  similar to the Property's queries.
 - **2 x 2 Benchmark.** Each method runs on both Markdown Renditions (pypdf and OCR).
   The Benchmark reports, per run and Property: precision/recall of "reported", the share
   of found values within ±5 % of the Ground Truth (and of Ground Truth values found), and
@@ -187,6 +188,24 @@ python src/analyze_cli.py pipeline --renditions ocr,pypdf \
 or `POST http://localhost:8000/pipeline` and poll `GET /pipeline/status`. Prompt tailoring,
 all commands and endpoints, the Prompt Set format and the metrics are described in
 [`darc-el-backend/README.md`](darc-el-backend/README.md#property-analysis).
+
+### Prompt Sets: backup and moving
+
+Prompt Sets live in Neo4j. Every save, upload or restore on the UI's Prompts page (or the
+`/prompt-sets` endpoints) adds a new, numbered version, and the latest version is the one
+runs use. `config/prompts/*.yaml` only seeds a fresh database, once per Property: **editing
+those files does not change a running install.** Upload the file instead.
+
+- **Back up** all Prompt Sets with the zip download (`GET /prompt-sets/download.zip`, or the
+  Prompts page): one `<property>.yaml` per Property, the latest version of each.
+- **Move or restore** them by uploading that zip to the other install
+  (`POST /prompt-sets/upload.zip`). The zip may hold any subset of the Properties; it is
+  rejected as a whole, with nothing written, if any file is unknown or invalid. Each changed
+  file becomes a new version, and unchanged files are left alone.
+- **One Property** works the same way with `GET /prompt-sets/{property}/download` and
+  `POST /prompt-sets/{property}/upload`.
+
+The old versions themselves stay in Neo4j; back up the Neo4j volume to keep the whole history.
 
 ## 1. Configure Environment Variables
 
