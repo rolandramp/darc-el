@@ -1,6 +1,6 @@
 """The Documents: which exist, how far each one has got, adding and deleting them.
 
-A Document exists when its PDF is in the source folder, named after its DOI. 
+A Document exists when its PDF is in the source folder, named after its DOI.
 Its Markdown Renditions are the files Text Extraction wrote under
 the extracted folder. Its Text Extraction Outcomes and its Chunks are reached through the
 `TextExtractionOutcomes` and `ChunkRecords` the Workspace passes in.

@@ -87,7 +87,11 @@ def probe_provider(
     try:
         response = client.get(url, headers=_headers(key))
     except httpx.HTTPError as exc:
-        hint = f"; start it with `docker compose --profile {provider.profile} up`" if provider.profile else ""
+        hint = (
+            f"; start it with `docker compose --profile {provider.profile} up`"
+            if provider.profile
+            else ""
+        )
         return ProviderProbe(state="unreachable", detail=f"{str(exc) or type(exc).__name__}{hint}")
     if response.status_code in (401, 403):
         return ProviderProbe(

@@ -3,24 +3,28 @@ Analysis Runs (start, status, cancel, list, read, delete, and their Findings as 
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from collections.abc import Iterator
+from typing import TYPE_CHECKING, Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
 from infra.background_operations import OperationBusy
 from infra.errors import NotFound, upstream
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 from vocabulary import Property
 
 from .export import findings_to_csv
 from .models import AnalysisRun, AnalysisRunRequest
 from .operation import KIND, run_payload, start
-from .prompt_sets import (
-    PromptSetFile,
-    read_prompt_set_file,
-    resolve_prompts_dir,
-    save_prompt_set_file,
+from .prompt_archive import (
+    MAX_FILE_BYTES,
+    MAX_ZIP_BYTES,
+    decode_upload,
+    file_name,
+    read_zip,
+    write_zip,
 )
+from .prompt_sets import PromptSetRepository, PromptSetVersion, SaveResult
 from .store import AnalysisStore
 from .trial import PromptTrialRequest
 
@@ -41,16 +45,21 @@ def _workspace(request: Request) -> AbstractContextManager[Any]:
     description=(
         "Runs one Prompt Set on one Document's Markdown Rendition and returns the Property "
         "Finding next to the Ground Truth, with the answer for every page. Nothing is stored. "
-        "Use it to tailor the Prompt Sets in config/prompts/."
+        "It uses the version of the Property's Prompt Set named by `version`, or the latest "
+        "when that is empty; use it to tailor them."
     ),
     response_description="Finding, expected Ground Truth values and per-page answers.",
     responses={
         400: {"description": "Invalid Prompt Set."},
-        404: {"description": "No Markdown Rendition of that kind, or no Prompt Set file."},
+        404: {
+            "description": "No Markdown Rendition of that kind, no Prompt Set, "
+            "or no version with that number."
+        },
         502: {
             "description": "The chat model could not be reached or gave no usable answer, "
             "or the retrieval method is not configured."
         },
+        503: {"description": "Neo4j, which holds the Prompt Sets, cannot be reached."},
     },
 )
 async def prompt_trial(request: Request, payload: PromptTrialRequest) -> dict[str, Any]:
@@ -60,100 +69,322 @@ async def prompt_trial(request: Request, payload: PromptTrialRequest) -> dict[st
     return result.model_dump(mode="json")
 
 
-class PromptSetSave(BaseModel):
-    text: str = Field(description="The whole YAML file, comments included, as it is to be stored.")
-    base_revision: str = Field(
-        description="The revision the editor loaded; the save is refused if the file changed since."
-    )
+# -- Prompt Sets --------------------------------------------------------------------------------
 
 
-def _prompt_set_summary(file: PromptSetFile) -> dict[str, Any]:
-    prompt_set = file.prompt_set
-    return {
-        "property": file.property.value,
-        "revision": file.revision,
-        "version": prompt_set.version if prompt_set else None,
-        "version_tag": file.version_tag,
-        "examples": len(prompt_set.examples) if prompt_set else None,
-        "retrieval_queries": len(prompt_set.retrieval_queries) if prompt_set else None,
-        "error": file.error,
+def prompt_set_repository(request: Request) -> Iterator[PromptSetRepository]:
+    """The Workspace's Prompt Set repository (the server's: in Neo4j, seeded from config/prompts
+    on first use); the Workspace closes it. Tests override this dependency with the in-memory
+    repository."""
+    with _workspace(request) as workspace:
+        yield workspace.prompt_set_repository()
+
+
+Repository = Annotated[PromptSetRepository, Depends(prompt_set_repository)]
+
+_METADATA = ("property", "number", "tag", "fingerprint", "created_at", "note")
+
+
+def _version_metadata(version: PromptSetVersion) -> dict[str, Any]:
+    return {name: getattr(version, name) for name in _METADATA} | {
+        "property": version.property.value
     }
 
 
-def _prompt_set_detail(file: PromptSetFile) -> dict[str, Any]:
-    return {
-        "property": file.property.value,
-        "revision": file.revision,
-        "version_tag": file.version_tag,
-        "error": file.error,
-        "text": file.text,
-        "prompt_set": file.prompt_set.model_dump(mode="json") if file.prompt_set else None,
+def _version_summary(version: PromptSetVersion) -> dict[str, Any]:
+    return _version_metadata(version) | {
+        "examples": len(version.prompt_set.examples),
+        "retrieval_queries": len(version.prompt_set.retrieval_queries),
+        "error": None,
     }
 
 
-def _read_prompt_set(prop: Property) -> PromptSetFile:
-    try:
-        return read_prompt_set_file(resolve_prompts_dir(), prop)
-    except FileNotFoundError as exc:
-        raise NotFound(f"no Prompt Set for {prop.value}") from exc
+def _no_version_summary(prop: Property) -> dict[str, Any]:
+    """The row of a Property without a version: no number, tag or counts, and an `error`."""
+    return dict.fromkeys((*_METADATA, "examples", "retrieval_queries")) | {
+        "property": prop.value,
+        "error": f"no Prompt Set for {prop.value}",
+    }
 
 
 @router.get(
     "/prompt-sets",
     summary="List Prompt Sets",
-    description="The Prompt Set of every Property, with its version tag; an invalid file carries its error.",
+    description=(
+        "The latest Prompt Set Version of every Property: its number, tag, time, note and how "
+        "many few-shot examples and retrieval queries it has. A Property without a Prompt Set "
+        "is listed with an `error`."
+    ),
+    responses={503: {"description": "Neo4j cannot be reached."}},
 )
-def list_prompt_sets() -> dict[str, Any]:
-    prompt_sets = []
-    for prop in Property:
-        try:
-            prompt_sets.append(
-                _prompt_set_summary(read_prompt_set_file(resolve_prompts_dir(), prop))
-            )
-        except FileNotFoundError:
-            prompt_sets.append({"property": prop.value, "error": "file not found"})
+def list_prompt_sets(repository: Repository) -> dict[str, Any]:
+    latest = {version.property: version for version in repository.list_latest()}
+    prompt_sets = [
+        _version_summary(latest[prop]) if prop in latest else _no_version_summary(prop)
+        for prop in Property
+    ]
     return {"prompt_sets": prompt_sets}
+
+
+def _version_detail(version: PromptSetVersion) -> dict[str, Any]:
+    return _version_metadata(version) | {
+        "text": version.text,
+        "prompt_set": version.prompt_set.model_dump(mode="json"),
+    }
+
+
+# The literal zip routes come before /prompt-sets/{prop}: {prop} is a Property, and would
+# answer `download.zip` with 422.
+
+
+@router.get(
+    "/prompt-sets/download.zip",
+    summary="Download every Prompt Set as a zip",
+    description=(
+        "A zip holding `<property>.yaml`, the stored text of the latest version, for every "
+        "Property that has a Prompt Set; no manifest."
+    ),
+    response_class=Response,
+    responses={
+        200: {"content": {"application/zip": {}}},
+        503: {"description": "Neo4j cannot be reached."},
+    },
+)
+def download_prompt_sets_zip(repository: Repository) -> Response:
+    return Response(
+        content=write_zip(repository.list_latest()),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="prompt-sets.zip"'},
+    )
+
+
+@router.post(
+    "/prompt-sets/upload.zip",
+    summary="Upload Prompt Sets as a zip",
+    description=(
+        "Imports a zip of `<property>.yaml` files at its root, any subset of the Properties. "
+        "Every entry is checked first; an unknown or repeated name, a file whose `property` is "
+        "not its name, or an invalid Prompt Set rejects the whole zip and nothing is saved. "
+        "Then all are saved in one transaction: each changed file becomes the next version of "
+        "its Property, with the note; an unchanged one creates nothing (`created: false`). "
+        "A `version` key in a file is ignored."
+    ),
+    response_description="`results`: per Property, in Property order, the version that is now "
+    "the latest and whether it was created.",
+    responses={
+        400: {
+            "description": "Not a zip, an empty zip, or bad entries: `detail` says why and "
+            "`errors` lists every bad entry as `{file, error}`."
+        },
+        413: {"description": "The zip is over 5 MiB, packed or unpacked, or an entry over 1 MiB."},
+        503: {"description": "Neo4j cannot be reached."},
+    },
+)
+async def upload_prompt_sets_zip(
+    repository: Repository,
+    file: Annotated[UploadFile, File(description="The zip.")],
+    note: Annotated[str | None, Form(description="Why; stored on every version created.")] = None,
+) -> dict[str, Any]:
+    # One byte over the cap is enough to know the upload is too large.
+    texts = read_zip(await file.read(MAX_ZIP_BYTES + 1))
+    results = await run_in_threadpool(repository.save_many, texts, note=note or None)
+    return {
+        "results": [
+            _version_metadata(result.version) | {"created": result.created} for result in results
+        ]
+    }
 
 
 @router.get(
     "/prompt-sets/{prop}",
     summary="Read a Prompt Set",
-    description="The YAML text of one Prompt Set, its revision for saving, and its parsed content.",
-    responses={404: {"description": "No Prompt Set file for the Property."}},
+    description=(
+        "The latest Prompt Set Version of one Property, the live one: its YAML text as stored, "
+        "its parsed content, and its number to send as `base_version` when saving."
+    ),
+    responses={
+        404: {"description": "The Property has no Prompt Set."},
+        503: {"description": "Neo4j cannot be reached."},
+    },
 )
-def get_prompt_set(prop: Property) -> dict[str, Any]:
-    return _prompt_set_detail(_read_prompt_set(prop))
+def get_prompt_set(prop: Property, repository: Repository) -> dict[str, Any]:
+    return _version_detail(repository.latest(prop))
+
+
+@router.get(
+    "/prompt-sets/{prop}/versions",
+    summary="List a Prompt Set's versions",
+    description="Every Prompt Set Version of one Property, newest first, without the text.",
+    responses={503: {"description": "Neo4j cannot be reached."}},
+)
+def list_prompt_set_versions(prop: Property, repository: Repository) -> dict[str, Any]:
+    versions = [_version_metadata(version) for version in repository.history(prop)]
+    return {"property": prop.value, "versions": versions}
+
+
+@router.get(
+    "/prompt-sets/{prop}/versions/{number}",
+    summary="Read a Prompt Set Version",
+    description="One Prompt Set Version in full: its YAML text as stored and its parsed content.",
+    responses={
+        404: {"description": "The Property has no version with that number."},
+        503: {"description": "Neo4j cannot be reached."},
+    },
+)
+def get_prompt_set_version(prop: Property, number: int, repository: Repository) -> dict[str, Any]:
+    return _version_detail(repository.get(prop, number))
+
+
+def _saved(result: SaveResult) -> dict[str, Any]:
+    previous = result.previous
+    return _version_detail(result.version) | {
+        "created": result.created,
+        "previous_tag": previous.tag if previous else None,
+    }
+
+
+class PromptSetSave(BaseModel):
+    # An unknown field, such as the retired `base_revision`, is refused (422), so an editor
+    # built for the files fails loudly instead of saving without a check.
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(description="The whole YAML text, comments included, as it is to be stored.")
+    base_version: int = Field(
+        ge=0,
+        description=(
+            "The number of the version the editor loaded (0 when the Property had none); "
+            "the save is refused if a newer version was saved since."
+        ),
+    )
+    note: str | None = Field(default=None, description="Why the Prompt Set changed.")
 
 
 @router.put(
     "/prompt-sets/{prop}",
     summary="Save a Prompt Set",
     description=(
-        "Replaces the Prompt Set file in config/prompts/ with the given YAML text, kept as "
-        "written. Refused when the text is not a valid Prompt Set for the Property, or when "
-        "the file changed since `base_revision`. Raise `version` by hand when the meaning "
-        "of the prompt changes; the fingerprint follows every edit."
+        "Stores the given YAML text, kept as written, as the next Prompt Set Version of the "
+        "Property; its number is given by the server. Text equal to the latest version creates "
+        "nothing and answers that version with `created: false`. Refused when the text is not "
+        "a valid Prompt Set for the Property, or when a version newer than `base_version` was "
+        "saved since."
     ),
+    response_description="The version saved, or the unchanged latest, with `created` and "
+    "`previous_tag` (the latest version's tag before the save).",
     responses={
         400: {"description": "The text is not a valid Prompt Set for this Property."},
-        404: {"description": "No Prompt Set file for the Property."},
-        409: {"description": "The file changed since it was loaded."},
-        503: {"description": "The prompts folder is not writable."},
+        409: {"description": "A newer version was saved since `base_version`."},
+        503: {"description": "Neo4j cannot be reached."},
     },
 )
-def save_prompt_set(prop: Property, payload: PromptSetSave) -> dict[str, Any]:
-    try:
-        previous, saved = save_prompt_set_file(
-            resolve_prompts_dir(), prop, payload.text, payload.base_revision
-        )
-    except FileNotFoundError as exc:
-        raise NotFound(f"no Prompt Set for {prop.value}") from exc
-    except OSError as exc:
-        raise HTTPException(
-            status_code=503,
-            detail=f"cannot write the Prompt Set (is config/prompts mounted read-only?): {exc}",
-        ) from exc
-    return _prompt_set_detail(saved) | {"previous_version_tag": previous.version_tag}
+def save_prompt_set(
+    prop: Property, payload: PromptSetSave, repository: Repository
+) -> dict[str, Any]:
+    return _saved(
+        repository.save(prop, payload.text, base_version=payload.base_version, note=payload.note)
+    )
+
+
+class PromptSetRestore(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    note: str | None = Field(
+        default=None, description="Why; without one, the note says which version was restored."
+    )
+    base_version: int | None = Field(
+        default=None,
+        ge=0,
+        description="When given, the restore is refused if the latest version is not this one.",
+    )
+
+
+@router.post(
+    "/prompt-sets/{prop}/versions/{number}/restore",
+    summary="Restore a Prompt Set Version",
+    description=(
+        "Saves the text of an older Prompt Set Version as the next version, which makes it the "
+        "live one again; no version is removed. When that text equals the latest version, "
+        "nothing is created and the latest is answered with `created: false`. The body may be "
+        "left out."
+    ),
+    response_description="As for saving: the version, `created` and `previous_tag`.",
+    responses={
+        404: {"description": "The Property has no version with that number."},
+        409: {"description": "A version newer than `base_version` was saved since."},
+        503: {"description": "Neo4j cannot be reached."},
+    },
+)
+def restore_prompt_set_version(
+    prop: Property,
+    number: int,
+    repository: Repository,
+    payload: PromptSetRestore | None = None,
+) -> dict[str, Any]:
+    payload = payload or PromptSetRestore()
+    restored = repository.get(prop, number)
+    note = payload.note if payload.note is not None else f"restored from version {number}"
+    return _saved(
+        repository.save(prop, restored.text, base_version=payload.base_version, note=note)
+    )
+
+
+@router.get(
+    "/prompt-sets/{prop}/download",
+    summary="Download a Prompt Set",
+    description=(
+        "The YAML text of the latest Prompt Set Version, or of version `version`, byte for "
+        "byte as stored, as the attachment `<property>.yaml`."
+    ),
+    response_class=Response,
+    responses={
+        200: {"content": {"text/yaml": {}}},
+        404: {"description": "The Property has no Prompt Set, or no such version."},
+        503: {"description": "Neo4j cannot be reached."},
+    },
+)
+def download_prompt_set(
+    prop: Property, repository: Repository, version: int | None = None
+) -> Response:
+    stored = repository.latest(prop) if version is None else repository.get(prop, version)
+    return Response(
+        content=stored.text.encode("utf-8"),
+        media_type="text/yaml; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{file_name(prop)}"'},
+    )
+
+
+@router.post(
+    "/prompt-sets/{prop}/upload",
+    summary="Upload a Prompt Set",
+    description=(
+        "Saves an uploaded `<property>.yaml` (UTF-8; a byte order mark is dropped) as the next "
+        "Prompt Set Version, as PUT /prompt-sets/{prop} does with its text. Its `property` must "
+        "be this Property; a `version` key is ignored. It overwrites the latest version unless "
+        "`base_version` is given. A file equal to the latest creates nothing."
+    ),
+    response_description="As for saving: the version, `created` and `previous_tag`.",
+    responses={
+        400: {"description": "Not UTF-8, or not a valid Prompt Set for this Property."},
+        409: {"description": "A version newer than `base_version` was saved since."},
+        413: {"description": "The file is over 1 MiB."},
+        503: {"description": "Neo4j cannot be reached."},
+    },
+)
+async def upload_prompt_set(
+    prop: Property,
+    repository: Repository,
+    file: Annotated[UploadFile, File(description="The `<property>.yaml` file.")],
+    note: Annotated[str | None, Form(description="Why the Prompt Set changed.")] = None,
+    base_version: Annotated[
+        int | None,
+        Form(ge=0, description="When given, refused (409) unless the latest is this version."),
+    ] = None,
+) -> dict[str, Any]:
+    text = decode_upload(await file.read(MAX_FILE_BYTES + 1))
+    result = await run_in_threadpool(
+        repository.save, prop, text, base_version=base_version, note=note or None
+    )
+    return _saved(result)
 
 
 # -- Analysis Runs ------------------------------------------------------------------------------
@@ -167,7 +398,7 @@ def save_prompt_set(prop: Property, payload: PromptSetSave) -> dict[str, Any]:
         "Property Findings in Neo4j. Findings already stored for the same Document, Property, "
         "method, Rendition, model, Prompt Set version and Model Parameters are reused unless "
         "`overwrite` is true. `temperature`, `top_p` and `reasoning_effort` default to the chat "
-        "model's registry values when missing; an explicit null overrides to \"not sent\" (the "
+        'model\'s registry values when missing; an explicit null overrides to "not sent" (the '
         "field is left out of the request, so the provider's default applies). `max_tokens` "
         "defaults to the registry value when missing or null. "
         "Poll GET /analysis/status for progress."
@@ -175,12 +406,13 @@ def save_prompt_set(prop: Property, payload: PromptSetSave) -> dict[str, Any]:
     response_description="The planned run.",
     responses={
         400: {"description": "No Documents, or invalid Prompt Set."},
-        404: {"description": "A Prompt Set file is missing."},
+        404: {"description": "A Property has no Prompt Set."},
         409: {"description": "An Analysis Run or another job is running."},
         502: {
             "description": "Neo4j or the chat model could not be set up, or the retrieval "
             "method is not configured."
         },
+        503: {"description": "Neo4j cannot be reached."},
     },
 )
 async def start_analysis_run(request: Request, payload: AnalysisRunRequest) -> dict[str, Any]:

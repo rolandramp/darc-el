@@ -63,7 +63,6 @@ def workspace_from_args(args: argparse.Namespace):
     return Workspace(
         source_root=Path(args.source).resolve(),
         extracted_root=Path(args.out).resolve(),
-        prompts_dir=REPO_ROOT / "config" / "prompts",
         ground_truth=None,
         doi_overrides=resolve_doi_overrides_path(),
         models=LlmModels(registry, ocr_url=args.ocr_base_url),

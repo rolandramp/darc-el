@@ -30,7 +30,9 @@ def health() -> dict[str, str]:
 
 
 class RegistrySave(BaseModel):
-    registry: dict[str, Any] = Field(description="The whole registry, as GET /llm/registry gives it.")
+    registry: dict[str, Any] = Field(
+        description="The whole registry, as GET /llm/registry gives it."
+    )
     base_revision: str
 
 

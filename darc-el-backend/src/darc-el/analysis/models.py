@@ -27,7 +27,6 @@ ECONOMIC_ASSESSMENTS = (
 )
 
 
-
 def _check_quantities(prop: Property, quantities: list[Quantity]) -> None:
     allowed = PROPERTY_QUANTITIES[prop]
     wrong = [q.value for q in quantities if q not in allowed]
@@ -326,6 +325,13 @@ class AnalysisRun(BaseModel):
     )
     properties: list[Property]
     prompt_versions: dict[Property, str]
+    prompt_numbers: dict[Property, int] = Field(
+        default_factory=dict,
+        description=(
+            "The number of the Prompt Set Version each Property used; empty for runs stored "
+            "before Prompt Sets were versioned in Neo4j."
+        ),
+    )
     dois: list[str]
     scope: RunScope | None = Field(
         default=None, description="None for runs recorded before scopes were stored."

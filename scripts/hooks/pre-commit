@@ -1,0 +1,16 @@
+#!/bin/sh
+# Pre-commit guardrail: Ruff lint and Ruff format on the staged Python files.
+# Install once with `make hooks` (or `.\make.ps1 hooks`), which points git's
+# core.hooksPath at scripts/hooks. The tests are not run here (they take minutes):
+# run `make check` before pushing.
+set -e
+
+files=$(git diff --cached --name-only --diff-filter=ACMR -- '*.py')
+[ -z "$files" ] && exit 0
+
+# Paths may contain spaces: hand them to ruff one per line, never word-split.
+echo "$files" | tr '\n' '\0' | xargs -0 uv run --quiet --project darc-el-backend ruff check
+echo "$files" | tr '\n' '\0' | xargs -0 uv run --quiet --project darc-el-backend ruff format --check || {
+    echo "pre-commit: run 'uv run --project darc-el-backend ruff format <file>' on the files above" >&2
+    exit 1
+}

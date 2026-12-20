@@ -1,6 +1,7 @@
 """Analysis: finding Properties in Documents with the chat model (GLOSSARY.md).
 
-The Prompt Sets (loading, editing with revision conflicts, their few-shot DOIs), asking the chat
+The Prompt Sets (loading, editing with version conflicts, their few-shot DOIs, and their
+version history: the `PromptSetRepository` and its Neo4j implementation), asking the chat
 model about one Property, the Prompted and Retrieval Methods and the `MethodBuilder` that builds
 them, checking that evidence is Verified, unit normalisation, Prompt Trials, and Analysis Runs:
 planning and executing them (reusing stored Findings), the analysis store (its interface, its
@@ -47,22 +48,17 @@ from .neo4j_store import (
 )
 from .operation import KIND, AnalysisWorkspace, run_payload, start
 from .prompt_sets import (
-    DEFAULT_PROMPTS_DIR,
-    PROMPTS_DIR_ENV,
     FewShotExample,
     PromptSet,
     PromptSetConflict,
-    PromptSetFile,
+    PromptSetNotFound,
+    PromptSetRepository,
+    PromptSetVersion,
+    SaveResult,
     excluded_dois,
-    load_prompt_set,
-    load_prompt_sets,
     parse_prompt_set,
-    prompt_set_path,
-    read_prompt_set_file,
-    resolve_prompts_dir,
-    save_prompt_set_file,
-    text_revision,
 )
+from .prompt_store import Neo4jPromptSetRepository
 from .prompted import (
     MethodResult,
     PageOutcome,
@@ -79,7 +75,6 @@ from .units import normalize_unit, normalize_value
 __all__ = [
     "ANSWER_FORMAT",
     "CSV_COLUMNS",
-    "DEFAULT_PROMPTS_DIR",
     "DEFAULT_TOP_K",
     "ECONOMIC_ASSESSMENTS",
     "FINDING_ERRORS",
@@ -88,7 +83,6 @@ __all__ = [
     "NOT_SENT",
     "NULLABLE_PARAMETERS",
     "PROMPTED_SETTINGS",
-    "PROMPTS_DIR_ENV",
     "AnalysisRun",
     "AnalysisRunRequest",
     "AnalysisRunService",
@@ -105,10 +99,13 @@ __all__ = [
     "MethodBuilder",
     "MethodResult",
     "Neo4jAnalysisStore",
+    "Neo4jPromptSetRepository",
     "PageOutcome",
     "PromptSet",
     "PromptSetConflict",
-    "PromptSetFile",
+    "PromptSetNotFound",
+    "PromptSetRepository",
+    "PromptSetVersion",
     "PromptTrialRequest",
     "PromptTrialResult",
     "PromptTrialService",
@@ -121,6 +118,7 @@ __all__ = [
     "RunCancelled",
     "RunScope",
     "RunState",
+    "SaveResult",
     "Statement",
     "StoredFinding",
     "answer_schema",
@@ -133,8 +131,6 @@ __all__ = [
     "finding_to_node",
     "findings_to_csv",
     "format_trial",
-    "load_prompt_set",
-    "load_prompt_sets",
     "merge_findings",
     "node_to_finding",
     "node_to_run",
@@ -145,14 +141,9 @@ __all__ = [
     "parse_answer",
     "parse_prompt_set",
     "passage",
-    "prompt_set_path",
     "quote_in_text",
-    "read_prompt_set_file",
-    "resolve_prompts_dir",
     "retrieval_settings",
     "run_payload",
     "run_to_node",
-    "save_prompt_set_file",
     "start",
-    "text_revision",
 ]

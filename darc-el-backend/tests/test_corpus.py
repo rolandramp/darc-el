@@ -260,11 +260,15 @@ class DeleteTest(CorpusFixture):
     def setUp(self):
         super().setUp()
         self.chunks = InMemoryChunkStore()
-        for doi, rendition, count in ((DOI_A, Rendition.OCR, 2), (DOI_A, Rendition.PYPDF, 1),
-                                      (DOI_B, Rendition.OCR, 3)):
+        for doi, rendition, count in (
+            (DOI_A, Rendition.OCR, 2),
+            (DOI_A, Rendition.PYPDF, 1),
+            (DOI_B, Rendition.OCR, 3),
+        ):
             chunks = [
-                RenditionChunk(doi=doi, rendition=rendition, index=i, page=1, text="t",
-                               embedding=[1.0])
+                RenditionChunk(
+                    doi=doi, rendition=rendition, index=i, page=1, text="t", embedding=[1.0]
+                )
                 for i in range(count)
             ]
             self.chunks.replace(doi, "f.pdf", rendition, chunks)
@@ -292,9 +296,7 @@ class DeleteTest(CorpusFixture):
         )
         self.assertNotIn(DOI_A, self.corpus.pdfs())
         self.assertEqual(list(self.extracted.glob("*/10.1002_adfm.202107862.md")), [])
-        self.assertEqual(
-            list(self.outcomes.last()), [("10.1039_D3MH02090H.pdf", "ocr")]
-        )
+        self.assertEqual(list(self.outcomes.last()), [("10.1039_D3MH02090H.pdf", "ocr")])
         self.assertEqual(set(self.chunks.index_states()), {(DOI_B, Rendition.OCR)})
 
     def test_forgets_outcomes_in_the_text_extraction_outcomes_file(self):
@@ -311,9 +313,9 @@ class DeleteTest(CorpusFixture):
         )
 
     def test_a_chunk_store_error_is_reported_and_the_files_still_go(self):
-        result = self.corpus_with(FixedChunkRecords(RuntimeError("no Neo4j")), self.outcomes).delete(
-            DOI_A
-        )
+        result = self.corpus_with(
+            FixedChunkRecords(RuntimeError("no Neo4j")), self.outcomes
+        ).delete(DOI_A)
         self.assertEqual((result["chunks_removed"], result["chunk_error"]), (0, "no Neo4j"))
         self.assertNotIn(DOI_A, self.corpus.pdfs())
         self.assertNotIn(("10.1002_adfm.202107862.pdf", "ocr"), self.outcomes.last())

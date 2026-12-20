@@ -86,7 +86,18 @@ docker compose up -d --build --force-recreate darc-el-backend
 
 Property Analysis (see [Property Analysis](#property-analysis)):
 
-- `POST /analysis/trial` runs one Prompt Set on one Document (Prompt Trial; nothing stored).
+- `GET /prompt-sets` lists the latest Prompt Set Version of every Property; `GET /prompt-sets/{prop}`
+  returns the latest in full (text, parsed Prompt Set, tag).
+- `GET /prompt-sets/{prop}/versions` lists a Property's history, newest first;
+  `GET /prompt-sets/{prop}/versions/{number}` returns one version in full.
+- `PUT /prompt-sets/{prop}` saves `{text, base_version, note?}` as a new version (409 when
+  `base_version` is no longer the latest; unchanged text creates nothing, `created: false`).
+- `POST /prompt-sets/{prop}/versions/{number}/restore` copies an old version's text into a new version.
+- `GET /prompt-sets/{prop}/download[?version=N]` and `POST /prompt-sets/{prop}/upload` download
+  and upload one `<property>.yaml`; `GET /prompt-sets/download.zip` and
+  `POST /prompt-sets/upload.zip` do the same for every Property at once (see [Prompt Sets](#prompt-sets)).
+- `POST /analysis/trial` runs a Prompt Set Version on one Document (Prompt Trial; nothing
+  stored): the one numbered `version`, or the latest when `version` is left out.
 - `POST /analysis/runs`, `GET /analysis/status`, `POST /analysis/runs/cancel` run an Analysis Run in the background.
 - `GET /analysis/runs`, `GET /analysis/runs/{id}`, `GET /analysis/runs/{id}/findings`, `GET /analysis/runs/{id}/findings.csv` read stored runs and Property Findings.
 - `DELETE /analysis/runs/{id}` deletes a run and the Property Findings no other run includes.
@@ -182,7 +193,7 @@ time and memory: a 234 MB stream of 58M tokens takes about two minutes to read.
 
 Inside Docker the backend connects to `bolt://darc-el-neo4j-kg:7687`, with the credentials
 in `NEO4J_USER` and `NEO4J_PASS`. Neo4j holds the Rendition Chunks, the Indexing outcome
-per Rendition, the Property Findings and the Analysis Runs. The PDFs, the Markdown
+per Rendition, the Property Findings, the Analysis Runs and the Prompt Set Versions. The PDFs, the Markdown
 Renditions and the Ground Truth live in files. A `Document` node is created when it is first
 indexed or analysed.
 
@@ -231,7 +242,14 @@ erDiagram
 (:Document {doi})-[:HAS_CHUNK]->(:DocumentChunk {rendition, index, page})
 (:Document {doi})-[:HAS_INDEX]->(:RenditionIndex {rendition})
 (:Document {doi})-[:HAS_FINDING]->(:PropertyFinding {key})<-[:INCLUDES]-(:AnalysisRun {id})
+(:PromptSet {property})-[:HAS_VERSION]->(:PromptSetVersion {property, number})
+(:AnalysisRun {id})-[:USED_PROMPT {property}]->(:PromptSetVersion {property, number})
 ```
+
+Each Property has one `PromptSet` and an append-only list of `PromptSetVersion`s, numbered
+from 1 without gaps; the highest number is the live version. A run links to the version it
+used for every Property it asks about. Findings do not link to versions (one Finding is
+shared by many runs); they carry the tag in `prompt_version`.
 
 A Document has one `RenditionIndex` per Rendition (`pypdf`, `ocr`), and its chunks for each
 Rendition. A Finding belongs to exactly one Document but can be included in many runs, because
@@ -244,6 +262,8 @@ runs reuse stored Findings (see [Analysis Runs](#analysis-runs-the-benchmark-and
 | `document_doi` | `Document.doi` | unique |
 | `property_finding_key` | `PropertyFinding.key` | unique |
 | `analysis_run_id` | `AnalysisRun.id` | unique |
+| `prompt_set_property` | `PromptSet.property` | unique |
+| `prompt_set_version_number` | `(PromptSetVersion.property, PromptSetVersion.number)` | unique |
 | `document_chunk_embedding` | `DocumentChunk.embedding` | vector, cosine |
 
 The backend creates the constraints the first time it connects to a database
@@ -326,8 +346,24 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `state` | string | `running`, `completed`, `failed` or `cancelled`. |
 | `message` | string | Summary or error message. |
 | `started_at`, `finished_at` | string (ISO time) | Start and end. `finished_at` is null while running. |
-| `prompt_versions_json` | string (JSON) | Object mapping each Property to its Prompt Set version. |
+| `prompt_versions_json` | string (JSON) | Object mapping each Property to its Prompt Set Version tag (`v{number}+{fingerprint}`). |
 | `outcomes_json` | string (JSON) | List of `FindingOutcome`: DOI, Property, status (`analysed`, `reused`, `failed`), Finding key, reported, verified, error, duration. |
+
+**`PromptSet`** (one per Property)
+
+| Property | Type | Meaning |
+| --- | --- | --- |
+| `property` | string | The Property, e.g. `stability`. Unique. |
+
+**`PromptSetVersion`** (immutable; model: `PromptSetVersion` in [`src/darc-el/analysis/prompt_sets.py`](src/darc-el/analysis/prompt_sets.py))
+
+| Property | Type | Meaning |
+| --- | --- | --- |
+| `property`, `number` | string, int | The Property and the version number. Unique together. |
+| `text` | string | The YAML exactly as saved, comments kept, newlines as `\n`, ending in a newline. |
+| `fingerprint` | string | Hash of the parsed Prompt Set and `ANSWER_FORMAT`. The tag is `v{number}+{fingerprint}`. |
+| `created_at` | string (ISO time) | When the version was stored. |
+| `note` | string | Optional free text given on save, upload or restore (`seeded from config/prompts` for a seeded one). |
 
 ### Writes and deletes
 
@@ -343,6 +379,12 @@ Properties marked *written, not read* are set by the backend, but no code reads 
   its Findings. At startup, `Document` nodes without relationships are deleted.
 - **`DELETE /analysis/runs/{id}`** deletes the run and the Findings that no other run
   includes. It then deletes those Findings' Documents if they have no relationships left.
+- **Saving a Prompt Set** (save, upload, restore) locks the Property's `PromptSet`, reads the
+  latest number and creates the next `PromptSetVersion` in one transaction. Text equal to the
+  latest version creates nothing. Versions are never changed or deleted.
+- **Seeding**: the first use of the Prompt Sets in a process imports every Property that has no
+  `PromptSet` yet from `config/prompts/<property>.yaml`, as version `version` of that file
+  (default 1). After that the file is not read again for that Property.
 
 ### Example queries
 
@@ -514,7 +556,7 @@ quote is then searched in the text: a value whose quote is not found word for wo
 | PDFs | `data/*.pdf` | `/app/data` | `EXTRACTION_SOURCE_ROOT` |
 | Markdown Renditions | `extracted/{pypdf,ocr}/<stem>.md` | `/app/extracted` | `EXTRACTION_OUTPUT_ROOT` |
 | Ground Truth | `data/ground_truth/ground_truth.xlsx` | `/app/data/ground_truth/ground_truth.xlsx` | `GROUND_TRUTH_PATH` |
-| Prompt Sets | `config/prompts/<property>.yaml` | `/app/config/prompts` (mounted) | `PROMPTS_DIR` |
+| Prompt Sets | Neo4j; seeded once from `config/prompts/<property>.yaml` | `/app/config/prompts` (seed files only; editing them changes nothing once seeded) | — |
 | DOI overrides | `config/doi_overrides.yaml` | `/app/config/doi_overrides.yaml` (mounted) | `DOI_OVERRIDES_PATH` |
 
 **Managing the Ground Truth.** `GET /ground-truth` tells whether the workbook is there and
@@ -535,11 +577,12 @@ scorable without code changes.
 
 ### Prompt Sets
 
-One YAML file per Property:
+Each Property has one Prompt Set, written as YAML and stored in Neo4j as a history of
+immutable **Prompt Set Versions** (see [Neo4j schema](#neo4j-schema)). The latest version is
+the live one: runs and Prompt Trials use it. A Prompt Set looks like this:
 
 ```yaml
 property: stability
-version: 1                 # raise by hand when the meaning of the prompt changes
 instructions: |-
   You read a passage from an electrocatalysis paper and report ...
 examples:                  # few-shot pairs, shown before the real passage
@@ -565,12 +608,44 @@ carry an `assessment` (`cost or price figure`, `cost comparison`,
 `precious-metal saving` or `none`): the model has to classify its answer the same way,
 and `none` always means not reported.
 
-Loading checks every example: its answer must fit the Property, and each `evidence`
-must be a quote from its `text`. A run records `v<version>+<content hash>`, so **any**
-edit to the file gives new Findings instead of reusing stored ones. The hash also covers
-`ANSWER_FORMAT` (`analysis/models.py`), the version of how prompts are put to
-the model. Take examples from
-papers that are *not* in the Ground Truth, or that paper is dropped from the Benchmark.
+Every save checks every example: its answer must fit the Property, and each `evidence`
+must be a quote from its `text`; an invalid Prompt Set is refused (400) and nothing is
+stored. Take examples from papers that are *not* in the Ground Truth, or that paper is
+dropped from the Benchmark.
+
+**Versions.** Every save (`PUT /prompt-sets/{prop}`, the UI's Prompts page), upload or
+restore whose text differs from the latest version stores a new version, numbered
+automatically per Property; identical text is a no-op (`created: false`). There is no
+`version` key to raise: one in an older file is accepted and ignored. The tag is
+`v{number}+{fingerprint}`, where the fingerprint hashes the parsed content and
+`ANSWER_FORMAT` (`analysis/models.py`, the version of how prompts are put to the model).
+A run records the tag of every Property, so **any** change to the content gives new
+Findings instead of reusing stored ones (a comment-only edit makes a new number but keeps
+the fingerprint). A save carries the `base_version` it was loaded from and gets 409 when a
+newer version exists. Restoring (`POST /prompt-sets/{prop}/versions/{number}/restore`) copies
+an old version's text into a new version; versions are never deleted.
+
+**Seeding.** A fresh database is seeded from `config/prompts/<property>.yaml`, once per
+Property, the first time the Prompt Sets are used (never at startup, so the backend starts
+with Neo4j down; Prompt Set endpoints, runs and trials answer 503 until it is reachable).
+The first number is the file's `version` (default 1). After that, **editing
+`config/prompts/*.yaml` does not change a running install**: change the Prompt Set on the
+Prompts page or upload it.
+
+**Download and upload.** YAML is the exchange format:
+
+- `GET /prompt-sets/{prop}/download[?version=N]` returns `<property>.yaml`, byte for byte the
+  stored text (the latest, or version N). `POST /prompt-sets/{prop}/upload` takes one YAML
+  file (multipart `file`, optional `note` and `base_version`; without `base_version` it
+  overwrites).
+- `GET /prompt-sets/download.zip` holds the latest `<property>.yaml` of every Property, with
+  no manifest. `POST /prompt-sets/upload.zip` (multipart `file`, optional `note`) takes any
+  subset of them and returns, per Property, whether a version was created. The whole zip is
+  rejected, with nothing written, if it holds an unknown file name, a file whose `property`
+  does not match its name, or an invalid Prompt Set.
+
+To back up Prompt Sets or move them to another install, download the zip and upload it
+there. The full history stays in Neo4j only.
 
 ### Tailoring a prompt (the trial loop)
 
@@ -582,14 +657,17 @@ papers that are *not* in the Ground Truth, or that paper is dropped from the Ben
    python src/analyze_cli.py trial --doi 10.1039/D3MH02090H --property stability \
      --rendition ocr --llm-base-url http://localhost:1235
    # retrieval: add --method retrieval --embed-base-url http://localhost:8201
+   # an older version: add --version 2 (default: the latest)
    ```
 
-2. Edit `config/prompts/stability.yaml`: rules, examples, or retrieval queries.
+2. Change the Stability Prompt Set on the UI's Prompts page (or upload an edited
+   `stability.yaml`): rules, examples, or retrieval queries. Each save is a new version.
 3. Repeat until the trial looks right on a few Documents, then run and benchmark it
    (below) to see that it holds for all of them.
 
 With the API, the same is `POST /analysis/trial` with
-`{"doi": "...", "property": "stability", "rendition": "ocr", "method": "prompted"}`.
+`{"doi": "...", "property": "stability", "rendition": "ocr", "method": "prompted"}`; add
+`"version": 2` to try that Prompt Set Version instead of the latest.
 
 ### Analysis Runs, the Benchmark and the pipeline (CLI)
 
@@ -597,7 +675,8 @@ From `darc-el-backend/`, with the stack running. `--llm-base-url`, `--embed-base
 and `--ocr-base-url` point to the host ports of the model containers. Without them, the
 URLs come from `config/llm_models.yaml`, whose host names only resolve inside compose.
 Findings, runs and chunks go to Neo4j at `bolt://localhost:7687` (see
-[Neo4j schema](#neo4j-schema)), with the credentials read from `.env`; `--no-store` keeps everything in memory.
+[Neo4j schema](#neo4j-schema)), with the credentials read from `.env`; `--no-store` keeps Findings, runs and chunks in
+memory. Prompt Sets are always read from Neo4j, also with `--no-store`.
 
 ```bash
 # which Ground Truth Documents have which Rendition
@@ -686,7 +765,7 @@ scope" and the pipeline's Benchmark stage is `skipped` with that message:
 | `corpus/` | Corpus: the Documents, upload, the Document list and delete, reading Markdown Renditions (pages, back matter, fingerprints), and the `/documents` and `/upload` routes |
 | `text_extraction/` | Text Extraction: pypdf and OCR, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation, and the `/extract` and `/ocr` routes |
 | `indexing/` | Indexing: Chunk cutting, the embedding model, the indexer, the chunk store (Neo4j and in memory), its Background Operation and `/renditions/index` routes |
-| `analysis/` | Analysis: the models (answers, Findings, runs, Finding keys), Prompt Sets (loading, checking, saving), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |
+| `analysis/` | Analysis: the models (answers, Findings, runs, Finding keys), Prompt Sets (checking, fingerprints, the versioned repository in Neo4j and in memory, seeding), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |
 | `ground_truth/` | Ground Truth: reading the workbook, the expected values, the workbook file and its previous version (replace, restore, delete), and the `/ground-truth` routes |
 | `benchmark/` | Benchmark: scoring Findings against the Ground Truth, the summaries, the CSV and text output, and the `/benchmark` route |
 | `corpus_analysis/` | Corpus Analysis: the Reporting Matrix, readiness, export, and the `/corpus` and `/corpus/export` routes |
@@ -696,34 +775,50 @@ scope" and the pipeline's Benchmark stage is `skipped` with that message:
 | `src/extract_cli.py` | The `extract-pdfs` CLI |
 | `src/analyze_cli.py` | The `analyze` CLI |
 
-## Static Analysis
+## Checks and tests
 
-This project uses Ruff for Python static code analysis and linting.
+From the repository root (`.\make.ps1 <target>` on Windows takes the same targets):
 
-From the repository root:
+| Target | What it runs |
+|---|---|
+| `make check` | All of the below, stopping at the first failure. Run it before pushing. |
+| `make lint` / `make lint-fix` | Ruff lint on the backend, the UI and `scripts/` |
+| `make format-check` | `ruff format --check` on the Python files changed since `master` (`CHECK_BASE` picks another ref) |
+| `make test` | The backend (`pytest`), UI (`manage.py test webapp`) and `scripts/tests` suites |
+| `make hooks` | Once per clone: a pre-commit hook running Ruff lint and format on the staged files |
+| `make test-neo4j` | The backend suite against a fresh throwaway Neo4j, deleted afterwards |
+
+All of them are `scripts/check.py` and `scripts/test_stack.py`.
+
+**Use `uv run`.** Every tool runs as `uv run <tool>` in its project (`darc-el-backend`,
+`darc-el-ui`), which syncs the project's `.venv` with the `dev` dependency group (pytest, ruff)
+first. A bare `pytest` or `ruff`, or `python -m pytest` with an activated conda env, picks up
+whatever is on PATH: another interpreter without this project's dependencies, or an older ruff.
+
+**In a git worktree**, `uv run` builds the worktree its own `.venv` on first use (gitignored). The
+main checkout's `.venv` also works there, because `tests/conftest.py` puts the worktree's `src`
+ahead of the editable install, which points at the main checkout:
+`"<main checkout>/darc-el-backend/.venv/Scripts/python" -m pytest -q`. The repo path contains a
+space: quote every path.
+
+**Neo4j tests.** The Analysis store and Prompt Set repository tests also run against Neo4j when
+`NEO4J_TEST_URI` (with `NEO4J_TEST_USER`, `NEO4J_TEST_PASS`) names a **throwaway** database; they
+wipe it. Otherwise they are skipped. Never point them at the live `darc-el-neo4j-kg`. The
+throwaway one comes from `compose.test.yml` (compose project `darc-el-test`, own volumes, host
+ports moved off the live ones):
 
 ```bash
-make lint
-make lint-fix
+make test-neo4j                 # fresh Neo4j, the whole backend suite, then delete it
+make neo4j-test-up              # or keep one running and print the NEO4J_TEST_* settings
+make test-stack-down            # stop it and delete its data
 ```
 
-Or from the backend folder:
-
-```bash
-pip install -e .[dev]
-ruff check src tests
-ruff check --fix src tests
-```
-
-The Analysis store tests also run against Neo4j when `NEO4J_TEST_URI` (with `NEO4J_TEST_USER`,
-`NEO4J_TEST_PASS`) names a **throwaway** database; they wipe it. Otherwise they are skipped:
-
-```bash
-docker run -d --rm --name darc-el-neo4j-test -p 17687:7687 -e NEO4J_AUTH=neo4j/testpass123 \
-  -e NEO4J_server_bolt_listen__address=:7687 -e NEO4J_server_http_listen__address=:7474 \
-  interdisciplinaryproject-darc-el-neo4j-kg
-NEO4J_TEST_URI=bolt://localhost:17687 NEO4J_TEST_PASS=testpass123 python -m pytest tests/test_analysis_store.py
-```
+**Checking a change by hand.** `make test-stack-up` builds this checkout's backend and UI and
+starts them with the throwaway Neo4j: UI on http://localhost:18081, backend on
+http://localhost:18000, Neo4j Browser on http://localhost:17474. It seeds the Prompt Sets into the
+empty database on first use. The live stack keeps running beside it. `./data`, `./extracted` and
+`./config` are still the repo's folders, so Document uploads and Model Registry saves there change
+the live install too. `make test-stack-down` removes it.
 
 ## Test File Upload Script
 

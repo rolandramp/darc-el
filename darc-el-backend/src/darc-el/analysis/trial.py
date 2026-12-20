@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
-from pathlib import Path
 
 from corpus import RenditionStore
 from ground_truth import ExpectedFinding, GroundTruth
@@ -20,7 +19,7 @@ from vocabulary import AnalysisMethod, Property, Rendition
 from .asker import PropertyAsker
 from .methods import MethodBuilder
 from .models import PropertyFinding
-from .prompt_sets import load_prompt_sets
+from .prompt_sets import PromptSetRepository
 from .prompted import PageOutcome
 from .runs import trace_metadata
 
@@ -31,6 +30,9 @@ class PromptTrialRequest(BaseModel):
     rendition: Rendition = Rendition.OCR
     method: AnalysisMethod = AnalysisMethod.PROMPTED
     model: str | None = Field(default=None, description="Chat model; empty = the default model.")
+    version: int | None = Field(
+        default=None, ge=1, description="Prompt Set version number; empty = the latest version."
+    )
 
 
 class PromptTrialResult(BaseModel):
@@ -39,7 +41,7 @@ class PromptTrialResult(BaseModel):
     method: AnalysisMethod
     rendition: Rendition
     model: str
-    prompt_version: str
+    prompt_version: str = Field(description="Tag of the Prompt Set version used, e.g. v3+1a2b….")
     finding: PropertyFinding
     expected: ExpectedFinding | None = Field(
         default=None, description="None when the Document is not in the Ground Truth."
@@ -61,13 +63,13 @@ class PromptTrialService:
     def __init__(
         self,
         store: RenditionStore,
-        prompts_dir: Path,
+        prompt_sets: PromptSetRepository,
         asker_factory: Callable[[str | None], PropertyAsker],
         ground_truth: GroundTruth | None = None,
         methods: MethodBuilder | None = None,
     ) -> None:
         self.store = store
-        self.prompts_dir = prompts_dir
+        self.prompt_sets = prompt_sets
         self.asker_factory = asker_factory
         self.ground_truth = ground_truth
         self.methods = methods or MethodBuilder(store)
@@ -79,7 +81,11 @@ class PromptTrialService:
     ) -> PromptTrialResult:
         self.methods.check(request.method)
         doi = normalize_doi(request.doi)
-        prompt_set = load_prompt_sets(self.prompts_dir, [request.property])[request.property]
+        if request.version is None:
+            version = self.prompt_sets.latest(request.property)
+        else:
+            version = self.prompt_sets.get(request.property, request.version)
+        prompt_set = version.prompt_set
         if doi not in self.store.available(request.rendition):
             raise FileNotFoundError(f"no {request.rendition.value} Rendition for {doi}")
         asker = self.asker_factory(request.model)
@@ -98,7 +104,7 @@ class PromptTrialService:
                 use_json_schema=asker.use_json_schema,
                 top_p=asker.top_p,
                 reasoning_effort=asker.reasoning_effort,
-                prompt_versions={request.property: prompt_set.version_tag()},
+                prompt_versions={request.property: version.tag},
             ),
             tags=["prompt-trial", request.method.value, asker.model],
         ):
@@ -109,7 +115,7 @@ class PromptTrialService:
             method=request.method,
             rendition=request.rendition,
             model=asker.model,
-            prompt_version=prompt_set.version_tag(),
+            prompt_version=version.tag,
             finding=result.finding,
             expected=self._expected(doi, request.property),
             used_as_example=doi in prompt_set.excluded_dois(),

@@ -1,4 +1,3 @@
-import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +9,7 @@ from analysis import (
     AnalysisRunRequest,
     AnalysisRunService,
     InMemoryAnalysisStore,
+    PromptSetNotFound,
     PropertyAsker,
     finding_key,
     finding_to_node,
@@ -22,7 +22,13 @@ from corpus import RenditionStore
 from ground_truth import parse_ground_truth_rows
 from vocabulary import AnalysisMethod, Property, Rendition
 
-from tests.fakes import CHAT_PARAMETERS, FakeChatClient, last_passage, markdown
+from tests.fakes import (
+    CHAT_PARAMETERS,
+    FakeChatClient,
+    InMemoryPromptSetRepository,
+    last_passage,
+    markdown,
+)
 from tests.paths import REPO_ROOT
 
 GROUND_TRUTH = parse_ground_truth_rows(
@@ -65,6 +71,13 @@ def reply(messages, _):
     return {"reported": False, "values": [], "statement": None, "statement_evidence": None}
 
 
+def save_stricter(prompt_sets, prop):
+    """Save a new version of prop's Prompt Set with an extra instruction; returns it."""
+    data = yaml.safe_load(prompt_sets.latest(prop).text)
+    data["instructions"] += "\nBe strict."
+    return prompt_sets.save(prop, yaml.safe_dump(data, allow_unicode=True)).version
+
+
 def first_csv_row(run, findings):
     """The first data row of the run's Findings CSV, by column."""
     header, first, *_ = findings_to_csv(run, findings).splitlines()
@@ -84,16 +97,17 @@ class RunFixture(unittest.TestCase):
         (ocr / "10.1002_adfm.202204086.md").write_text(
             markdown({1: "nothing here"}), encoding="utf-8"
         )
-        self.prompts = self.root / "prompts"
-        shutil.copytree(REPO_ROOT / "config" / "prompts", self.prompts)
+        self.prompt_sets = InMemoryPromptSetRepository(seed_dir=REPO_ROOT / "config" / "prompts")
         self.client = FakeChatClient(reply)
         self.store = InMemoryAnalysisStore()
 
     def service(self):
         return AnalysisRunService(
             renditions=RenditionStore(root=self.root / "extracted"),
-            prompts_dir=self.prompts,
-            asker_factory=lambda model: PropertyAsker(self.client, model or "m", **CHAT_PARAMETERS, retries=0),
+            prompt_sets=self.prompt_sets,
+            asker_factory=lambda model: PropertyAsker(
+                self.client, model or "m", **CHAT_PARAMETERS, retries=0
+            ),
             store=self.store,
             ground_truth=GROUND_TRUTH,
         )
@@ -179,14 +193,55 @@ class AnalysisRunServiceTest(RunFixture):
     def test_changed_prompt_set_only_recomputes_its_property(self):
         request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL, Property.STABILITY])
         self.service().run(request)
-        path = self.prompts / "stability.yaml"
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        data["instructions"] += "\nBe strict."
-        path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+        save_stricter(self.prompt_sets, Property.STABILITY)
         run = self.service().run(request)
         statuses = {(o.doi, o.property): o.status for o in run.outcomes}
         self.assertEqual(statuses[(A, Property.OVERPOTENTIAL)], "reused")
         self.assertEqual(statuses[(A, Property.STABILITY)], "analysed")
+
+    def test_a_run_records_the_latest_version_of_every_property(self):
+        before = self.prompt_sets.latest(Property.STABILITY).number
+        saved = save_stricter(self.prompt_sets, Property.STABILITY)
+        self.assertEqual(saved.number, before + 1)
+        overpotential = self.prompt_sets.latest(Property.OVERPOTENTIAL)
+
+        run = self.service().run(
+            AnalysisRunRequest(properties=[Property.OVERPOTENTIAL, Property.STABILITY])
+        )
+
+        self.assertEqual(
+            run.prompt_versions,
+            {Property.OVERPOTENTIAL: overpotential.tag, Property.STABILITY: saved.tag},
+        )
+        self.assertRegex(saved.tag, rf"^v{before + 1}\+[0-9a-f]{{12}}$")
+        self.assertEqual(
+            run.prompt_numbers,
+            {Property.OVERPOTENTIAL: overpotential.number, Property.STABILITY: before + 1},
+        )
+        self.assertEqual(self.store.get_run(run.id).prompt_numbers, run.prompt_numbers)
+
+    def test_a_save_during_a_run_does_not_change_the_prompt_set_it_uses(self):
+        service = self.service()
+        run, prompt_sets, asker = service.plan(
+            AnalysisRunRequest(properties=[Property.STABILITY], dois=[A])
+        )
+        planned = run.prompt_versions[Property.STABILITY]
+        save_stricter(self.prompt_sets, Property.STABILITY)
+
+        service.execute(run, prompt_sets, asker)
+
+        self.assertEqual(run.prompt_versions[Property.STABILITY], planned)
+        self.assertEqual(self.store.run_findings(run.id)[0].prompt_version, planned)
+        self.assertTrue(self.client.calls)
+        self.assertTrue(
+            all("Be strict." not in call["messages"][0]["content"] for call in self.client.calls)
+        )
+
+    def test_a_property_without_a_prompt_set_is_refused_when_the_run_starts(self):
+        self.prompt_sets = InMemoryPromptSetRepository()
+        with self.assertRaises(PromptSetNotFound):
+            self.service().plan(AnalysisRunRequest(properties=[Property.STABILITY]))
+        self.assertEqual(self.store.list_runs(), [])
 
     def test_missing_rendition_and_unusable_answers_fail_per_finding(self):
         (self.root / "extracted" / "ocr" / "10.1002_adfm.202204086.md").write_text(
@@ -411,6 +466,14 @@ class ExportAndNodesTest(RunFixture):
         self.assertIsNone(AnalysisRun.model_validate(dumped).temperature)
         cells = first_csv_row(node_to_run(old_run), [finding])
         self.assertEqual((cells["temperature"], cells["max_tokens"]), ("", ""))
+
+    def test_runs_stored_before_prompt_set_versions_load_with_their_old_tags(self):
+        old_run = run_to_node(self.run_)
+        del old_run["prompt_numbers_json"]
+        old_run["prompt_versions_json"] = '{"overpotential": "v3+0123456789ab"}'
+        run = node_to_run(old_run)
+        self.assertEqual(run.prompt_numbers, {})
+        self.assertEqual(run.prompt_versions, {Property.OVERPOTENTIAL: "v3+0123456789ab"})
 
     def test_records_stored_before_top_p_and_effort_load_them_as_null(self):
         old_run = run_to_node(self.run_)

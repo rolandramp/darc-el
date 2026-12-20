@@ -42,9 +42,9 @@ def start(
     """The setup step of an Analysis Run for `request`.
 
     `retrieval` is passed to the Workspace's run service (see `Workspace.methods`). The setup
-    raises ValueError when there is nothing to analyse or a Prompt Set is invalid,
-    FileNotFoundError when a Prompt Set file is missing, NotConfigured when the method is not
-    set up, and Unavailable when the store or the model cannot be set up otherwise.
+    raises ValueError when there is nothing to analyse, PromptSetNotFound when a Property has
+    no Prompt Set, ServiceUnavailable when Neo4j cannot be reached, NotConfigured when the
+    method is not set up, and Unavailable when the store or the model cannot be set up otherwise.
     """
 
     def setup(workspace: AnalysisWorkspace) -> Launch:

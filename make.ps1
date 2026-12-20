@@ -105,6 +105,14 @@ Available targets:
   .\make.ps1 langfuse-down - Stop and remove the Langfuse containers (data volumes are kept)
   .\make.ps1 lint          - Run static analysis with Ruff
   .\make.ps1 lint-fix      - Run Ruff with auto-fixes
+  .\make.ps1 format-check  - Ruff format --check on the Python files changed since master
+  .\make.ps1 test          - Run the backend, UI and scripts test suites
+  .\make.ps1 check         - lint + format-check + test: run before pushing
+  .\make.ps1 hooks         - Install the pre-commit hook (Ruff on staged files)
+  .\make.ps1 neo4j-test-up - Start a throwaway Neo4j (compose project darc-el-test) for tests
+  .\make.ps1 test-neo4j    - Backend tests against a fresh throwaway Neo4j, deleted afterwards
+  .\make.ps1 test-stack-up - Throwaway Neo4j + backend + UI (:18000, :18081) for checks by hand
+  .\make.ps1 test-stack-down - Stop the throwaway stack and delete its data
   .\make.ps1 clean         - Remove build artifacts and caches (dist, egg-info, __pycache__, ruff/pytest/mypy caches)
 "@
 }
@@ -179,8 +187,16 @@ $targets = [ordered]@{
     'langfuse-up'   = { Invoke-Compose @('--profile', 'langfuse', 'up', 'langfuse-web', 'langfuse-worker') }
     'langfuse-logs' = { Invoke-Compose @('logs', '-f', 'langfuse-web', 'langfuse-worker') }
     'langfuse-down' = { Invoke-Compose (@('--profile', 'langfuse', 'rm', '--stop', '--force') + $LangfuseServices) }
-    'lint'          = { Invoke-Native 'ruff' (@('check') + $LintPaths) }
-    'lint-fix'      = { Invoke-Native 'ruff' (@('check', '--fix') + $LintPaths) }
+    'lint'          = { Invoke-Native $Python @('scripts/check.py', 'lint') }
+    'lint-fix'      = { Invoke-Native 'uv' (@('run', '--project', 'darc-el-backend', 'ruff', 'check', '--fix') + $LintPaths) }
+    'format-check'  = { Invoke-Native $Python @('scripts/check.py', 'format') }
+    'test'          = { Invoke-Native $Python @('scripts/check.py', 'test-backend', 'test-ui', 'test-scripts') }
+    'check'         = { Invoke-Native $Python @('scripts/check.py') }
+    'hooks'         = { Invoke-Native 'git' @('config', 'core.hooksPath', 'scripts/hooks') }
+    'neo4j-test-up' = { Invoke-Native $Python @('scripts/test_stack.py', 'neo4j-up') }
+    'test-neo4j'    = { Invoke-Native $Python @('scripts/test_stack.py', 'pytest') }
+    'test-stack-up' = { Invoke-Native $Python @('scripts/test_stack.py', 'up') }
+    'test-stack-down' = { Invoke-Native $Python @('scripts/test_stack.py', 'down') }
     'clean'         = { Invoke-Clean }
 }
 

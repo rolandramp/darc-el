@@ -1,4 +1,3 @@
-import shutil
 import tempfile
 import time
 import unittest
@@ -16,7 +15,13 @@ from workspace import MemoryStorage, Workspace
 
 import analyze_cli
 import main
-from tests.fakes import OCR_PARAMETERS, FakeChatClient, FakeModels, cli_workspace
+from tests.fakes import (
+    OCR_PARAMETERS,
+    FakeChatClient,
+    FakeModels,
+    cli_workspace,
+    config_prompt_sets,
+)
 from tests.paths import REPO_ROOT
 from tests.test_retrieval import FakeEmbedder, answer_from_passage
 
@@ -73,8 +78,7 @@ class PipelineFixture(unittest.TestCase):
             (self.source / name).write_bytes(b"%PDF-1.4 fake")
         (self.source / "notes.pdf").write_bytes(b"not a corpus file")
         self.extracted = self.root / "extracted"
-        self.prompts = self.root / "prompts"
-        shutil.copytree(REPO_ROOT / "config" / "prompts", self.prompts)
+        self.prompt_sets = config_prompt_sets()
         self.ocr = FakeOcr()
         self.client = FakeChatClient(answer_from_passage)
         self.store = InMemoryAnalysisStore()
@@ -94,7 +98,7 @@ def workspace(fixture, ground_truth=GROUND_TRUTH):
     return Workspace(
         source_root=fixture.source,
         extracted_root=fixture.extracted,
-        prompts_dir=fixture.prompts,
+        prompt_sets=fixture.prompt_sets,
         ground_truth=ground_truth,
         doi_overrides={},
         models=FakeModels(fixture.client, embedder=fixture.embedder, ocr=fixture.ocr),
@@ -285,7 +289,7 @@ class PipelineCliTest(PipelineFixture):
             cli_workspace(
                 source_root=self.source,
                 extracted_root=self.extracted,
-                prompts_dir=self.prompts,
+                prompt_sets=self.prompt_sets,
                 ground_truth=GROUND_TRUTH,
                 models=FakeModels(self.client, embedder=self.embedder, ocr=self.ocr),
                 storage=MemoryStorage(self.store, self.chunks),

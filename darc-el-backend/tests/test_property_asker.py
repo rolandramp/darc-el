@@ -6,15 +6,13 @@ from analysis import (
     PropertyAsker,
     answer_schema,
     build_messages,
-    load_prompt_sets,
     parse_answer,
 )
 from vocabulary import Property, Quantity
 
-from tests.fakes import CHAT_PARAMETERS, FakeChatClient
-from tests.paths import REPO_ROOT
+from tests.fakes import CHAT_PARAMETERS, FakeChatClient, config_prompt_set_map
 
-PROMPT_SETS = load_prompt_sets(REPO_ROOT / "config" / "prompts")
+PROMPT_SETS = config_prompt_set_map()
 OVERPOTENTIAL = PROMPT_SETS[Property.OVERPOTENTIAL]
 
 GOOD = {
@@ -144,13 +142,24 @@ class PropertyAskerTest(unittest.TestCase):
         self.assertEqual(payload["temperature"], 0.0)
 
     def test_overrides_can_set_a_parameter_to_not_sent(self):
-        base = asker(FakeChatClient(lambda messages, n: GOOD), temperature=0.7, top_p=0.9, reasoning_effort="low")
+        base = asker(
+            FakeChatClient(lambda messages, n: GOOD),
+            temperature=0.7,
+            top_p=0.9,
+            reasoning_effort="low",
+        )
         unchanged = base.with_overrides()
-        self.assertEqual((unchanged.temperature, unchanged.top_p, unchanged.reasoning_effort), (0.7, 0.9, "low"))
+        self.assertEqual(
+            (unchanged.temperature, unchanged.top_p, unchanged.reasoning_effort), (0.7, 0.9, "low")
+        )
         cleared = base.with_overrides(temperature=None, top_p=None, reasoning_effort=None)
-        self.assertEqual((cleared.temperature, cleared.top_p, cleared.reasoning_effort), (None, None, None))
+        self.assertEqual(
+            (cleared.temperature, cleared.top_p, cleared.reasoning_effort), (None, None, None)
+        )
         changed = base.with_overrides(top_p=0.5, reasoning_effort="max", max_tokens=10)
-        self.assertEqual((changed.top_p, changed.reasoning_effort, changed.max_tokens), (0.5, "max", 10))
+        self.assertEqual(
+            (changed.top_p, changed.reasoning_effort, changed.max_tokens), (0.5, "max", 10)
+        )
         self.assertEqual(base.with_overrides(max_tokens=None).max_tokens, base.max_tokens)
 
     def test_json_schema_can_be_switched_off(self):

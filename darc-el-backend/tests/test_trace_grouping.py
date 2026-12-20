@@ -73,12 +73,8 @@ class AnalysisRunGroupingTest(RunFixture):
         # Two pages x two Properties for A, one page x two Properties for B.
         self.assertEqual((len(first.calls), len(second.calls)), (4, 2))
         self.assertEqual(len(first.calls) + len(second.calls), len(self.client.calls))
-        self.assertTrue(
-            all("nothing here" in last_passage(c["messages"]) for c in second.calls)
-        )
-        self.assertFalse(
-            any("nothing here" in last_passage(c["messages"]) for c in first.calls)
-        )
+        self.assertTrue(all("nothing here" in last_passage(c["messages"]) for c in second.calls))
+        self.assertFalse(any("nothing here" in last_passage(c["messages"]) for c in first.calls))
 
     def test_the_trace_carries_the_run_overrides(self):
         self.service().run(
@@ -104,7 +100,7 @@ class BackgroundAnalysisRunGroupingTest(RunFixture, unittest.IsolatedAsyncioTest
         workspace = Workspace(
             source_root=self.root / "data",
             extracted_root=self.root / "extracted",
-            prompts_dir=self.prompts,
+            prompt_sets=self.prompt_sets,
             ground_truth=GROUND_TRUTH,
             doi_overrides={},
             models=FakeModels(self.client),
@@ -156,6 +152,20 @@ class PromptTrialGroupingTest(TrialFixture):
         self.assertEqual(len(scope.calls), len(self.client.calls))
         self.assertEqual(len(scope.calls), 3)  # pages 1-3; the back matter is cut
 
+    def test_a_trial_traces_the_version_it_used(self):
+        chosen = self.save_marked("CHOSEN")
+        self.save_marked("LATER")
+        traces = recording_traces(self, self.client)
+
+        self.service().run(
+            PromptTrialRequest(
+                doi="10.1039/D3MH02090H", property=Property.OVERPOTENTIAL, version=chosen.number
+            )
+        )
+
+        (scope,) = traces.scopes
+        self.assertEqual(scope.metadata["prompt_versions"], {"overpotential": chosen.tag})
+
 
 class TextExtractionGroupingTest(unittest.TestCase):
     def setUp(self):
@@ -174,7 +184,6 @@ class TextExtractionGroupingTest(unittest.TestCase):
         self.workspace = Workspace(
             source_root=source,
             extracted_root=root / "extracted",
-            prompts_dir=root / "prompts",
             ground_truth=None,
             doi_overrides={},
             models=FakeModels(client=None, ocr=ocr),

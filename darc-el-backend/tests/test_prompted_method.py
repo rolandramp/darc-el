@@ -7,16 +7,14 @@ from analysis import (
     PropertyAsker,
     PropertyFinding,
     PropertyValue,
-    load_prompt_sets,
     merge_findings,
 )
 from corpus import Page, RenditionDocument
 from vocabulary import Property, Quantity, Rendition
 
-from tests.fakes import CHAT_PARAMETERS, FakeChatClient, last_passage
-from tests.paths import REPO_ROOT
+from tests.fakes import CHAT_PARAMETERS, FakeChatClient, config_prompt_set_map, last_passage
 
-PROMPT_SETS = load_prompt_sets(REPO_ROOT / "config" / "prompts")
+PROMPT_SETS = config_prompt_set_map()
 DOI = "10.1039/d3mh02090h"
 
 
@@ -66,7 +64,9 @@ def reply_by_page(answers):
 class PromptedMethodTest(unittest.TestCase):
     def run_method(self, answers, *texts, prop=Property.OVERPOTENTIAL):
         client = FakeChatClient(reply_by_page(answers))
-        method = PromptedMethod(PropertyAsker(client, "m", **CHAT_PARAMETERS, retries=0), StubRenditions(*texts))
+        method = PromptedMethod(
+            PropertyAsker(client, "m", **CHAT_PARAMETERS, retries=0), StubRenditions(*texts)
+        )
         result = method.find(DOI, Rendition.OCR, PROMPT_SETS[prop])
         return result.finding, result.pages
 

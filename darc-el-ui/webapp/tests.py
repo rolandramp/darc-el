@@ -59,11 +59,17 @@ FINDING = {
 
 
 class FakeBackend:
-    """Stands in for httpx.Client; answers by method and path."""
+    """Stands in for httpx.Client; answers by method and path.
 
-    def __init__(self, routes, calls):
+    A route answers (status, body): a dict as JSON, a str as text, or an httpx.Response as it
+    is. Every request is recorded in `calls` as (method, path, json), and with all its keyword
+    arguments in `requests`.
+    """
+
+    def __init__(self, routes, calls, requests=None):
         self.routes = routes
         self.calls = calls
+        self.requests = requests if requests is not None else []
 
     def __call__(self, timeout=None):
         return self
@@ -77,7 +83,10 @@ class FakeBackend:
     def request(self, method, url, **kwargs):
         path = httpx.URL(url).raw_path.decode()
         self.calls.append((method, path, kwargs.get("json")))
+        self.requests.append((method, path, kwargs))
         status, body = self.routes.get((method, path.split("?")[0]), (404, {"detail": "nope"}))
+        if isinstance(body, httpx.Response):
+            return body
         if isinstance(body, str):
             return httpx.Response(status, text=body, request=httpx.Request(method, url))
         return httpx.Response(status, json=body, request=httpx.Request(method, url))
@@ -226,10 +235,20 @@ class AnalysisPageTest(SimpleTestCase):
 
     def test_benchmark_groups_are_labelled_by_all_their_dimensions(self):
         new = {
-            **ROW, "model": "ministral", "temperature": 0.0, "max_tokens": 2048,
-            "top_p": None, "reasoning_effort": "high",
+            **ROW,
+            "model": "ministral",
+            "temperature": 0.0,
+            "max_tokens": 2048,
+            "top_p": None,
+            "reasoning_effort": "high",
         }
-        old = {**ROW, "run_id": "run0", "model": "ministral", "temperature": None, "max_tokens": None}
+        old = {
+            **ROW,
+            "run_id": "run0",
+            "model": "ministral",
+            "temperature": None,
+            "max_tokens": None,
+        }
         self.backend({("POST", "/benchmark"): (200, {**REPORT, "rows": [new, old]})})
         response = self.client.post(
             reverse("analysis"), {"action": "benchmark", "run_ids": ["run1", "run0"]}
@@ -408,7 +427,10 @@ class DocumentPageTest(SimpleTestCase):
         routes = {
             ("GET", "/documents"): (200, {"documents": documents, "count": 2, "index_error": None}),
             ("GET", "/extract/status"): (200, {"state": "idle", "message": "No extraction."}),
-            ("GET", "/renditions/index/status"): (200, {"state": "idle", "message": "No Indexing."}),
+            ("GET", "/renditions/index/status"): (
+                200,
+                {"state": "idle", "message": "No Indexing."},
+            ),
             ("GET", "/pipeline/status"): (200, {"state": "idle"}),
             ("GET", "/analysis/status"): (200, {"state": "idle"}),
             ("POST", "/extract/batch"): (202, {"status": "started"}),
@@ -426,7 +448,12 @@ class DocumentPageTest(SimpleTestCase):
             ),
             ("DELETE", f"/documents/{DOI_A}"): (
                 200,
-                {"doi": DOI_A, "renditions_removed": ["pypdf"], "chunks_removed": 3, "chunk_error": None},
+                {
+                    "doi": DOI_A,
+                    "renditions_removed": ["pypdf"],
+                    "chunks_removed": 3,
+                    "chunk_error": None,
+                },
             ),
             ("GET", f"/documents/{DOI_A}/renditions/ocr"): (200, "# Page text\n\n## Page 1\n"),
             ("GET", "/ground-truth"): (200, GROUND_TRUTH_STATUS),
@@ -735,8 +762,17 @@ def fake_backend(handler):
     return patch.object(httpx, "Client", client)
 
 
-def backend_row(name, state="up", profile=None, detail="HTTP 200", version=None, url="http://svc/health"):
-    return {"name": name, "url": url, "profile": profile, "state": state, "detail": detail, "version": version}
+def backend_row(
+    name, state="up", profile=None, detail="HTTP 200", version=None, url="http://svc/health"
+):
+    return {
+        "name": name,
+        "url": url,
+        "profile": profile,
+        "state": state,
+        "detail": detail,
+        "version": version,
+    }
 
 
 def backend_answers(services=None, llm_status=None, fail=None):
@@ -761,9 +797,16 @@ BACKEND_SERVICES = [
     backend_row("Backend API", detail="Serving this request", version="9.8.7", url=None),
     backend_row("Neo4j Knowledge Graph", version="5.26.0"),
     backend_row("Embedding Server (llama.cpp)", state="unreachable", detail="refused"),
-    backend_row("Chat LLM (llama.cpp)", state="loading", profile="llamacpp", detail="Loading model"),
+    backend_row(
+        "Chat LLM (llama.cpp)", state="loading", profile="llamacpp", detail="Loading model"
+    ),
     backend_row("OCR Server (llama.cpp)", profile="ocr", version="b6123"),
-    backend_row("Ollama", state="not running", profile="ollama", detail="Optional; start with --profile ollama"),
+    backend_row(
+        "Ollama",
+        state="not running",
+        profile="ollama",
+        detail="Optional; start with --profile ollama",
+    ),
     backend_row("Chat LLM (Strata)", profile="strata"),
     backend_row("Langfuse (tracing)", profile="langfuse", version="3.2.1"),
 ]
@@ -858,7 +901,9 @@ class DocumentServiceHealthTest(SimpleTestCase):
 
         result = self.service_health(fail=refused)
         for key in ("ocr", "embed", "neo4j"):
-            self.assertIn("is unknown: Backend unreachable", document_views._unavailable(result, key))
+            self.assertIn(
+                "is unknown: Backend unreachable", document_views._unavailable(result, key)
+            )
 
 
 class MonitorPageTest(SimpleTestCase):
@@ -905,7 +950,7 @@ class VersionDisplayTest(SimpleTestCase):
 
 PROMPT_SET = {
     "property": "stability",
-    "version": 2,
+    "version": 1,
     "instructions": "Report how long the catalyst keeps its performance.",
     "examples": [
         {
@@ -931,14 +976,58 @@ PROMPT_SET = {
     ],
     "retrieval_queries": ["stability test hours"],
 }
-PROMPT_FILE = {
+# The latest Prompt Set Version of stability, as GET /prompt-sets/stability answers it.
+PROMPT_VERSION = {
     "property": "stability",
-    "revision": "rev1",
-    "version_tag": "v2+aaa",
-    "error": None,
-    "text": "# v2: notes\nproperty: stability\n",
+    "number": 3,
+    "tag": "v3+ccc",
+    "fingerprint": "ccc",
+    "created_at": "2026-12-19T14:05:00+00:00",
+    "note": "tighter wording",
+    "text": "# notes\nproperty: stability\n",
     "prompt_set": PROMPT_SET,
 }
+OLD_VERSION = PROMPT_VERSION | {
+    "number": 1,
+    "tag": "v1+aaa",
+    "fingerprint": "aaa",
+    "created_at": "2026-12-01T09:00:00+00:00",
+    "note": "seeded from config/prompts/stability.yaml",
+    "text": "# old wording\nproperty: stability\n",
+}
+HISTORY = {
+    "property": "stability",
+    "versions": [
+        {
+            k: PROMPT_VERSION[k]
+            for k in ("property", "number", "tag", "fingerprint", "created_at", "note")
+        },
+        {
+            "property": "stability",
+            "number": 2,
+            "tag": "v2+bbb",
+            "fingerprint": "bbb",
+            "created_at": "2026-12-10T11:30:00+00:00",
+            "note": None,
+        },
+        {
+            k: OLD_VERSION[k]
+            for k in ("property", "number", "tag", "fingerprint", "created_at", "note")
+        },
+    ],
+}
+NEO4J_DOWN = (503, {"detail": "Neo4j cannot be reached: connection refused"})
+
+
+def yaml_response(body: bytes, file_name: str, content_type: str) -> httpx.Response:
+    return httpx.Response(
+        200,
+        content=body,
+        headers={
+            "content-type": content_type,
+            "content-disposition": f'attachment; filename="{file_name}"',
+        },
+    )
 
 
 class PromptsPageTest(SimpleTestCase):
@@ -950,36 +1039,53 @@ class PromptsPageTest(SimpleTestCase):
                     "prompt_sets": [
                         {
                             "property": "stability",
-                            "revision": "rev1",
-                            "version": 2,
-                            "version_tag": "v2+aaa",
+                            "number": 3,
+                            "tag": "v3+ccc",
+                            "fingerprint": "ccc",
+                            "created_at": "2026-12-19T14:05:00+00:00",
+                            "note": "tighter wording",
                             "examples": 1,
                             "retrieval_queries": 1,
                             "error": None,
                         },
-                        {"property": "overpotential", "error": "version: must be >= 1"},
+                        {
+                            "property": "overpotential",
+                            "number": None,
+                            "tag": None,
+                            "error": "no Prompt Set for overpotential",
+                        },
                     ]
                 },
             ),
-            ("GET", "/prompt-sets/stability"): (200, PROMPT_FILE),
+            ("GET", "/prompt-sets/stability"): (200, PROMPT_VERSION),
+            ("GET", "/prompt-sets/stability/versions"): (200, HISTORY),
+            ("GET", "/prompt-sets/stability/versions/1"): (200, OLD_VERSION),
             ("PUT", "/prompt-sets/stability"): (
                 200,
-                PROMPT_FILE | {"version_tag": "v2+bbb", "previous_version_tag": "v2+aaa"},
+                PROMPT_VERSION
+                | {"number": 4, "tag": "v4+ddd", "created": True, "previous_tag": "v3+ccc"},
             ),
         }
         routes.update(overrides or {})
         self.calls = []
-        target = patch.object(analysis_views.httpx, "Client", FakeBackend(routes, self.calls))
+        self.requests = []
+        fake = FakeBackend(routes, self.calls, self.requests)
+        target = patch.object(analysis_views.httpx, "Client", fake)
         target.start()
         self.addCleanup(target.stop)
 
-    def test_list(self):
+    def test_list_shows_number_tag_and_time(self):
         self.backend()
         response = self.client.get(reverse("prompts"))
-        self.assertContains(response, "v2+aaa")
+        self.assertContains(response, "v3+ccc")
+        self.assertContains(response, "2026-12-19 14:05")
+        self.assertContains(response, "tighter wording")
         self.assertContains(response, "Stability")
-        self.assertContains(response, "version: must be &gt;= 1")
+        self.assertContains(response, "no Prompt Set for overpotential")
         self.assertContains(response, reverse("prompt_set", args=["stability"]))
+        self.assertContains(response, reverse("prompt_sets_zip"))
+        self.assertContains(response, reverse("prompt_sets_upload"))
+        self.assertNotContains(response, "config/prompts")
 
     def test_view_shows_fields(self):
         self.backend()
@@ -990,50 +1096,486 @@ class PromptsPageTest(SimpleTestCase):
         self.assertContains(response, "constructed")
         self.assertNotContains(response, "<textarea")
 
-    def test_edit_shows_whole_file(self):
+    def test_edit_carries_the_loaded_version_and_a_note(self):
         self.backend()
         response = self.client.get(reverse("prompt_set", args=["stability"]) + "?edit=1")
         self.assertContains(response, "<textarea")
-        self.assertContains(response, "# v2: notes")
-        self.assertContains(response, 'name="base_revision" value="rev1"')
+        self.assertContains(response, "# notes")
+        self.assertContains(response, 'name="base_version" value="3"')
+        self.assertContains(response, 'name="note"')
+        self.assertNotContains(response, "Raise <code>version</code>")
 
-    def test_invalid_file_opens_in_editor(self):
-        broken = PROMPT_FILE | {"prompt_set": None, "version_tag": None, "error": "bad yaml"}
-        self.backend({("GET", "/prompt-sets/stability"): (200, broken)})
-        response = self.client.get(reverse("prompt_set", args=["stability"]))
-        self.assertContains(response, "bad yaml")
-        self.assertContains(response, "<textarea")
-
-    def test_save_sends_text_and_revision(self):
+    def test_save_sends_text_base_version_and_note(self):
         self.backend()
         response = self.client.post(
             reverse("prompt_set", args=["stability"]),
-            {"text": "new text", "base_revision": "rev1"},
+            {"text": "new text", "base_version": "3", "note": "shorter"},
             follow=True,
         )
         self.assertIn(
-            ("PUT", "/prompt-sets/stability", {"text": "new text", "base_revision": "rev1"}),
+            (
+                "PUT",
+                "/prompt-sets/stability",
+                {"text": "new text", "base_version": 3, "note": "shorter"},
+            ),
             self.calls,
         )
-        self.assertContains(response, "v2+aaa → v2+bbb")
+        self.assertContains(response, "v3+ccc → v4+ddd")
 
-    def test_refused_save_keeps_text(self):
+    def test_save_without_note_sends_none(self):
+        self.backend()
+        self.client.post(
+            reverse("prompt_set", args=["stability"]), {"text": "t", "base_version": "3"}
+        )
+        self.assertIn(
+            ("PUT", "/prompt-sets/stability", {"text": "t", "base_version": 3, "note": None}),
+            self.calls,
+        )
+
+    def test_unchanged_save_says_nothing_was_created(self):
         self.backend(
-            {("PUT", "/prompt-sets/stability"): (409, {"detail": "stability.yaml changed"})}
+            {
+                ("PUT", "/prompt-sets/stability"): (
+                    200,
+                    PROMPT_VERSION | {"created": False, "previous_tag": "v3+ccc"},
+                )
+            }
         )
         response = self.client.post(
             reverse("prompt_set", args=["stability"]),
-            {"text": "my edit", "base_revision": "rev1"},
+            {"text": "# notes\nproperty: stability\n", "base_version": "3"},
+            follow=True,
+        )
+        self.assertContains(response, "No change")
+        self.assertContains(response, "v3+ccc")
+
+    def test_stale_save_says_a_newer_version_exists(self):
+        self.backend(
+            {("PUT", "/prompt-sets/stability"): (409, {"detail": "version 4 is newer than 3"})}
+        )
+        response = self.client.post(
+            reverse("prompt_set", args=["stability"]),
+            {"text": "my edit", "base_version": "3", "note": "why"},
         )
         self.assertContains(response, "my edit")
-        self.assertContains(response, "stability.yaml changed")
-        self.assertContains(response, "reload the current file")
-        self.assertContains(response, 'name="base_revision" value="rev1"')
+        self.assertContains(response, "A newer version exists")
+        self.assertContains(response, "reload")
+        self.assertContains(response, 'name="base_version" value="3"')
+        self.assertContains(response, 'value="why"')
+        self.assertContains(response, "<code>bbb</code>")  # the history is still shown
+
+    def test_invalid_save_keeps_text_and_shows_why(self):
+        self.backend(
+            {("PUT", "/prompt-sets/stability"): (400, {"detail": "instructions: field required"})}
+        )
+        response = self.client.post(
+            reverse("prompt_set", args=["stability"]),
+            {"text": "my edit", "base_version": "3"},
+        )
+        self.assertContains(response, "my edit")
+        self.assertContains(response, "instructions: field required")
+        self.assertNotContains(response, "A newer version exists")
+
+    def test_property_without_a_prompt_set_opens_an_empty_editor(self):
+        self.backend({("GET", "/prompt-sets/stability"): (404, {"detail": "no Prompt Set"})})
+        response = self.client.get(reverse("prompt_set", args=["stability"]))
+        self.assertContains(response, "<textarea")
+        self.assertContains(response, 'name="base_version" value="0"')
+
+    def test_neo4j_down_on_the_list(self):
+        self.backend({("GET", "/prompt-sets"): NEO4J_DOWN})
+        response = self.client.get(reverse("prompts"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Neo4j is unreachable")
+        self.assertNotContains(response, "Traceback")
+
+    def test_neo4j_down_on_a_prompt_set(self):
+        self.backend(
+            {
+                ("GET", "/prompt-sets/stability"): NEO4J_DOWN,
+                ("GET", "/prompt-sets/stability/versions"): NEO4J_DOWN,
+            }
+        )
+        response = self.client.get(reverse("prompt_set", args=["stability"]))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Neo4j is unreachable")
+        self.assertNotContains(response, "<textarea")
+
+    def test_neo4j_down_on_save_keeps_text(self):
+        self.backend({("PUT", "/prompt-sets/stability"): NEO4J_DOWN})
+        response = self.client.post(
+            reverse("prompt_set", args=["stability"]),
+            {"text": "my edit", "base_version": "3"},
+        )
+        self.assertContains(response, "my edit")
+        self.assertContains(response, "Neo4j is unreachable")
+
+    def test_history_lists_every_version_with_its_actions(self):
+        self.backend()
+        response = self.client.get(reverse("prompt_set", args=["stability"]))
+        content = response.content.decode()
+        for number, fingerprint in ((3, "ccc"), (2, "bbb"), (1, "aaa")):
+            self.assertIn(f"<code>{fingerprint}</code>", content)
+            self.assertIn(reverse("prompt_set_version", args=["stability", number]), content)
+            self.assertIn(
+                reverse("prompt_set_download", args=["stability"]) + f"?version={number}", content
+            )
+        self.assertContains(response, "2026-12-10 11:30")
+        self.assertContains(response, "seeded from config/prompts/stability.yaml")
+        # The latest version is live already; the older ones can be restored.
+        self.assertNotIn(reverse("prompt_set_restore", args=["stability", 3]), content)
+        self.assertIn(reverse("prompt_set_restore", args=["stability", 2]), content)
+        self.assertIn(reverse("prompt_set_restore", args=["stability", 1]), content)
+
+    def test_history_error_does_not_hide_the_prompt_set(self):
+        self.backend({("GET", "/prompt-sets/stability/versions"): NEO4J_DOWN})
+        response = self.client.get(reverse("prompt_set", args=["stability"]))
+        self.assertContains(response, "Report how long the catalyst")
+        self.assertContains(response, "Neo4j is unreachable")
+
+    def test_old_version_is_read_only_and_offers_restore(self):
+        self.backend()
+        response = self.client.get(reverse("prompt_set_version", args=["stability", 1]))
+        self.assertContains(response, "read-only")
+        self.assertContains(response, "# old wording")
+        self.assertContains(response, "v1+aaa")
+        self.assertNotContains(response, "<textarea")
+        self.assertNotContains(response, "?edit=1")
+        self.assertContains(response, reverse("prompt_set_restore", args=["stability", 1]))
+        self.assertContains(response, 'name="base_version" value="3"')
+
+    def test_missing_version_shows_the_backend_error(self):
+        self.backend()
+        response = self.client.get(reverse("prompt_set_version", args=["stability", 9]))
+        self.assertContains(response, "nope")
+        self.assertNotContains(response, "read-only")
+
+    def test_restore_posts_the_note_and_the_latest_number(self):
+        self.backend(
+            {
+                ("POST", "/prompt-sets/stability/versions/1/restore"): (
+                    200,
+                    OLD_VERSION
+                    | {"number": 4, "tag": "v4+aaa", "created": True, "previous_tag": "v3+ccc"},
+                )
+            }
+        )
+        response = self.client.post(
+            reverse("prompt_set_restore", args=["stability", 1]),
+            {"base_version": "3", "note": "back to the old wording"},
+            follow=True,
+        )
+        self.assertIn(
+            (
+                "POST",
+                "/prompt-sets/stability/versions/1/restore",
+                {"base_version": 3, "note": "back to the old wording"},
+            ),
+            self.calls,
+        )
+        self.assertRedirects(response, reverse("prompt_set", args=["stability"]))
+        self.assertContains(response, "Restored version 1 as version 4")
+
+    def test_restore_without_a_note_lets_the_backend_write_one(self):
+        self.backend(
+            {
+                ("POST", "/prompt-sets/stability/versions/2/restore"): (
+                    200,
+                    PROMPT_VERSION | {"number": 4, "created": True, "previous_tag": "v3+ccc"},
+                )
+            }
+        )
+        self.client.post(
+            reverse("prompt_set_restore", args=["stability", 2]), {"base_version": "3"}
+        )
+        self.assertIn(
+            ("POST", "/prompt-sets/stability/versions/2/restore", {"base_version": 3}),
+            self.calls,
+        )
+
+    def test_stale_restore_says_a_newer_version_exists(self):
+        self.backend(
+            {
+                ("POST", "/prompt-sets/stability/versions/1/restore"): (
+                    409,
+                    {"detail": "version 4 is newer than 3"},
+                )
+            }
+        )
+        response = self.client.post(
+            reverse("prompt_set_restore", args=["stability", 1]),
+            {"base_version": "3"},
+            follow=True,
+        )
+        self.assertContains(response, "A newer version exists")
+        self.assertContains(response, "Not restored")
+
+    def test_restore_with_neo4j_down(self):
+        self.backend({("POST", "/prompt-sets/stability/versions/1/restore"): NEO4J_DOWN})
+        response = self.client.post(
+            reverse("prompt_set_restore", args=["stability", 1]),
+            {"base_version": "3"},
+            follow=True,
+        )
+        self.assertContains(response, "Neo4j is unreachable")
+
+    def test_restore_needs_post(self):
+        self.backend()
+        response = self.client.get(reverse("prompt_set_restore", args=["stability", 1]))
+        self.assertEqual(response.status_code, 405)
+
+    def test_download_passes_the_yaml_through_with_its_file_name(self):
+        body = "# old wording\nproperty: stability\n".encode()
+        self.backend(
+            {
+                ("GET", "/prompt-sets/stability/download"): (
+                    200,
+                    yaml_response(body, "stability.yaml", "text/yaml; charset=utf-8"),
+                )
+            }
+        )
+        response = self.client.get(
+            reverse("prompt_set_download", args=["stability"]) + "?version=1"
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.content, body)
+        self.assertEqual(response["Content-Type"], "text/yaml; charset=utf-8")
+        self.assertEqual(response["Content-Disposition"], 'attachment; filename="stability.yaml"')
+        method, path, kwargs = self.requests[-1]
+        self.assertEqual((method, path), ("GET", "/prompt-sets/stability/download"))
+        self.assertEqual(kwargs.get("params"), {"version": 1})
+
+    def test_download_of_the_latest_sends_no_version(self):
+        self.backend(
+            {
+                ("GET", "/prompt-sets/stability/download"): (
+                    200,
+                    yaml_response(b"x", "stability.yaml", "text/yaml"),
+                )
+            }
+        )
+        self.client.get(reverse("prompt_set_download", args=["stability"]))
+        self.assertEqual(self.requests[-1][2].get("params"), {})
+
+    def test_download_with_neo4j_down_says_so_on_the_page(self):
+        self.backend({("GET", "/prompt-sets/stability/download"): NEO4J_DOWN})
+        response = self.client.get(reverse("prompt_set_download", args=["stability"]), follow=True)
+        self.assertRedirects(response, reverse("prompt_set", args=["stability"]))
+        self.assertContains(response, "Neo4j is unreachable")
+
+    def test_zip_download_passes_through_with_its_file_name(self):
+        self.backend(
+            {
+                ("GET", "/prompt-sets/download.zip"): (
+                    200,
+                    yaml_response(b"PK\x03\x04zip", "prompt-sets.zip", "application/zip"),
+                )
+            }
+        )
+        response = self.client.get(reverse("prompt_sets_zip"))
+        self.assertEqual(response.content, b"PK\x03\x04zip")
+        self.assertEqual(response["Content-Type"], "application/zip")
+        self.assertEqual(response["Content-Disposition"], 'attachment; filename="prompt-sets.zip"')
+
+    def test_upload_forwards_the_file_and_note(self):
+        self.backend(
+            {
+                ("POST", "/prompt-sets/stability/upload"): (
+                    200,
+                    PROMPT_VERSION
+                    | {"number": 4, "tag": "v4+eee", "created": True, "previous_tag": "v3+ccc"},
+                )
+            }
+        )
+        upload = SimpleUploadedFile("stability.yaml", b"property: stability\n", "text/yaml")
+        response = self.client.post(
+            reverse("prompt_set_upload", args=["stability"]),
+            {"file": upload, "note": "from my laptop"},
+            follow=True,
+        )
+        method, path, kwargs = next(r for r in self.requests if r[0] == "POST")
+        self.assertEqual(path, "/prompt-sets/stability/upload")
+        name, content, _ = kwargs["files"]["file"]
+        self.assertEqual((name, content), ("stability.yaml", b"property: stability\n"))
+        self.assertEqual(kwargs["data"], {"note": "from my laptop"})
+        self.assertContains(response, "v3+ccc → v4+eee")
+
+    def test_refused_upload_shows_why(self):
+        self.backend(
+            {
+                ("POST", "/prompt-sets/stability/upload"): (
+                    400,
+                    {"detail": "property: expected stability"},
+                )
+            }
+        )
+        upload = SimpleUploadedFile("stability.yaml", b"property: colour\n", "text/yaml")
+        response = self.client.post(
+            reverse("prompt_set_upload", args=["stability"]), {"file": upload}, follow=True
+        )
+        self.assertContains(response, "property: expected stability")
+        self.assertEqual(self.requests[0][2]["data"], {})
+
+    def test_upload_without_a_file(self):
+        self.backend()
+        response = self.client.post(
+            reverse("prompt_set_upload", args=["stability"]), {}, follow=True
+        )
+        self.assertContains(response, "No file")
+        self.assertNotIn("POST", [method for method, _, _ in self.calls])
+
+    def test_zip_upload_forwards_and_shows_results_per_property(self):
+        self.backend(
+            {
+                ("POST", "/prompt-sets/upload.zip"): (
+                    200,
+                    {
+                        "results": [
+                            {
+                                "property": "stability",
+                                "number": 4,
+                                "tag": "v4+eee",
+                                "created": True,
+                            },
+                            {
+                                "property": "overpotential",
+                                "number": 2,
+                                "tag": "v2+fff",
+                                "created": False,
+                            },
+                        ]
+                    },
+                )
+            }
+        )
+        upload = SimpleUploadedFile("sets.zip", b"PK\x03\x04", "application/zip")
+        response = self.client.post(reverse("prompt_sets_upload"), {"file": upload, "note": "bulk"})
+        method, path, kwargs = next(r for r in self.requests if r[0] == "POST")
+        self.assertEqual(path, "/prompt-sets/upload.zip")
+        self.assertEqual(kwargs["files"]["file"][:2], ("sets.zip", b"PK\x03\x04"))
+        self.assertEqual(kwargs["data"], {"note": "bulk"})
+        self.assertContains(response, "v4+eee")
+        self.assertContains(response, "new version")
+        self.assertContains(response, "unchanged")
+        # The list below shows the Prompt Sets as they are after the upload.
+        self.assertContains(response, "v3+ccc")
+
+    def test_rejected_zip_lists_every_bad_file(self):
+        self.backend(
+            {
+                ("POST", "/prompt-sets/upload.zip"): (
+                    400,
+                    {
+                        "detail": "the zip has bad entries",
+                        "errors": [
+                            {"file": "colour.yaml", "error": "not a Property"},
+                            {"file": "stability.yaml", "error": "instructions: field required"},
+                        ],
+                    },
+                )
+            }
+        )
+        upload = SimpleUploadedFile("sets.zip", b"PK", "application/zip")
+        response = self.client.post(reverse("prompt_sets_upload"), {"file": upload})
+        self.assertContains(response, "nothing was written")
+        self.assertContains(response, "the zip has bad entries")
+        self.assertContains(response, "colour.yaml")
+        self.assertContains(response, "instructions: field required")
+
+    def test_zip_upload_with_neo4j_down(self):
+        self.backend({("POST", "/prompt-sets/upload.zip"): NEO4J_DOWN})
+        upload = SimpleUploadedFile("sets.zip", b"PK", "application/zip")
+        response = self.client.post(reverse("prompt_sets_upload"), {"file": upload})
+        self.assertContains(response, "Neo4j is unreachable")
+
+    TRIAL_RESULT = {
+        "doi": "10.1/a",
+        "property": "stability",
+        "method": "prompted",
+        "rendition": "ocr",
+        "model": "ministral",
+        "prompt_version": "v1+aaa",
+        "finding": {
+            "doi": "10.1/a",
+            "property": "stability",
+            "reported": True,
+            "values": [
+                {
+                    "quantity": "duration_h",
+                    "value": 120.0,
+                    "unit": "h",
+                    "material": "CoP",
+                    "conditions": None,
+                    "evidence": {"quote": "stable for 120 h", "page": 4, "verified": True},
+                }
+            ],
+            "statement": None,
+        },
+        "expected": {
+            "doi": "10.1/a",
+            "property": "stability",
+            "known": True,
+            "reported": True,
+            "values": {"duration_h": [120.0]},
+        },
+        "used_as_example": False,
+        "pages": [],
+    }
+
+    def test_trial_offers_every_version_and_defaults_to_the_latest(self):
+        self.backend()
+        response = self.client.get(reverse("prompt_set", args=["stability"]))
+        self.assertContains(response, reverse("prompt_set_trial", args=["stability"]))
+        self.assertContains(response, '<option value="">Latest (version 3)</option>', html=True)
+        for number in (3, 2, 1):
+            self.assertContains(response, f'<option value="{number}">', count=1)
+
+    def test_trial_of_an_older_version_sends_its_number(self):
+        self.backend({("POST", "/analysis/trial"): (200, self.TRIAL_RESULT)})
+        response = self.client.post(
+            reverse("prompt_set_trial", args=["stability"]),
+            {"doi": " 10.1/a ", "version": "1", "rendition": "ocr", "method": "prompted"},
+        )
+        self.assertIn(
+            (
+                "POST",
+                "/analysis/trial",
+                {
+                    "doi": "10.1/a",
+                    "property": "stability",
+                    "rendition": "ocr",
+                    "method": "prompted",
+                    "version": 1,
+                },
+            ),
+            self.calls,
+        )
+        self.assertContains(response, "v1+aaa")
+        self.assertContains(response, "stable for 120 h")
+        self.assertContains(response, "duration_h 120.0")
+        self.assertContains(response, '<option value="1" selected>', count=1)
+
+    def test_trial_of_the_latest_sends_no_version(self):
+        self.backend({("POST", "/analysis/trial"): (200, self.TRIAL_RESULT)})
+        self.client.post(
+            reverse("prompt_set_trial", args=["stability"]),
+            {"doi": "10.1/a", "version": "", "rendition": "pypdf", "method": "retrieval"},
+        )
+        sent = next(body for method, _, body in self.calls if method == "POST")
+        self.assertNotIn("version", sent)
+        self.assertEqual((sent["rendition"], sent["method"]), ("pypdf", "retrieval"))
+
+    def test_failed_trial_shows_why(self):
+        self.backend({("POST", "/analysis/trial"): NEO4J_DOWN})
+        response = self.client.post(
+            reverse("prompt_set_trial", args=["stability"]),
+            {"doi": "10.1/a", "version": "", "rendition": "ocr", "method": "prompted"},
+        )
+        self.assertContains(response, "Neo4j is unreachable")
+        self.assertContains(response, 'value="10.1/a"')
 
     def test_unknown_property_is_404(self):
         self.backend()
-        response = self.client.get(reverse("prompt_set", args=["colour"]))
-        self.assertEqual(response.status_code, 404)
         response = self.client.get(reverse("prompt_set", args=["colour"]))
         self.assertEqual(response.status_code, 404)
 
@@ -1045,6 +1587,8 @@ CORPUS_RUN = {
     "dois": ["10.1/a", "10.1/b"],
     "not_covered": ["10.1/c"],
 }
+
+
 class AnalysisExportTest(SimpleTestCase):
     def backend(self):
         routes = {("POST", "/corpus/export"): (200, "doi,in_ground_truth\n")}
@@ -1149,7 +1693,8 @@ class DocumentPickerTest(SimpleTestCase):
         with patch.object(analysis_views.httpx, "Client", FakeBackend(routes, [])):
             response = self.client.get(reverse("analysis"))
         self.assertContains(
-            response, 'data-pick="not_analysed" disabled title="The Analysis Runs could not be read"'
+            response,
+            'data-pick="not_analysed" disabled title="The Analysis Runs could not be read"',
         )
 
     def test_rows_show_readiness_per_rendition(self):
@@ -1212,7 +1757,12 @@ class RunsTableTest(SimpleTestCase):
 
     def test_the_runs_table_shows_the_model_parameters(self):
         recorded = scoped_run(
-            "g1", "ground_truth", temperature=0.0, max_tokens=2048, top_p=0.9, reasoning_effort="high"
+            "g1",
+            "ground_truth",
+            temperature=0.0,
+            max_tokens=2048,
+            top_p=0.9,
+            reasoning_effort="high",
         )
         not_sent = scoped_run(
             "c1", "corpus", temperature=None, max_tokens=2048, top_p=None, reasoning_effort=None
@@ -1244,8 +1794,12 @@ class RunsTableTest(SimpleTestCase):
 
     def test_latest_is_per_temperature_and_max_tokens_too(self):
         runs = [
-            scoped_run("g1", "ground_truth", "2026-12-08T10:00:00+00:00", temperature=0.0, max_tokens=2048),
-            scoped_run("g2", "ground_truth", "2026-12-09T10:00:00+00:00", temperature=0.7, max_tokens=2048),
+            scoped_run(
+                "g1", "ground_truth", "2026-12-08T10:00:00+00:00", temperature=0.0, max_tokens=2048
+            ),
+            scoped_run(
+                "g2", "ground_truth", "2026-12-09T10:00:00+00:00", temperature=0.7, max_tokens=2048
+            ),
         ]
         rows = self.page(runs).context["runs_shown"]
         self.assertEqual([row["latest"] for row in rows], [True, True])
@@ -1253,9 +1807,15 @@ class RunsTableTest(SimpleTestCase):
     def test_latest_is_per_top_p_and_reasoning_effort_too(self):
         runs = [
             scoped_run("g1", "ground_truth", "2026-12-08T10:00:00+00:00", max_tokens=2048),
-            scoped_run("g2", "ground_truth", "2026-12-09T10:00:00+00:00", max_tokens=2048, top_p=0.9),
             scoped_run(
-                "g3", "ground_truth", "2026-12-10T10:00:00+00:00", max_tokens=2048, reasoning_effort="high"
+                "g2", "ground_truth", "2026-12-09T10:00:00+00:00", max_tokens=2048, top_p=0.9
+            ),
+            scoped_run(
+                "g3",
+                "ground_truth",
+                "2026-12-10T10:00:00+00:00",
+                max_tokens=2048,
+                reasoning_effort="high",
             ),
         ]
         rows = self.page(runs).context["runs_shown"]
@@ -1341,9 +1901,7 @@ class RunsTableTest(SimpleTestCase):
         self.assertNotIn("/corpus", [path for _, path, _ in self.calls])
 
     def test_not_covered_is_unknown_when_the_corpus_overview_fails(self):
-        response = self.page(
-            [scoped_run("c1", "corpus")], corpus=(502, {"detail": "Neo4j down"})
-        )
+        response = self.page([scoped_run("c1", "corpus")], corpus=(502, {"detail": "Neo4j down"}))
         self.assertContains(
             response,
             '<td class="not-covered" title="GET /corpus: backend returned 502: Neo4j down">?</td>',
@@ -1379,7 +1937,11 @@ class RunsTableTest(SimpleTestCase):
 
 
 CHAT_PARAMETERS = {
-    "temperature": 0.0, "max_tokens": 2048, "use_json_schema": True, "top_p": None, "reasoning_effort": None,
+    "temperature": 0.0,
+    "max_tokens": 2048,
+    "use_json_schema": True,
+    "top_p": None,
+    "reasoning_effort": None,
 }
 OCR_PARAMETERS = {"temperature": 0.0, "max_tokens": 16384, "request_timeout": 600.0}
 REGISTRY = {
@@ -1427,8 +1989,18 @@ LLM_STATUS = {
     },
     "models": {
         "local-chat": {"provider": "local", "role": "chat", "state": "available", "listed": True},
-        "local-embed": {"provider": "local", "role": "embedding", "state": "available", "listed": False},
-        "cloud-chat": {"provider": "cloud", "role": "chat", "state": "not configured", "listed": None},
+        "local-embed": {
+            "provider": "local",
+            "role": "embedding",
+            "state": "available",
+            "listed": False,
+        },
+        "cloud-chat": {
+            "provider": "cloud",
+            "role": "chat",
+            "state": "not configured",
+            "listed": None,
+        },
     },
 }
 
@@ -1449,7 +2021,9 @@ class ModelsPageTest(SimpleTestCase):
         self.addCleanup(target.stop)
 
     def saved_registry(self):
-        puts = [body for method, path, body in self.calls if (method, path) == ("PUT", "/llm/registry")]
+        puts = [
+            body for method, path, body in self.calls if (method, path) == ("PUT", "/llm/registry")
+        ]
         self.assertEqual(len(puts), 1)
         self.assertEqual(puts[0]["base_revision"], "rev1")
         return puts[0]["registry"]
@@ -1469,7 +2043,11 @@ class ModelsPageTest(SimpleTestCase):
 
     def test_save_defaults_sends_the_whole_registry_with_the_revision(self):
         self.backend()
-        self.post(action="save_defaults", default_model="cloud-chat", default_embedding_model="local-embed")
+        self.post(
+            action="save_defaults",
+            default_model="cloud-chat",
+            default_embedding_model="local-embed",
+        )
         saved = self.saved_registry()
         self.assertEqual(saved["default_model"], "cloud-chat")
         self.assertNotIn("default_ocr_model", saved)
@@ -1477,18 +2055,28 @@ class ModelsPageTest(SimpleTestCase):
     def test_add_provider_never_puts_the_key_in_the_registry(self):
         self.backend({("PUT", "/llm/providers/mistral/secret"): (200, REGISTRY_PAYLOAD)})
         response = self.post(
-            action="add_provider", name="Mistral", base_url="https://api.mistral.ai/v1",
-            api_key="sk-secret-1234", requires_key="on",
+            action="add_provider",
+            name="Mistral",
+            base_url="https://api.mistral.ai/v1",
+            api_key="sk-secret-1234",
+            requires_key="on",
         )
         saved = self.saved_registry()
-        self.assertEqual(saved["providers"]["mistral"], {"base_url": "https://api.mistral.ai/v1", "requires_key": True})
+        self.assertEqual(
+            saved["providers"]["mistral"],
+            {"base_url": "https://api.mistral.ai/v1", "requires_key": True},
+        )
         self.assertNotIn("sk-secret-1234", json.dumps(saved))
-        self.assertIn(("PUT", "/llm/providers/mistral/secret", {"api_key": "sk-secret-1234"}), self.calls)
+        self.assertIn(
+            ("PUT", "/llm/providers/mistral/secret", {"api_key": "sk-secret-1234"}), self.calls
+        )
         self.assertContains(response, "Added the Provider mistral.")
 
     def test_a_key_in_the_env_var_field_is_refused_before_sending(self):
         self.backend()
-        response = self.post(action="add_provider", name="x", base_url="http://x", env_var="sk-123 456")
+        response = self.post(
+            action="add_provider", name="x", base_url="http://x", env_var="sk-123 456"
+        )
         self.assertContains(response, "must be a name like OPENAI_API_KEY")
         self.assertFalse(any(method == "PUT" for method, _, _ in self.calls))
 
@@ -1502,13 +2090,22 @@ class ModelsPageTest(SimpleTestCase):
     def test_add_listed_and_typed_models_with_a_role(self):
         self.backend()
         self.post(
-            action="add_models", provider="local", listed=["fresh-model"], manual="typed-one, typed-two",
-            role="chat", temperature="0", max_tokens="2048", use_json_schema="on",
-            top_p_not_sent="on", reasoning_effort="",
+            action="add_models",
+            provider="local",
+            listed=["fresh-model"],
+            manual="typed-one, typed-two",
+            role="chat",
+            temperature="0",
+            max_tokens="2048",
+            use_json_schema="on",
+            top_p_not_sent="on",
+            reasoning_effort="",
         )
         models = self.saved_registry()["models"]
         for name in ("fresh-model", "typed-one", "typed-two"):
-            self.assertEqual(models[name], {"provider": "local", "role": "chat", "parameters": CHAT_PARAMETERS})
+            self.assertEqual(
+                models[name], {"provider": "local", "role": "chat", "parameters": CHAT_PARAMETERS}
+            )
 
     def test_each_model_shows_the_parameters_of_its_role(self):
         self.backend()
@@ -1518,46 +2115,82 @@ class ModelsPageTest(SimpleTestCase):
         self.assertContains(response, 'name="request_timeout" value="600.0"')
         self.assertContains(response, 'name="use_json_schema" checked')
         # local-embed's form sends no parameters: its fields are hidden and disabled
-        embed_form = response.content.decode().split('name="model" value="local-embed"')[1].split("</form>")[0]
-        self.assertRegex(embed_form, r'<input[^>]*name="temperature"[^>]*min="0" max="2" step="any" disabled>')
+        embed_form = (
+            response.content.decode()
+            .split('name="model" value="local-embed"')[1]
+            .split("</form>")[0]
+        )
+        self.assertRegex(
+            embed_form, r'<input[^>]*name="temperature"[^>]*min="0" max="2" step="any" disabled>'
+        )
         self.assertNotIn('name="temperature" value', embed_form)
 
     def test_edit_a_chat_models_parameters(self):
         self.backend()
         response = self.post(
-            action="save_model", model="cloud-chat", role="chat",
-            temperature="0.7", max_tokens="8192", request_timeout="99",
+            action="save_model",
+            model="cloud-chat",
+            role="chat",
+            temperature="0.7",
+            max_tokens="8192",
+            request_timeout="99",
         )
         self.assertEqual(
             self.saved_registry()["models"]["cloud-chat"],
-            {"provider": "cloud", "role": "chat",
-             "parameters": {"temperature": 0.7, "max_tokens": 8192, "use_json_schema": False}},
+            {
+                "provider": "cloud",
+                "role": "chat",
+                "parameters": {"temperature": 0.7, "max_tokens": 8192, "use_json_schema": False},
+            },
         )
         self.assertContains(response, "Saved cloud-chat")
 
     def test_a_chat_model_saves_top_p_and_reasoning_effort(self):
         self.backend()
         self.post(
-            action="save_model", model="cloud-chat", role="chat",
-            temperature="0.7", max_tokens="8192", top_p="0.9", reasoning_effort="high",
+            action="save_model",
+            model="cloud-chat",
+            role="chat",
+            temperature="0.7",
+            max_tokens="8192",
+            top_p="0.9",
+            reasoning_effort="high",
         )
         self.assertEqual(
             self.saved_registry()["models"]["cloud-chat"]["parameters"],
-            {"temperature": 0.7, "max_tokens": 8192, "use_json_schema": False,
-             "top_p": 0.9, "reasoning_effort": "high"},
+            {
+                "temperature": 0.7,
+                "max_tokens": 8192,
+                "use_json_schema": False,
+                "top_p": 0.9,
+                "reasoning_effort": "high",
+            },
         )
 
     def test_not_sent_saves_null(self):
         self.backend()
         self.post(
-            action="save_model", model="cloud-chat", role="chat",
-            temperature="", temperature_not_sent="on", max_tokens="8192", max_tokens_not_sent="on",
-            top_p="", top_p_not_sent="on", reasoning_effort="", use_json_schema="on",
+            action="save_model",
+            model="cloud-chat",
+            role="chat",
+            temperature="",
+            temperature_not_sent="on",
+            max_tokens="8192",
+            max_tokens_not_sent="on",
+            top_p="",
+            top_p_not_sent="on",
+            reasoning_effort="",
+            use_json_schema="on",
         )
         self.assertEqual(
             self.saved_registry()["models"]["cloud-chat"]["parameters"],
-            {"temperature": None, "max_tokens": 8192, "use_json_schema": True,
-             "top_p": None, "reasoning_effort": None},
+            {
+                "temperature": None,
+                "max_tokens": 8192,
+                "use_json_schema": True,
+                "top_p": None,
+                "reasoning_effort": None,
+            },
         )
 
     def page_with(self, **models):
@@ -1572,10 +2205,20 @@ class ModelsPageTest(SimpleTestCase):
         return page.split(f'name="model" value="{name}"')[1].split("</form>")[0]
 
     def test_a_chat_models_form_shows_its_values_and_not_sent_choices(self):
-        page = self.page_with(**{"cloud-chat": {
-            "provider": "cloud", "role": "chat",
-            "parameters": {**CHAT_PARAMETERS, "temperature": None, "top_p": 0.9, "reasoning_effort": "high"},
-        }})
+        page = self.page_with(
+            **{
+                "cloud-chat": {
+                    "provider": "cloud",
+                    "role": "chat",
+                    "parameters": {
+                        **CHAT_PARAMETERS,
+                        "temperature": None,
+                        "top_p": 0.9,
+                        "reasoning_effort": "high",
+                    },
+                }
+            }
+        )
         form = self.model_form(page, "cloud-chat")
         self.assertRegex(form, r'name="temperature_not_sent" checked')
         self.assertNotRegex(form, r'name="temperature" value')
@@ -1600,7 +2243,9 @@ class ModelsPageTest(SimpleTestCase):
         page = self.page_with()
         # local-ocr's chat-only fields are hidden and disabled until its role is changed to chat
         ocr_form = self.model_form(page, "local-ocr")
-        self.assertRegex(ocr_form, r'<input type="checkbox" name="top_p_not_sent" checked disabled>')
+        self.assertRegex(
+            ocr_form, r'<input type="checkbox" name="top_p_not_sent" checked disabled>'
+        )
         self.assertRegex(ocr_form, r'<select[^>]*name="reasoning_effort"[^>]*disabled>')
         self.assertRegex(ocr_form, r'<option value="" selected>not sent</option>')
         self.assertRegex(ocr_form, r'<input type="checkbox" name="temperature_not_sent" disabled>')
@@ -1612,8 +2257,16 @@ class ModelsPageTest(SimpleTestCase):
     def test_the_ocr_form_has_no_not_sent_choice(self):
         self.backend()
         self.post(
-            action="save_model", model="local-ocr", role="ocr", temperature="0", temperature_not_sent="on",
-            max_tokens="16384", request_timeout="600", top_p="0.5", top_p_not_sent="on", reasoning_effort="high",
+            action="save_model",
+            model="local-ocr",
+            role="ocr",
+            temperature="0",
+            temperature_not_sent="on",
+            max_tokens="16384",
+            request_timeout="600",
+            top_p="0.5",
+            top_p_not_sent="on",
+            reasoning_effort="high",
         )
         self.assertEqual(
             self.saved_registry()["models"]["local-ocr"]["parameters"],
@@ -1623,8 +2276,14 @@ class ModelsPageTest(SimpleTestCase):
     def test_a_value_with_not_sent_ticked_is_refused_before_sending(self):
         self.backend()
         response = self.post(
-            action="save_model", model="cloud-chat", role="chat", temperature="0", max_tokens="10",
-            top_p="0.9", top_p_not_sent="on", reasoning_effort="",
+            action="save_model",
+            model="cloud-chat",
+            role="chat",
+            temperature="0",
+            max_tokens="10",
+            top_p="0.9",
+            top_p_not_sent="on",
+            reasoning_effort="",
         )
         self.assertContains(response, "top_p is both set to 0.9 and ticked as not sent")
         self.assertFalse(any(method == "PUT" for method, _, _ in self.calls))
@@ -1633,20 +2292,37 @@ class ModelsPageTest(SimpleTestCase):
         self.backend()
         # what local-ocr's form sends once its role is changed to chat: the chat fields as it started
         self.post(
-            action="save_model", model="local-ocr", role="chat", temperature="0", max_tokens="16384",
-            request_timeout="600", top_p="", top_p_not_sent="on", reasoning_effort="",
+            action="save_model",
+            model="local-ocr",
+            role="chat",
+            temperature="0",
+            max_tokens="16384",
+            request_timeout="600",
+            top_p="",
+            top_p_not_sent="on",
+            reasoning_effort="",
         )
         self.assertEqual(
             self.saved_registry()["models"]["local-ocr"]["parameters"],
-            {"temperature": 0.0, "max_tokens": 16384, "use_json_schema": False,
-             "top_p": None, "reasoning_effort": None},
+            {
+                "temperature": 0.0,
+                "max_tokens": 16384,
+                "use_json_schema": False,
+                "top_p": None,
+                "reasoning_effort": None,
+            },
         )
 
     def test_changing_the_role_takes_the_parameters_of_the_new_role(self):
         self.backend()
         self.post(
-            action="save_model", model="cloud-chat", role="ocr",
-            temperature="0", max_tokens="16384", request_timeout="300", use_json_schema="on",
+            action="save_model",
+            model="cloud-chat",
+            role="ocr",
+            temperature="0",
+            max_tokens="16384",
+            request_timeout="300",
+            use_json_schema="on",
         )
         self.assertEqual(
             self.saved_registry()["models"]["cloud-chat"]["parameters"],
@@ -1656,7 +2332,9 @@ class ModelsPageTest(SimpleTestCase):
     def test_a_role_change_without_the_new_parameters_shows_the_backends_error(self):
         detail = "model 'cloud-chat' lacks the parameters request_timeout (declare them under its `parameters:`)"
         self.backend({("PUT", "/llm/registry"): (400, {"detail": detail})})
-        response = self.post(action="save_model", model="cloud-chat", role="ocr", temperature="0", max_tokens="16384")
+        response = self.post(
+            action="save_model", model="cloud-chat", role="ocr", temperature="0", max_tokens="16384"
+        )
         saved = self.saved_registry()["models"]["cloud-chat"]
         self.assertEqual(saved["parameters"], {"temperature": 0.0, "max_tokens": 16384})
         self.assertContains(response, "Not saved")
@@ -1664,19 +2342,40 @@ class ModelsPageTest(SimpleTestCase):
 
     def test_an_embedding_model_takes_no_parameters(self):
         self.backend()
-        self.post(action="save_model", model="cloud-chat", role="embedding", temperature="0", max_tokens="5")
-        self.assertEqual(self.saved_registry()["models"]["cloud-chat"], {"provider": "cloud", "role": "embedding"})
+        self.post(
+            action="save_model",
+            model="cloud-chat",
+            role="embedding",
+            temperature="0",
+            max_tokens="5",
+        )
+        self.assertEqual(
+            self.saved_registry()["models"]["cloud-chat"],
+            {"provider": "cloud", "role": "embedding"},
+        )
 
     def test_a_role_less_model_has_chat_parameters_or_none(self):
         self.backend()
         # the form's starting choices (top_p and reasoning_effort not sent) don't count as set
         self.post(
-            action="save_model", model="cloud-chat", role="", temperature="", max_tokens="",
-            top_p_not_sent="on", reasoning_effort="",
+            action="save_model",
+            model="cloud-chat",
+            role="",
+            temperature="",
+            max_tokens="",
+            top_p_not_sent="on",
+            reasoning_effort="",
         )
         self.assertEqual(self.saved_registry()["models"]["cloud-chat"], {"provider": "cloud"})
         self.calls.clear()
-        self.post(action="save_model", model="cloud-chat", role="", temperature="0.2", max_tokens="100", use_json_schema="on")
+        self.post(
+            action="save_model",
+            model="cloud-chat",
+            role="",
+            temperature="0.2",
+            max_tokens="100",
+            use_json_schema="on",
+        )
         self.assertEqual(
             self.saved_registry()["models"]["cloud-chat"]["parameters"],
             {"temperature": 0.2, "max_tokens": 100, "use_json_schema": True},
@@ -1696,7 +2395,14 @@ class ModelsPageTest(SimpleTestCase):
         ):
             response = self.post(action="save_model", model="cloud-chat", role="chat", **bad)
             self.assertContains(response, "Not saved")
-        response = self.post(action="save_model", model="local-ocr", role="ocr", temperature="0", max_tokens="10", request_timeout="0")
+        response = self.post(
+            action="save_model",
+            model="local-ocr",
+            role="ocr",
+            temperature="0",
+            max_tokens="10",
+            request_timeout="0",
+        )
         self.assertContains(response, "request_timeout must be more than 0")
         self.assertFalse(any(method == "PUT" for method, _, _ in self.calls))
 
@@ -1710,20 +2416,30 @@ class ModelsPageTest(SimpleTestCase):
     def test_add_models_with_the_parameters_of_their_role(self):
         self.backend()
         self.post(
-            action="add_models", provider="local", manual="reader", role="ocr",
-            temperature="0", max_tokens="16384", request_timeout="600",
+            action="add_models",
+            provider="local",
+            manual="reader",
+            role="ocr",
+            temperature="0",
+            max_tokens="16384",
+            request_timeout="600",
         )
         self.assertEqual(
             self.saved_registry()["models"]["reader"],
-            {"provider": "local", "role": "ocr",
-             "parameters": {"temperature": 0.0, "max_tokens": 16384, "request_timeout": 600.0}},
+            {
+                "provider": "local",
+                "role": "ocr",
+                "parameters": {"temperature": 0.0, "max_tokens": 16384, "request_timeout": 600.0},
+            },
         )
 
     def test_add_models_without_parameters_shows_the_backends_error(self):
         detail = "model 'reader' lacks the parameters temperature, max_tokens, request_timeout"
         self.backend({("PUT", "/llm/registry"): (400, {"detail": detail})})
         response = self.post(action="add_models", provider="local", manual="reader", role="ocr")
-        self.assertEqual(self.saved_registry()["models"]["reader"], {"provider": "local", "role": "ocr"})
+        self.assertEqual(
+            self.saved_registry()["models"]["reader"], {"provider": "local", "role": "ocr"}
+        )
         self.assertContains(response, "lacks the parameters temperature")
 
     def test_set_and_clear_key(self):
@@ -1735,7 +2451,14 @@ class ModelsPageTest(SimpleTestCase):
         self.assertIn(("DELETE", "/llm/providers/cloud/secret", None), self.calls)
 
     def test_backend_refusals_are_shown(self):
-        self.backend({("PUT", "/llm/registry"): (400, {"detail": "the default chat model 'local-chat' is not a registered model"})})
+        self.backend(
+            {
+                ("PUT", "/llm/registry"): (
+                    400,
+                    {"detail": "the default chat model 'local-chat' is not a registered model"},
+                )
+            }
+        )
         response = self.post(action="delete_model", model="local-chat")
         self.assertContains(response, "Not saved")
         self.assertContains(response, "is not a registered model")
@@ -1746,8 +2469,17 @@ class ModelsPageTest(SimpleTestCase):
         self.assertContains(response, "shows the current registry")
 
     def test_test_new_probes_without_saving(self):
-        self.backend({("POST", "/llm/providers/mistral/probe"): (200, {"state": "available", "detail": "", "listed_models": ["m-large"]})})
-        response = self.post(action="test_new", name="mistral", base_url="https://api.mistral.ai/v1", api_key="k")
+        self.backend(
+            {
+                ("POST", "/llm/providers/mistral/probe"): (
+                    200,
+                    {"state": "available", "detail": "", "listed_models": ["m-large"]},
+                )
+            }
+        )
+        response = self.post(
+            action="test_new", name="mistral", base_url="https://api.mistral.ai/v1", api_key="k"
+        )
         self.assertContains(response, "m-large")
         self.assertContains(response, 'value="https://api.mistral.ai/v1"')
         self.assertFalse(any(method == "PUT" for method, _, _ in self.calls))
@@ -1793,7 +2525,9 @@ class ChatModelPickerTest(SimpleTestCase):
     def test_the_picked_model_is_sent_with_the_pipeline(self):
         self.backend()
         self.client.post(reverse("analysis"), {"action": "start_pipeline", "model": "cloud-chat"})
-        body = next(json for method, path, json in self.calls if (method, path) == ("POST", "/pipeline"))
+        body = next(
+            json for method, path, json in self.calls if (method, path) == ("POST", "/pipeline")
+        )
         self.assertEqual(body["model"], "cloud-chat")
 
     def test_the_model_parameters_are_prefilled_from_the_default_chat_model(self):
@@ -1804,8 +2538,12 @@ class ChatModelPickerTest(SimpleTestCase):
         self.assertContains(response, 'name="max_tokens" value="2048"')
         # The default model's top_p and reasoning_effort are null: prefilled as not sent.
         self.assertContains(response, 'name="top_p" value=""')
-        self.assertContains(response, 'name="top_p_not_sent" data-parameter="top_p_not_sent" checked')
-        self.assertContains(response, 'name="temperature_not_sent" data-parameter="temperature_not_sent">')
+        self.assertContains(
+            response, 'name="top_p_not_sent" data-parameter="top_p_not_sent" checked'
+        )
+        self.assertContains(
+            response, 'name="temperature_not_sent" data-parameter="temperature_not_sent">'
+        )
         self.assertContains(response, '<select class="input" name="reasoning_effort"')
         self.assertContains(response, '<option value="" selected>not sent</option>')
         # use_json_schema is set only in the registry (spec decision 7).
@@ -1822,7 +2560,9 @@ class ChatModelPickerTest(SimpleTestCase):
         self.assertContains(response, 'name="prefilled_top_p" value="0.9"')
         self.assertContains(response, '<option value="high" selected>high</option>')
         self.assertContains(response, 'name="prefilled_reasoning_effort" value="high"')
-        self.assertContains(response, 'name="temperature_not_sent" data-parameter="temperature_not_sent" checked')
+        self.assertContains(
+            response, 'name="temperature_not_sent" data-parameter="temperature_not_sent" checked'
+        )
         self.assertContains(response, 'name="prefilled_temperature_not_sent" value="on"')
 
     def test_each_chat_model_carries_its_values_for_the_prefill(self):
@@ -1845,7 +2585,9 @@ class ChatModelPickerTest(SimpleTestCase):
     def pipeline_body(self, form):
         self.backend()
         self.client.post(reverse("analysis"), {"action": "start_pipeline", **form})
-        return next(json for method, path, json in self.calls if (method, path) == ("POST", "/pipeline"))
+        return next(
+            json for method, path, json in self.calls if (method, path) == ("POST", "/pipeline")
+        )
 
     def test_unchanged_model_parameters_are_not_sent(self):
         body = self.pipeline_body(

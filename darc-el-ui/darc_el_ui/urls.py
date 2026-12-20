@@ -12,7 +12,17 @@ from webapp.analysis_views import (
 )
 from webapp.document_views import document_page, ground_truth_download, rendition_page
 from webapp.model_views import models_page
-from webapp.prompt_views import prompt_set_page, prompts_page
+from webapp.prompt_views import (
+    prompt_set_download,
+    prompt_set_page,
+    prompt_set_restore,
+    prompt_set_trial,
+    prompt_set_upload,
+    prompt_set_version_page,
+    prompt_sets_upload,
+    prompt_sets_zip,
+    prompts_page,
+)
 from webapp.views import home, monitor
 
 urlpatterns = [
@@ -29,5 +39,20 @@ urlpatterns = [
     path("analysis/runs/<str:run_id>/", analysis_run_page, name="analysis_run"),
     path("analysis/runs/<str:run_id>/findings.csv", run_findings_csv, name="analysis_run_csv"),
     path("prompts/", prompts_page, name="prompts"),
+    path("prompts/download.zip", prompt_sets_zip, name="prompt_sets_zip"),
+    path("prompts/upload.zip", prompt_sets_upload, name="prompt_sets_upload"),
     path("prompts/<str:prop>/", prompt_set_page, name="prompt_set"),
+    path("prompts/<str:prop>/download", prompt_set_download, name="prompt_set_download"),
+    path("prompts/<str:prop>/upload", prompt_set_upload, name="prompt_set_upload"),
+    path("prompts/<str:prop>/trial", prompt_set_trial, name="prompt_set_trial"),
+    path(
+        "prompts/<str:prop>/versions/<int:number>/",
+        prompt_set_version_page,
+        name="prompt_set_version",
+    ),
+    path(
+        "prompts/<str:prop>/versions/<int:number>/restore",
+        prompt_set_restore,
+        name="prompt_set_restore",
+    ),
 ]

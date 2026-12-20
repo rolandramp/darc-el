@@ -79,9 +79,7 @@ class FakeModels:
     def asker(self, model: str | None) -> Any:
         from analysis import PropertyAsker
 
-        return PropertyAsker(
-            self.client, model or self.default_model, **CHAT_PARAMETERS, retries=0
-        )
+        return PropertyAsker(self.client, model or self.default_model, **CHAT_PARAMETERS, retries=0)
 
     def embedder(self) -> Any:
         if self._embedder is None:
@@ -146,6 +144,18 @@ def prompts_with_few_shot(dest: Any, doi: str) -> Any:
     text = path.read_text(encoding="utf-8")
     path.write_text(re.sub(r"source_doi: \S+", f"source_doi: {doi}", text, count=1), "utf-8")
     return dest
+
+
+def config_prompt_sets() -> InMemoryPromptSetRepository:
+    """An in-memory repository seeded from the shipped config/prompts, as a fresh database is."""
+    from tests.paths import REPO_ROOT
+
+    return InMemoryPromptSetRepository(seed_dir=REPO_ROOT / "config" / "prompts")
+
+
+def config_prompt_set_map() -> dict[Any, Any]:
+    """The shipped Prompt Sets by Property, as a fresh database seeds them."""
+    return {version.property: version.prompt_set for version in config_prompt_sets().list_latest()}
 
 
 def cli_workspace(**changes: Any) -> Any:
@@ -300,3 +310,95 @@ def recording_traces(test: Any, client: Any | None = None) -> RecordingTraces:
     patcher.start()
     test.addCleanup(patcher.stop)
     return traces
+
+
+class InMemoryPromptSetRepository:
+    """The PromptSetRepository rules, kept in memory. With seed_dir, the first call seeds
+    every Property that has no version from its file there, as the Neo4j repository does."""
+
+    def __init__(self, seed_dir: Any = None, versions: dict[Any, list[Any]] | None = None) -> None:
+        self.seed_dir = seed_dir
+        self.versions: dict[Any, list[Any]] = {} if versions is None else versions
+        self._lock = threading.Lock()
+        self._seeded = False
+
+    def restarted(self, seed_dir: Any = None) -> InMemoryPromptSetRepository:
+        """A new repository on the same stored versions, as after a restart."""
+        return InMemoryPromptSetRepository(seed_dir=seed_dir, versions=self.versions)
+
+    def ensure_seeded(self) -> None:
+        from analysis.prompt_sets import read_seed
+        from vocabulary import Property
+
+        with self._lock:
+            if self._seeded or self.seed_dir is None:
+                return
+            for prop in Property:
+                if not self.versions.get(prop):
+                    seed = read_seed(self.seed_dir, prop)
+                    if seed is not None:
+                        self.versions[prop] = [seed]
+            self._seeded = True
+
+    def list_latest(self) -> list[Any]:
+        from vocabulary import Property
+
+        self.ensure_seeded()
+        return [self.versions[prop][-1] for prop in Property if self.versions.get(prop)]
+
+    def latest(self, prop: Any) -> Any:
+        from analysis.prompt_sets import PromptSetNotFound
+
+        self.ensure_seeded()
+        if not self.versions.get(prop):
+            raise PromptSetNotFound(prop)
+        return self.versions[prop][-1]
+
+    def history(self, prop: Any) -> list[Any]:
+        self.ensure_seeded()
+        return list(reversed(self.versions.get(prop, [])))
+
+    def get(self, prop: Any, number: int) -> Any:
+        from analysis.prompt_sets import PromptSetNotFound
+
+        self.ensure_seeded()
+        for version in self.versions.get(prop, []):
+            if version.number == number:
+                return version
+        raise PromptSetNotFound(prop, number)
+
+    def save(
+        self, prop: Any, text: str, *, base_version: int | None = None, note: str | None = None
+    ) -> Any:
+        from analysis.prompt_sets import prepare_save
+
+        text, prompt_set = prepare_save(prop, text)
+        self.ensure_seeded()
+        with self._lock:
+            return self._write(prop, text, prompt_set, note, base_version)
+
+    def save_many(self, texts: Any, *, note: str | None = None) -> list[Any]:
+        from analysis.prompt_sets import prepare_save
+
+        prepared = {prop: prepare_save(prop, text) for prop, text in texts.items()}
+        self.ensure_seeded()
+        with self._lock:
+            return [
+                self._write(prop, text, prompt_set, note, None)
+                for prop, (text, prompt_set) in prepared.items()
+            ]
+
+    def _write(
+        self, prop: Any, text: str, prompt_set: Any, note: str | None, base_version: int | None
+    ) -> Any:
+        from analysis.prompt_sets import SaveResult, check_base_version, new_version
+
+        versions = self.versions.setdefault(prop, [])
+        previous = versions[-1] if versions else None
+        check_base_version(prop, previous.number if previous else None, base_version)
+        if previous is not None and previous.text == text:
+            return SaveResult(version=previous, created=False, previous=previous)
+        number = previous.number + 1 if previous else 1
+        version = new_version(prop, number, text, prompt_set, note)
+        versions.append(version)
+        return SaveResult(version=version, created=True, previous=previous)

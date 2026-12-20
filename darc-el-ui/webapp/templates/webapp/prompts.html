@@ -6,9 +6,15 @@
 <h1>Prompt Sets</h1>
 <p>
     The instructions, few-shot examples and retrieval queries used to ask the chat model about
-    each Property, from <code>config/prompts/</code>. Every Analysis Run records the version tag
-    of the Prompt Sets it used.
+    each Property. The backend keeps every saved version in Neo4j; the latest version is the
+    one Analysis Runs use, and every run records the version tag of the Prompt Sets it used.
 </p>
+
+{% for message in messages %}
+<section class="card notice">
+    <p class="{% if message.tags == 'error' %}error{% else %}success{% endif %}">{{ message }}</p>
+</section>
+{% endfor %}
 
 <section class="card">
     <div class="title-row">
@@ -21,20 +27,77 @@
     <div class="table-wrap">
         <table class="data-table">
             <thead>
-                <tr><th>Property</th><th>Version tag</th><th>Examples</th><th>Retrieval queries</th><th></th></tr>
+                <tr><th>Property</th><th>Version</th><th>Tag</th><th>Saved</th><th>Note</th><th>Examples</th><th>Retrieval queries</th><th></th></tr>
             </thead>
             <tbody>
                 {% for row in prompt_sets %}
                 <tr>
                     <td><a href="{% url 'prompt_set' row.property %}">{{ row.label }}</a></td>
                     {% if row.error %}
-                    <td colspan="3"><span class="error">{{ row.error }}</span></td>
+                    <td colspan="6"><span class="error">{{ row.error }}</span></td>
                     {% else %}
-                    <td class="nowrap">{{ row.version_tag }}</td>
+                    <td>{{ row.number }}</td>
+                    <td class="nowrap">{{ row.tag }}</td>
+                    <td class="nowrap">{{ row.saved_at|date:"Y-m-d H:i" }}</td>
+                    <td>{{ row.note|default:"" }}</td>
                     <td>{{ row.examples }}</td>
                     <td>{{ row.retrieval_queries }}</td>
                     {% endif %}
                     <td><a class="btn btn-link btn-small" href="{% url 'prompt_set' row.property %}?edit=1">Edit</a></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <p class="form-actions">
+        <a class="btn btn-link" href="{% url 'prompt_sets_zip' %}">Download all (zip)</a>
+    </p>
+    {% endif %}
+</section>
+
+<section class="card spaced">
+    <div class="title-row">
+        <span>Upload zip</span>
+        <span class="pill">POST /prompt-sets/upload.zip</span>
+    </div>
+    <p class="note">
+        A zip of <code>&lt;property&gt;.yaml</code> files, any of the Properties. If any file is
+        wrong, nothing is saved. Each changed file becomes the next version of its Property; an
+        unchanged one creates nothing.
+    </p>
+    <form method="post" action="{% url 'prompt_sets_upload' %}" enctype="multipart/form-data">
+        {% csrf_token %}
+        <p>
+            <label for="zip_file">Zip file:</label>
+            <input id="zip_file" class="input" type="file" name="file" accept=".zip,application/zip" required>
+        </p>
+        <p>
+            <label for="zip_note">Note (optional, stored on every version created):</label>
+            <input id="zip_note" class="input" type="text" name="note">
+        </p>
+        <p class="form-actions"><button class="btn" type="submit">Upload</button></p>
+    </form>
+    {% if upload_error %}
+    <div class="notice">
+        <p class="error">Not saved: nothing was written. {{ upload_error }}</p>
+        {% if upload_errors %}
+        <ul>
+            {% for item in upload_errors %}<li><code>{{ item.file }}</code>: {{ item.error }}</li>{% endfor %}
+        </ul>
+        {% endif %}
+    </div>
+    {% endif %}
+    {% if upload_results %}
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead><tr><th>Property</th><th>Version</th><th>Tag</th><th>Result</th></tr></thead>
+            <tbody>
+                {% for result in upload_results %}
+                <tr>
+                    <td><a href="{% url 'prompt_set' result.property %}">{{ result.property }}</a></td>
+                    <td>{{ result.number }}</td>
+                    <td class="nowrap">{{ result.tag }}</td>
+                    <td>{% if result.created %}new version{% else %}unchanged{% endif %}</td>
                 </tr>
                 {% endfor %}
             </tbody>

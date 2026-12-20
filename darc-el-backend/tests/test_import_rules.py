@@ -160,7 +160,9 @@ class ImportRuleTests(unittest.TestCase):
             }
         )
         self.assertEqual(len(found), 2)
-        self.assertIn("corpus.documents imports text_extraction; corpus may import no slice", found[0])
+        self.assertIn(
+            "corpus.documents imports text_extraction; corpus may import no slice", found[0]
+        )
         self.assertIn("indexing.store imports analysis; indexing may import only corpus", found[1])
 
     def test_no_slice_imports_the_workspace(self) -> None:

@@ -15,7 +15,6 @@ from analysis import (
     PropertyAsker,
     RetrievalMethod,
     format_trial,
-    load_prompt_sets,
     passage,
 )
 from corpus import RenditionStore
@@ -26,10 +25,18 @@ from vocabulary import AnalysisMethod, Property, Rendition
 from workspace import MemoryStorage, Workspace
 
 import main
-from tests.fakes import CHAT_PARAMETERS, FakeChatClient, FakeModels, last_passage, markdown
+from tests.fakes import (
+    CHAT_PARAMETERS,
+    FakeChatClient,
+    FakeModels,
+    config_prompt_set_map,
+    config_prompt_sets,
+    last_passage,
+    markdown,
+)
 from tests.paths import REPO_ROOT
 
-PROMPT_SETS = load_prompt_sets(REPO_ROOT / "config" / "prompts")
+PROMPT_SETS = config_prompt_set_map()
 DOI = "10.1039/d3mh02090h"
 KEYWORDS = ("overpotential", "stability", "cost")
 
@@ -206,7 +213,7 @@ class RetrievalRunAndTrialTest(RetrievalFixture):
         store = InMemoryAnalysisStore()
         service = AnalysisRunService(
             renditions=self.renditions,
-            prompts_dir=REPO_ROOT / "config" / "prompts",
+            prompt_sets=config_prompt_sets(),
             asker_factory=self.asker,
             store=store,
             methods=self.methods,
@@ -225,7 +232,7 @@ class RetrievalRunAndTrialTest(RetrievalFixture):
     def test_trial_with_retrieval_lists_chunks(self):
         service = PromptTrialService(
             store=self.renditions,
-            prompts_dir=REPO_ROOT / "config" / "prompts",
+            prompt_sets=config_prompt_sets(),
             asker_factory=self.asker,
             methods=self.methods,
         )
@@ -248,7 +255,7 @@ class IndexRouteTest(RetrievalFixture):
         main.app.state.workspace = lambda: Workspace(
             source_root=self.root / "data",
             extracted_root=self.root,
-            prompts_dir=REPO_ROOT / "config" / "prompts",
+            prompt_sets=config_prompt_sets(),
             ground_truth=None,
             doi_overrides={},
             models=FakeModels(self.client, embedder=self.embedder),

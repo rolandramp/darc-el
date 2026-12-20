@@ -11,7 +11,6 @@ import time
 import uuid
 from collections.abc import Callable
 from datetime import datetime, timezone
-from pathlib import Path
 
 from corpus import RenditionStore
 from ground_truth import GroundTruth
@@ -31,7 +30,7 @@ from .models import (
     finding_key,
     parameters_recorded,
 )
-from .prompt_sets import PromptSet, load_prompt_sets
+from .prompt_sets import PromptSet, PromptSetRepository
 from .prompted import PromptedMethod
 from .retrieval import RetrievalMethod
 from .store import AnalysisStore
@@ -82,14 +81,14 @@ class AnalysisRunService:
     def __init__(
         self,
         renditions: RenditionStore,
-        prompts_dir: Path,
+        prompt_sets: PromptSetRepository,
         asker_factory: Callable[[str | None], PropertyAsker],
         store: AnalysisStore,
         ground_truth: GroundTruth | None = None,
         methods: MethodBuilder | None = None,
     ) -> None:
         self.renditions = renditions
-        self.prompts_dir = prompts_dir
+        self.prompt_sets = prompt_sets
         self.asker_factory = asker_factory
         self.store = store
         self.ground_truth = ground_truth
@@ -108,10 +107,14 @@ class AnalysisRunService:
     def plan(
         self, request: AnalysisRunRequest
     ) -> tuple[AnalysisRun, dict[Property, PromptSet], PropertyAsker]:
-        """Resolve Documents, Prompt Set versions and model; raises ValueError if nothing to do."""
+        """Resolve Documents, Prompt Set versions and model; raises ValueError if nothing to do.
+
+        Each Property uses the version of its Prompt Set that is the latest now; a save while
+        the run executes does not change it. PromptSetNotFound for a Property without one."""
         self.methods.check(request.method)
         properties = list(dict.fromkeys(request.properties))
-        prompt_sets = load_prompt_sets(self.prompts_dir, properties)
+        versions = {prop: self.prompt_sets.latest(prop) for prop in properties}
+        prompt_sets = {prop: version.prompt_set for prop, version in versions.items()}
         scope = self._scope(request)
         dois = self._documents(request, scope)
         if not dois:
@@ -134,7 +137,8 @@ class AnalysisRunService:
             top_p=asker.top_p,
             reasoning_effort=asker.reasoning_effort,
             properties=properties,
-            prompt_versions={prop: prompt_sets[prop].version_tag() for prop in properties},
+            prompt_versions={prop: version.tag for prop, version in versions.items()},
+            prompt_numbers={prop: version.number for prop, version in versions.items()},
             dois=dois,
             scope=scope,
             started_at=_now_iso(),

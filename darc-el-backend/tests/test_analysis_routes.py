@@ -2,14 +2,15 @@ import time
 import unittest
 from unittest.mock import patch
 
-from analysis import AnalysisRunRequest
+from analysis import AnalysisRunRequest, Neo4jPromptSetRepository
 from fastapi.testclient import TestClient
+from infra.neo4j import Neo4jConnection
 from vocabulary import Property
 from workspace import MemoryStorage, Workspace
 
 import analyze_cli
 import main
-from tests.fakes import BrokenStorage, FakeModels, cli_workspace
+from tests.fakes import BrokenStorage, FakeModels, InMemoryPromptSetRepository, cli_workspace
 from tests.paths import REPO_ROOT
 from tests.test_analysis_run_service import GROUND_TRUTH, RunFixture
 
@@ -30,7 +31,7 @@ class AnalysisRouteTest(RunFixture):
         return Workspace(
             source_root=self.root / "data",
             extracted_root=self.root / "extracted",
-            prompts_dir=self.prompts,
+            prompt_sets=self.prompt_sets,
             ground_truth=GROUND_TRUTH,
             doi_overrides={},
             models=FakeModels(self.client),
@@ -100,11 +101,25 @@ class AnalysisRouteTest(RunFixture):
         self.assertEqual(response.status_code, 502, response.text)
         self.assertEqual(response.json()["detail"], "Analysis store failed: bad node")
 
-    def test_missing_prompt_set_file_is_404(self):
-        (self.prompts / "overpotential.yaml").unlink()
+    def test_a_property_without_a_prompt_set_is_404(self):
+        self.prompt_sets = InMemoryPromptSetRepository()
         response = self.http.post("/analysis/runs", json={"properties": ["overpotential"]})
         self.assertEqual(response.status_code, 404, response.text)
         self.assertFalse(main.app.state.operations.busy())
+
+    def test_neo4j_down_is_503_and_starts_nothing(self):
+        self.prompt_sets = Neo4jPromptSetRepository(
+            Neo4jConnection(uri="bolt://127.0.0.1:1", password="unused")
+        )
+        self.addCleanup(self.prompt_sets.close)
+        response = self.http.post("/analysis/runs", json={"properties": ["overpotential"]})
+        self.assertEqual(response.status_code, 503, response.text)
+        self.assertFalse(main.app.state.operations.busy())
+        self.assertEqual(self.store.list_runs(), [])
+        trial = self.http.post(
+            "/analysis/trial", json={"doi": "10.1039/D3MH02090H", "property": "overpotential"}
+        )
+        self.assertEqual(trial.status_code, 503, trial.text)
 
     def test_second_start_while_running_is_409(self):
         main.app.state.operations.status("analysis")["state"] = "running"
@@ -134,7 +149,9 @@ class AnalyzeCliRunTest(RunFixture):
         out = self.root / "runs"
         with (
             cli_workspace(
-                models=FakeModels(self.client, default_model="cli-model"), ground_truth=GROUND_TRUTH
+                models=FakeModels(self.client, default_model="cli-model"),
+                ground_truth=GROUND_TRUTH,
+                prompt_sets=self.prompt_sets,
             ),
             patch("builtins.print"),
         ):
@@ -146,8 +163,6 @@ class AnalyzeCliRunTest(RunFixture):
                     "overpotential,stability",
                     "--extracted-root",
                     str(self.root / "extracted"),
-                    "--prompts-dir",
-                    str(self.prompts),
                     "--out",
                     str(out),
                 ]

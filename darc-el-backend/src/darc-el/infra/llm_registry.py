@@ -183,6 +183,4 @@ class LlmRegistryFile:
     # -- the live registry
 
     def client_service(self, **options: Any) -> OpenAIClientService:
-        return OpenAIClientService(
-            registry_config=self.load(), secrets=self.secrets(), **options
-        )
+        return OpenAIClientService(registry_config=self.load(), secrets=self.secrets(), **options)

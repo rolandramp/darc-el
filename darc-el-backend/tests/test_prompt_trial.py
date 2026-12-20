@@ -3,12 +3,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import yaml
 from analysis import (
     PromptTrialRequest,
     PromptTrialService,
     PropertyAsker,
     format_trial,
 )
+from analysis.prompt_sets import PromptSetNotFound
 from corpus import RenditionStore
 from fastapi.testclient import TestClient
 from ground_truth import parse_ground_truth_rows
@@ -22,12 +24,12 @@ from tests.fakes import (
     FakeChatClient,
     FakeModels,
     cli_workspace,
+    config_prompt_sets,
     last_passage,
     markdown,
 )
 from tests.paths import REPO_ROOT
 
-PROMPTS_DIR = REPO_ROOT / "config" / "prompts"
 LLM_CONFIG_PATH = REPO_ROOT / "config" / "llm_models.yaml"
 
 GROUND_TRUTH = parse_ground_truth_rows(
@@ -75,12 +77,22 @@ class TrialFixture(unittest.TestCase):
             encoding="utf-8",
         )
         self.client = FakeChatClient(reply)
+        self.prompt_sets = config_prompt_sets()
+
+    def save_marked(self, marker):
+        """Save a new overpotential version whose instructions and first example carry marker."""
+        data = yaml.safe_load(self.prompt_sets.latest(Property.OVERPOTENTIAL).text)
+        data["instructions"] += f"\n{marker}-INSTRUCTIONS"
+        data["examples"][0]["text"] += f" {marker}-EXAMPLE"
+        return self.prompt_sets.save(Property.OVERPOTENTIAL, yaml.safe_dump(data)).version
 
     def service(self):
         return PromptTrialService(
             store=RenditionStore(root=self.root),
-            prompts_dir=PROMPTS_DIR,
-            asker_factory=lambda model: PropertyAsker(self.client, model or "default-model", **CHAT_PARAMETERS),
+            prompt_sets=self.prompt_sets,
+            asker_factory=lambda model: PropertyAsker(
+                self.client, model or "default-model", **CHAT_PARAMETERS
+            ),
             ground_truth=GROUND_TRUTH,
         )
 
@@ -92,7 +104,7 @@ class PromptTrialServiceTest(TrialFixture):
         )
         self.assertEqual(result.doi, "10.1039/d3mh02090h")
         self.assertEqual(result.model, "default-model")
-        self.assertRegex(result.prompt_version, r"^v\d+\+[0-9a-f]{12}$")
+        self.assertEqual(result.prompt_version, self.prompt_sets.latest(Property.OVERPOTENTIAL).tag)
         self.assertEqual(result.back_matter_from, 4)
         self.assertEqual([p.page for p in result.pages], [1, 2, 3])
         self.assertTrue(result.finding.reported)
@@ -103,6 +115,46 @@ class PromptTrialServiceTest(TrialFixture):
         report = format_trial(result)
         self.assertIn("✓ p2 overpotential_mV = 310 mV", report)
         self.assertIn("overpotential_mV: 310, 333", report)
+
+    def test_trial_uses_the_latest_version(self):
+        latest = self.prompt_sets.latest(Property.OVERPOTENTIAL)
+        data = yaml.safe_load(latest.text)
+        data["instructions"] += "\nTRIAL-MARKER"
+        saved = self.prompt_sets.save(Property.OVERPOTENTIAL, yaml.safe_dump(data)).version
+
+        result = self.service().run(
+            PromptTrialRequest(doi="10.1039/D3MH02090H", property=Property.OVERPOTENTIAL)
+        )
+
+        self.assertEqual(result.prompt_version, saved.tag)
+        self.assertIn("TRIAL-MARKER", self.client.calls[0]["messages"][0]["content"])
+
+    def test_trial_uses_the_version_it_names(self):
+        chosen = self.save_marked("CHOSEN")
+        self.save_marked("LATER")
+
+        result = self.service().run(
+            PromptTrialRequest(
+                doi="10.1039/D3MH02090H",
+                property=Property.OVERPOTENTIAL,
+                version=chosen.number,
+            )
+        )
+
+        self.assertEqual(result.prompt_version, chosen.tag)
+        prompt = "\n".join(m["content"] for m in self.client.calls[0]["messages"])
+        self.assertIn("CHOSEN-INSTRUCTIONS", prompt)
+        self.assertIn("CHOSEN-EXAMPLE", prompt)
+        self.assertNotIn("LATER", prompt)
+
+    def test_unknown_version_does_not_call_the_model(self):
+        with self.assertRaises(PromptSetNotFound):
+            self.service().run(
+                PromptTrialRequest(
+                    doi="10.1039/D3MH02090H", property=Property.OVERPOTENTIAL, version=999
+                )
+            )
+        self.assertEqual(self.client.calls, [])
 
     def test_property_without_ground_truth_column(self):
         result = self.service().run(
@@ -139,11 +191,11 @@ class PromptTrialRouteTest(TrialFixture):
         main.app.state.workspace = lambda: Workspace(
             source_root=self.root / "data",
             extracted_root=self.root,
-            prompts_dir=PROMPTS_DIR,
             ground_truth=GROUND_TRUTH,
             doi_overrides={},
             models=FakeModels(self.client, default_model="default-model"),
             storage=MemoryStorage(),
+            prompt_sets=self.prompt_sets,
         )
         target = patch("main.load_dotenv")
         target.start()
@@ -159,6 +211,29 @@ class PromptTrialRouteTest(TrialFixture):
         self.assertTrue(body["finding"]["reported"])
         self.assertTrue(body["finding"]["verified"])
         self.assertEqual(body["expected"]["values"], {"overpotential_mV": [310.0, 333.0]})
+
+    def test_trial_endpoint_with_a_version(self):
+        chosen = self.save_marked("CHOSEN")
+        self.save_marked("LATER")
+        response = self.http.post(
+            "/analysis/trial",
+            json={
+                "doi": "10.1039/D3MH02090H",
+                "property": "overpotential",
+                "version": chosen.number,
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["prompt_version"], chosen.tag)
+
+    def test_unknown_version_is_404(self):
+        response = self.http.post(
+            "/analysis/trial",
+            json={"doi": "10.1039/D3MH02090H", "property": "overpotential", "version": 999},
+        )
+        self.assertEqual(response.status_code, 404, response.text)
+        self.assertIn("version 999", response.json()["detail"])
+        self.assertEqual(self.client.calls, [])
 
     def test_missing_rendition_is_404(self):
         response = self.http.post(
@@ -185,7 +260,9 @@ class AnalyzeCliTest(TrialFixture):
     def test_trial_command(self):
         with (
             cli_workspace(
-                models=FakeModels(self.client, default_model="cli-model"), ground_truth=GROUND_TRUTH
+                models=FakeModels(self.client, default_model="cli-model"),
+                ground_truth=GROUND_TRUTH,
+                prompt_sets=self.prompt_sets,
             ),
             patch("builtins.print") as printed,
         ):
@@ -198,14 +275,67 @@ class AnalyzeCliTest(TrialFixture):
                     "overpotential",
                     "--extracted-root",
                     str(self.root),
-                    "--prompts-dir",
-                    str(PROMPTS_DIR),
                 ]
             )
         self.assertEqual(code, 0)
         output = "\n".join(str(call.args[0]) for call in printed.call_args_list if call.args)
         self.assertIn("cli-model", output)
         self.assertIn("overpotential_mV: 310, 333", output)
+
+    def test_trial_command_with_a_version(self):
+        chosen = self.save_marked("CHOSEN")
+        self.save_marked("LATER")
+        with (
+            cli_workspace(
+                models=FakeModels(self.client, default_model="cli-model"),
+                ground_truth=GROUND_TRUTH,
+                prompt_sets=self.prompt_sets,
+            ),
+            patch("builtins.print") as printed,
+        ):
+            code = analyze_cli.main(
+                [
+                    "trial",
+                    "--doi",
+                    "10.1039/D3MH02090H",
+                    "--property",
+                    "overpotential",
+                    "--version",
+                    str(chosen.number),
+                    "--extracted-root",
+                    str(self.root),
+                ]
+            )
+        self.assertEqual(code, 0)
+        output = "\n".join(str(call.args[0]) for call in printed.call_args_list if call.args)
+        self.assertIn(f"prompt {chosen.tag}", output)
+
+    def test_trial_command_with_an_unknown_version(self):
+        with (
+            cli_workspace(
+                models=FakeModels(self.client, default_model="cli-model"),
+                ground_truth=GROUND_TRUTH,
+                prompt_sets=self.prompt_sets,
+            ),
+            patch("builtins.print") as printed,
+        ):
+            code = analyze_cli.main(
+                [
+                    "trial",
+                    "--doi",
+                    "10.1039/D3MH02090H",
+                    "--property",
+                    "overpotential",
+                    "--version",
+                    "999",
+                    "--extracted-root",
+                    str(self.root),
+                ]
+            )
+        self.assertEqual(code, 2)
+        errors = [str(c.args[0]) for c in printed.call_args_list if c.kwargs.get("file")]
+        self.assertIn("no version 999 of the overpotential Prompt Set", errors)
+        self.assertEqual(self.client.calls, [])
 
     def test_documents_command(self):
         with (
