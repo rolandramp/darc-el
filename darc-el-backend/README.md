@@ -79,7 +79,8 @@ docker compose up -d --build --force-recreate darc-el-backend
 - `POST /ocr` transcribes PDFs and images with OvisOCR3 (does not write to Neo4j).
 - `GET /documents` lists the Documents with their Text Extraction and Indexing state per Rendition.
 - `GET /documents/{doi}/renditions/{rendition}` returns a Markdown Rendition.
-- `DELETE /documents/{doi}` deletes a Document's PDF, Renditions and Chunks (Findings are kept).
+- `DELETE /documents/{doi}` deletes a Document's PDF, Renditions and Chunks, and its Document
+  node unless Findings remain (Findings are kept).
 - `POST /extract/batch`, `GET /extract/status` turn PDFs (all, or chosen DOIs) into Markdown Renditions.
 
 Property Analysis (see [Property Analysis](#property-analysis)):
@@ -163,7 +164,8 @@ says which Documents exist.
   after it was indexed; `unknown` with `index_error` set when Neo4j is unavailable), and
   `in_ground_truth`.
 - `DELETE /documents/{doi}` removes the PDF, its Markdown Renditions, its report entries and
-  its Chunks. Property Findings of past Analysis Runs are kept.
+  its Chunks. Property Findings of past Analysis Runs are kept, and so is the Document node
+  while they point to it; otherwise the node is deleted too.
 
 Only one Background Operation runs at a time: Text Extraction, Indexing, a pipeline or an Analysis Run.
 Starting another, or deleting a Document or an Analysis Run meanwhile, answers 409.
@@ -335,8 +337,9 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 - **Storing a Finding** merges the `Document` and the `PropertyFinding` by key, overwrites the
   Finding's properties, and adds `INCLUDES` from the run. A run that **reuses** a stored
   Finding only adds `INCLUDES`.
-- **`DELETE /documents/{doi}`** deletes the Document's chunks and `RenditionIndex` nodes. The
-  `Document` node and its Findings are kept.
+- **`DELETE /documents/{doi}`** deletes the Document's chunks and `RenditionIndex` nodes, then
+  the `Document` node if it has no relationships left. A Document with Findings is kept, with
+  its Findings. At startup, `Document` nodes without relationships are deleted.
 - **`DELETE /analysis/runs/{id}`** deletes the run and the Findings that no other run
   includes. It then deletes those Findings' Documents if they have no relationships left.
 

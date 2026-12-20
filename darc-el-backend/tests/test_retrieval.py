@@ -334,6 +334,8 @@ class SchemaTest(unittest.TestCase):
         # What the retired POST /upload wrote is removed.
         self.assertTrue(any("c.rendition = $upload DETACH DELETE c" in s for s in statements))
         self.assertTrue(any("DocumentMetadata" in s for s in statements))
+        # Documents an earlier DELETE /documents/{doi} left without relationships are removed.
+        self.assertIn("MATCH (d:Document) WHERE NOT (d)--() DELETE d", statements)
         doi_updates = [p for s, p in session.statements if "SET d.doi = $doi" in s]
         self.assertEqual(doi_updates, [{"id": "a", "doi": DOI}])
         self.assertTrue(any("document_doi" in s for s in statements))

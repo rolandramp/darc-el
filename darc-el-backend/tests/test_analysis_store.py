@@ -5,10 +5,11 @@ import os
 import unittest
 
 from analysis import AnalysisRunRequest, InMemoryAnalysisStore, Neo4jAnalysisStore
+from indexing import Neo4jChunkStore, RenditionChunk
 from infra.neo4j import Neo4jConnection
-from vocabulary import Property
+from vocabulary import Property, Rendition
 
-from tests.test_analysis_run_service import A, RunFixture
+from tests.test_analysis_run_service import A, B, RunFixture
 
 NEO4J_TEST_URI = os.getenv("NEO4J_TEST_URI")
 
@@ -76,6 +77,31 @@ class Neo4jStoreTest(StoreContract, RunFixture):
         )
         self.store.delete_run(run.id)
         self.assertEqual(self.documents(), {A})
+
+    def chunk_store(self):
+        store = Neo4jChunkStore(self.store.connection)
+        self.addCleanup(store.close)
+        return store
+
+    def index(self, chunks, doi):
+        chunk = RenditionChunk(doi=doi, rendition=Rendition.OCR, index=0, page=1, text="x")
+        chunks.replace(doi, "x.pdf", Rendition.OCR, [chunk])
+        chunks.record_index(doi, "x.pdf", Rendition.OCR, "indexed", chunk_count=1)
+
+    def test_deleting_a_document_without_findings_drops_its_node(self):
+        chunks = self.chunk_store()
+        self.index(chunks, B)
+        self.assertEqual(chunks.delete_document(B), 1)
+        self.assertEqual(self.documents(), set())
+
+    def test_deleting_a_document_keeps_its_node_and_findings(self):
+        run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+        chunks = self.chunk_store()
+        self.index(chunks, A)
+        self.assertEqual(chunks.delete_document(A), 1)
+        self.assertIn(A, self.documents())
+        self.assertEqual(chunks.index_states(), {})
+        self.assertEqual(len(self.store.run_findings(run.id)), 2)
 
 
 if __name__ == "__main__":

@@ -72,7 +72,8 @@ class ChunkStore(Protocol):
         """
 
     def delete_document(self, doi: str) -> int:
-        """Remove every Chunk and Indexing outcome of the Document; return the Chunks removed."""
+        """Remove every Chunk and Indexing outcome of the Document, and the Document itself
+        unless Findings remain; return the Chunks removed."""
 
 
 def cosine(a: list[float], b: list[float]) -> float:

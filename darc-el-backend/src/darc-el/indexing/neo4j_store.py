@@ -220,10 +220,13 @@ class Neo4jChunkStore:
                     MATCH (d:Document {doi: $doi})
                     OPTIONAL MATCH (d)-[:HAS_CHUNK]->(c:DocumentChunk)
                     OPTIONAL MATCH (d)-[:HAS_INDEX]->(i:RenditionIndex)
-                    WITH collect(DISTINCT c) AS chunks, collect(DISTINCT i) AS indexes
+                    WITH d, collect(DISTINCT c) AS chunks, collect(DISTINCT i) AS indexes
                     FOREACH (node IN chunks | DETACH DELETE node)
                     FOREACH (node IN indexes | DETACH DELETE node)
-                    RETURN size(chunks) AS n
+                    WITH d, size(chunks) AS n
+                    // Keep the Document while Findings still point to it.
+                    FOREACH (_ IN CASE WHEN EXISTS { (d)--() } THEN [] ELSE [1] END | DELETE d)
+                    RETURN n
                     """,
                     doi=doi,
                 ).single()

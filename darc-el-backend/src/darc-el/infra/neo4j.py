@@ -76,7 +76,8 @@ UPLOAD_CLEANUP = (
     "MATCH (m:DocumentMetadata) DETACH DELETE m",
     "MATCH (d:Document) WHERE d.text IS NOT NULL OR d.parser_name IS NOT NULL "
     "REMOVE d.text, d.parser_name, d.content_type, d.source_type",
-    "MATCH (d:Document) WHERE d.doi IS NULL AND NOT (d)--() DELETE d",
+    # Also the Documents an earlier DELETE /documents/{doi} left without relationships.
+    "MATCH (d:Document) WHERE NOT (d)--() DELETE d",
 )
 
 CONSTRAINTS = (
