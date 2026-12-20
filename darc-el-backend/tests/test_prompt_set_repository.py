@@ -2,12 +2,15 @@
 names a throwaway database (it is wiped), against Neo4j."""
 
 import os
+import shutil
+import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import yaml
 from analysis.prompt_sets import PromptSetConflict
-from analysis.prompt_store import Neo4jPromptSetRepository
+from analysis.prompt_store import Neo4jPromptSetRepository, reset_seeded
 from infra.errors import NotFound, ServiceUnavailable
 from infra.neo4j import Neo4jConnection
 from vocabulary import Property
@@ -18,6 +21,11 @@ from tests.test_prompt_set_service import prompt_set_data
 NEO4J_TEST_URI = os.getenv("NEO4J_TEST_URI")
 
 OVERPOTENTIAL = Property.OVERPOTENTIAL
+STABILITY = Property.STABILITY
+
+# The seed files the image ships (COPY config).
+CONFIG_PROMPTS = Path(__file__).resolve().parents[2] / "config" / "prompts"
+SEED_NOTE = "seeded from config/prompts"
 
 
 def text(**overrides) -> str:
@@ -26,6 +34,73 @@ def text(**overrides) -> str:
 
 class RepositoryContract:
     repository: object
+
+    def seeded_repository(self, seed_dir):
+        """A repository on the same storage that seeds from seed_dir, as after a restart."""
+        raise NotImplementedError
+
+    def seed_folder(self, **files: str) -> Path:
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        for name, content in files.items():
+            (folder / f"{name}.yaml").write_text(content, encoding="utf-8")
+        return folder
+
+    def test_the_first_call_seeds_every_property_from_config_prompts(self):
+        repository = self.seeded_repository(CONFIG_PROMPTS)
+
+        latest = repository.list_latest()
+
+        self.assertEqual([v.property for v in latest], list(Property))
+        self.assertEqual({v.number for v in latest}, {2})
+        self.assertEqual({v.note for v in latest}, {SEED_NOTE})
+        stability = (CONFIG_PROMPTS / "stability.yaml").read_text(encoding="utf-8")
+        self.assertEqual(repository.latest(STABILITY).text, stability)
+
+    def test_a_seed_file_without_a_version_key_starts_at_one(self):
+        folder = self.seed_folder(overpotential=text())
+        self.assertEqual(self.seeded_repository(folder).latest(OVERPOTENTIAL).number, 1)
+
+    def test_seeding_again_or_after_a_restart_creates_no_duplicates(self):
+        folder = self.seed_folder(overpotential=text(version=3))
+        repository = self.seeded_repository(folder)
+        repository.list_latest()
+        repository.ensure_seeded()
+        self.seeded_repository(folder).history(OVERPOTENTIAL)
+
+        self.assertEqual([v.number for v in repository.history(OVERPOTENTIAL)], [3])
+
+    def test_a_seeded_property_ignores_later_changes_to_its_seed_file(self):
+        self.seeded_repository(self.seed_folder(overpotential=text(version=3))).list_latest()
+        changed = self.seed_folder(
+            overpotential=text(version=7, instructions="Changed."),
+            stability=text(property="stability", examples=[]),
+        )
+
+        repository = self.seeded_repository(changed)
+
+        self.assertEqual(repository.latest(OVERPOTENTIAL).number, 3)
+        instructions = repository.latest(OVERPOTENTIAL).prompt_set.instructions
+        self.assertEqual(instructions, "Report overpotentials.")
+        self.assertEqual(repository.latest(STABILITY).number, 1)
+
+    def test_a_missing_or_invalid_seed_file_leaves_only_that_property_without_a_prompt_set(self):
+        folder = self.seed_folder(
+            overpotential=text(),
+            stability="property: [",
+            activation_energy=text(),  # declares overpotential
+        )
+        repository = self.seeded_repository(folder)
+
+        self.assertEqual([v.property for v in repository.list_latest()], [OVERPOTENTIAL])
+        for prop in (STABILITY, Property.ACTIVATION_ENERGY, Property.ECONOMIC_VIABILITY):
+            with self.subTest(prop=prop), self.assertRaises(NotFound):
+                repository.latest(prop)
+
+    def test_a_save_before_any_read_still_seeds_first(self):
+        repository = self.seeded_repository(self.seed_folder(overpotential=text(version=2)))
+        saved = repository.save(OVERPOTENTIAL, text(instructions="Edited."), base_version=2)
+        self.assertEqual(saved.version.number, 3)
 
     def test_versions_are_numbered_from_one_without_gaps(self):
         first = self.repository.save(OVERPOTENTIAL, text())
@@ -106,6 +181,9 @@ class InMemoryRepositoryTest(RepositoryContract, unittest.TestCase):
     def setUp(self):
         self.repository = InMemoryPromptSetRepository()
 
+    def seeded_repository(self, seed_dir):
+        return self.repository.restarted(seed_dir=seed_dir)
+
 
 class UnreachableNeo4jTest(unittest.TestCase):
     def test_every_call_answers_service_unavailable(self):
@@ -122,6 +200,13 @@ class UnreachableNeo4jTest(unittest.TestCase):
         for call in calls:
             with self.subTest(call=call), self.assertRaises(ServiceUnavailable):
                 call()
+
+    def test_seeding_with_neo4j_down_answers_service_unavailable(self):
+        connection = Neo4jConnection(uri="bolt://127.0.0.1:1", password="unused")
+        repository = Neo4jPromptSetRepository(connection, seed_dir=CONFIG_PROMPTS)
+        self.addCleanup(repository.close)
+        with self.assertRaises(ServiceUnavailable):
+            repository.list_latest()
 
     def test_invalid_text_is_refused_before_neo4j_is_asked(self):
         connection = Neo4jConnection(uri="bolt://127.0.0.1:1", password="unused")
@@ -142,10 +227,45 @@ class Neo4jRepositoryTest(RepositoryContract, unittest.TestCase):
         self.repository = self.new_repository()
         self.cypher("MATCH (n) DETACH DELETE n")
 
-    def new_repository(self):
-        repository = Neo4jPromptSetRepository(self.connection)
+    def new_repository(self, seed_dir=None):
+        repository = Neo4jPromptSetRepository(self.connection, seed_dir=seed_dir)
         self.addCleanup(repository.close)
         return repository
+
+    def seeded_repository(self, seed_dir):
+        reset_seeded()  # a new process
+        return self.new_repository(seed_dir)
+
+    def test_parallel_first_calls_seed_each_property_once(self):
+        folder = self.seed_folder(overpotential=text(version=4))
+        reset_seeded()
+        repositories = [self.new_repository(folder) for _ in range(6)]
+
+        def first_call(index):
+            reset_seeded()  # each as its own process
+            return repositories[index].history(OVERPOTENTIAL)
+
+        with ThreadPoolExecutor(len(repositories)) as pool:
+            list(pool.map(first_call, range(len(repositories))))
+
+        self.assertEqual([v.number for v in self.repository.history(OVERPOTENTIAL)], [4])
+        rows = self.cypher("MATCH (s:PromptSet) RETURN count(s) AS sets")
+        self.assertEqual(rows, [{"sets": 1}])
+
+    def test_seeding_waits_for_neo4j_and_happens_on_the_first_call_after_it_is_up(self):
+        folder = self.seed_folder(overpotential=text())
+        reset_seeded()
+        repository = Neo4jPromptSetRepository(
+            Neo4jConnection(uri="bolt://127.0.0.1:1", password="unused"), seed_dir=folder
+        )
+        self.addCleanup(repository.close)
+        with self.assertRaises(ServiceUnavailable):
+            repository.list_latest()
+
+        repository.close()
+        repository.connection = self.connection
+
+        self.assertEqual([v.number for v in repository.history(OVERPOTENTIAL)], [1])
 
     def cypher(self, query, **params):
         with self.repository._session() as session:

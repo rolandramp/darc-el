@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 from collections.abc import Iterable
 from datetime import datetime, timezone
@@ -17,6 +18,8 @@ from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_valid
 from vocabulary import Property
 
 from .models import ANSWER_FORMAT, PropertyAnswer
+
+logger = logging.getLogger(__name__)
 
 PROMPTS_DIR_ENV = "PROMPTS_DIR"
 DEFAULT_PROMPTS_DIR = "/app/config/prompts"
@@ -262,6 +265,26 @@ def not_found(prop: Property, number: int | None = None) -> PromptSetNotFound:
     if number is None:
         return PromptSetNotFound(f"no Prompt Set for {prop.value}")
     return PromptSetNotFound(f"no version {number} of the {prop.value} Prompt Set")
+
+
+# -- seeding ------------------------------------------------------------------------------------
+
+SEED_NOTE = "seeded from config/prompts"
+
+
+def read_seed(directory: str | Path, prop: Property) -> PromptSetVersion | None:
+    """The first version of prop from its seed file, numbered from the file's `version`
+    key (default 1). A missing or invalid file gives None: prop then has no Prompt Set."""
+    path = prompt_set_path(directory, prop)
+    try:
+        text, prompt_set = prepare_save(prop, path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.warning("no seed for the %s Prompt Set: %s", prop.value, exc)
+        return None
+    except ValueError as exc:
+        logger.warning("the %s seed file %s is invalid: %s", prop.value, path, exc)
+        return None
+    return new_version(prop, prompt_set._file_version, text, prompt_set, SEED_NOTE)
 
 
 def text_revision(text: str) -> str:

@@ -5,12 +5,18 @@
 Versions are immutable and numbered per Property without gaps. A save takes a write lock on
 its Property's PromptSet node before it reads the latest number, so concurrent saves queue up;
 the (property, number) uniqueness constraint (infra.neo4j.CONSTRAINTS) is the backstop.
+
+Seeding is lazy: the first call in a process imports, for every Property without a version,
+its file in the seed folder (config/prompts, in the image through `COPY config`). It never
+runs at startup, so the backend starts with Neo4j down; after that the files are not read
+again for a Property that has a version.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from typing import Any
 
 from infra.errors import ServiceUnavailable
@@ -25,7 +31,20 @@ from .prompt_sets import (
     not_found,
     parse_prompt_set,
     prepare_save,
+    read_seed,
 )
+
+# Where the image keeps the seed files (COPY config).
+SEED_DIR = Path("/app/config/prompts")
+
+# (database, seed folder) pairs already seeded by this process, like infra.neo4j's schema.
+_seeded: set[tuple[str, str]] = set()
+
+
+def reset_seeded() -> None:
+    """Forget which databases this process seeded, as a restart would."""
+    _seeded.clear()
+
 
 _STORED = ("property", "number", "text", "fingerprint", "created_at", "note")
 
@@ -65,11 +84,28 @@ SET v = $node
 """
 
 
-class Neo4jPromptSetRepository:
-    """The PromptSetRepository on Neo4j. Neo4j out of reach → ServiceUnavailable (503)."""
+# MERGE under the PromptSet.property constraint and the write lock make concurrent seeders,
+# in any process, create the first version once; a Property with a version is left alone.
+_SEED_VERSION = """
+MERGE (s:PromptSet {property: $node.property})
+SET s._lock = true
+REMOVE s._lock
+WITH s
+WHERE NOT (s)-[:HAS_VERSION]->(:PromptSetVersion)
+CREATE (s)-[:HAS_VERSION]->(v:PromptSetVersion)
+SET v = $node
+"""
 
-    def __init__(self, connection: Neo4jConnection) -> None:
+
+class Neo4jPromptSetRepository:
+    """The PromptSetRepository on Neo4j. Neo4j out of reach → ServiceUnavailable (503).
+
+    seed_dir is the folder of `<property>.yaml` seed files; None turns seeding off.
+    """
+
+    def __init__(self, connection: Neo4jConnection, seed_dir: str | Path | None = SEED_DIR) -> None:
         self.connection = connection
+        self.seed_dir = None if seed_dir is None else Path(seed_dir)
         self._driver = None
         self._schema_ready = False
 
@@ -102,11 +138,36 @@ class Neo4jPromptSetRepository:
             raise ServiceUnavailable(f"Neo4j cannot be reached: {exc}") from exc
 
     def _read(self, query: str, **params: Any) -> list[dict[str, Any]]:
+        self.ensure_seeded()
         with self._reachable(), self._session() as session:
             return session.execute_read(lambda tx: tx.run(query, **params).data())
 
     def ensure_seeded(self) -> None:
-        """Seeding from config/prompts comes with issue 02."""
+        """Seed every Property without a version from its seed file, once per process per
+        database. A missing or invalid file leaves that Property without a Prompt Set."""
+        if self.seed_dir is None:
+            return
+        key = (self.connection.uri, str(self.seed_dir.resolve()))
+        if key in _seeded:
+            return
+        with self._reachable(), self._session() as session:
+            rows = session.execute_read(
+                lambda tx: tx.run(
+                    "MATCH (s:PromptSet)-[:HAS_VERSION]->(:PromptSetVersion) "
+                    "RETURN DISTINCT s.property AS property"
+                ).data()
+            )
+            stored = {row["property"] for row in rows}
+            for prop in Property:
+                if prop.value in stored:
+                    continue
+                seed = read_seed(self.seed_dir, prop)
+                if seed is not None:
+                    node = version_to_node(seed)
+                    session.execute_write(
+                        lambda tx, node=node: tx.run(_SEED_VERSION, node=node).consume()
+                    )
+        _seeded.add(key)
 
     def list_latest(self) -> list[PromptSetVersion]:
         rows = self._read(
@@ -158,6 +219,7 @@ class Neo4jPromptSetRepository:
         note: str | None = None,
     ) -> SaveResult:
         text, prompt_set = prepare_save(prop, text)
+        self.ensure_seeded()
 
         def write(tx: Any) -> SaveResult:
             record = tx.run(_LOCK_AND_READ_LATEST, property=prop.value).single()

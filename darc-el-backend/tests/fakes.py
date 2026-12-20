@@ -303,33 +303,55 @@ def recording_traces(test: Any, client: Any | None = None) -> RecordingTraces:
 
 
 class InMemoryPromptSetRepository:
-    """The PromptSetRepository rules, kept in memory."""
+    """The PromptSetRepository rules, kept in memory. With seed_dir, the first call seeds
+    every Property that has no version from its file there, as the Neo4j repository does."""
 
-    def __init__(self) -> None:
-        self.versions: dict[Any, list[Any]] = {}
+    def __init__(self, seed_dir: Any = None, versions: dict[Any, list[Any]] | None = None) -> None:
+        self.seed_dir = seed_dir
+        self.versions: dict[Any, list[Any]] = {} if versions is None else versions
         self._lock = threading.Lock()
+        self._seeded = False
+
+    def restarted(self, seed_dir: Any = None) -> InMemoryPromptSetRepository:
+        """A new repository on the same stored versions, as after a restart."""
+        return InMemoryPromptSetRepository(seed_dir=seed_dir, versions=self.versions)
 
     def ensure_seeded(self) -> None:
-        pass
+        from analysis.prompt_sets import read_seed
+        from vocabulary import Property
+
+        with self._lock:
+            if self._seeded or self.seed_dir is None:
+                return
+            for prop in Property:
+                if not self.versions.get(prop):
+                    seed = read_seed(self.seed_dir, prop)
+                    if seed is not None:
+                        self.versions[prop] = [seed]
+            self._seeded = True
 
     def list_latest(self) -> list[Any]:
         from vocabulary import Property
 
+        self.ensure_seeded()
         return [self.versions[prop][-1] for prop in Property if self.versions.get(prop)]
 
     def latest(self, prop: Any) -> Any:
         from analysis.prompt_sets import not_found
 
+        self.ensure_seeded()
         if not self.versions.get(prop):
             raise not_found(prop)
         return self.versions[prop][-1]
 
     def history(self, prop: Any) -> list[Any]:
+        self.ensure_seeded()
         return list(reversed(self.versions.get(prop, [])))
 
     def get(self, prop: Any, number: int) -> Any:
         from analysis.prompt_sets import not_found
 
+        self.ensure_seeded()
         for version in self.versions.get(prop, []):
             if version.number == number:
                 return version
@@ -341,6 +363,7 @@ class InMemoryPromptSetRepository:
         from analysis.prompt_sets import SaveResult, check_base_version, new_version, prepare_save
 
         text, prompt_set = prepare_save(prop, text)
+        self.ensure_seeded()
         with self._lock:
             versions = self.versions.setdefault(prop, [])
             previous = versions[-1] if versions else None
