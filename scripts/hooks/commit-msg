@@ -1,0 +1,8 @@
+#!/bin/sh
+# Commit-msg guardrail: commits in this repo carry no Claude attribution lines.
+# Installed with the pre-commit hook by `make hooks` (`.\make.ps1 hooks`).
+if grep -qiE '^(Co-Authored-By: Claude|.*Generated with \[?Claude Code)' "$1"; then
+    echo "commit-msg: remove the Claude attribution line from the commit message:" >&2
+    grep -iE '^(Co-Authored-By: Claude|.*Generated with \[?Claude Code)' "$1" >&2
+    exit 1
+fi

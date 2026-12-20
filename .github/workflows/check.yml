@@ -1,0 +1,21 @@
+# The repo's checks (scripts/check.py: Ruff lint, Ruff format on changed files, the backend,
+# UI and scripts tests) on every push and pull request. Same command as `make check`.
+name: check
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # format-check diffs against the merge-base with master
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv run --no-project python scripts/check.py
+        env:
+          CHECK_BASE: origin/master

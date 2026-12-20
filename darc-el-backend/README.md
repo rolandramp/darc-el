@@ -825,11 +825,11 @@ From the repository root (`.\make.ps1 <target>` on Windows takes the same target
 
 | Target | What it runs |
 |---|---|
-| `make check` | All of the below, stopping at the first failure. Run it before pushing. |
+| `make check` | All of the below; every step runs, and the failed ones are listed at the end. Run it before pushing. |
 | `make lint` / `make lint-fix` | Ruff lint on the backend, the UI and `scripts/` |
 | `make format-check` | `ruff format --check` on the Python files changed since `master` (`CHECK_BASE` picks another ref) |
 | `make test` | The backend (`pytest`), UI (`manage.py test webapp`) and `scripts/tests` suites |
-| `make hooks` | Once per clone: a pre-commit hook running Ruff lint and format on the staged files |
+| `make hooks` | Once per clone: a pre-commit hook running Ruff lint and format on the staged files, and a commit-msg hook refusing Claude attribution lines |
 | `make test-neo4j` | The backend suite against a fresh throwaway Neo4j, deleted afterwards |
 
 All of them are `scripts/check.py` and `scripts/test_stack.py`.

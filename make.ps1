@@ -113,7 +113,7 @@ Available targets:
   .\make.ps1 format-check  - Ruff format --check on the Python files changed since master
   .\make.ps1 test          - Run the backend, UI and scripts test suites
   .\make.ps1 check         - lint + format-check + test: run before pushing
-  .\make.ps1 hooks         - Install the pre-commit hook (Ruff on staged files)
+  .\make.ps1 hooks         - Install the git hooks (Ruff on staged files, no Claude attribution)
   .\make.ps1 neo4j-test-up - Start a throwaway Neo4j (compose project darc-el-test) for tests
   .\make.ps1 test-neo4j    - Backend tests against a fresh throwaway Neo4j, deleted afterwards
   .\make.ps1 test-stack-up - Throwaway Neo4j + backend + UI (:18000, :18081) for checks by hand

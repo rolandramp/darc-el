@@ -46,7 +46,7 @@ help:
 	@echo "  make format-check  - Ruff format --check on the Python files changed since master"
 	@echo "  make test          - Run the backend, UI and scripts test suites"
 	@echo "  make check         - lint + format-check + test: run before pushing"
-	@echo "  make hooks         - Install the pre-commit hook (Ruff on staged files)"
+	@echo "  make hooks         - Install the git hooks (Ruff on staged files, no Claude attribution)"
 	@echo "  make neo4j-test-up - Start a throwaway Neo4j (compose project darc-el-test) for tests"
 	@echo "  make test-neo4j    - Backend tests against a fresh throwaway Neo4j, deleted afterwards"
 	@echo "  make test-stack-up - Throwaway Neo4j + backend + UI (:18000, :18081) for checks by hand"

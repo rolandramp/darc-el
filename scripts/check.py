@@ -1,7 +1,8 @@
 """The repo's checks: Ruff lint, Ruff format on changed files, the backend, UI and scripts tests.
 
-`make check` runs all of them, in this order, and stops at the first that fails
-(`make lint`, `make format-check`, `make test` run parts). make.ps1 has the same targets.
+`make check` runs all of them, in this order, and runs every step even after one fails,
+then lists the failed steps, so one red suite can't hide another (`make lint`,
+`make format-check`, `make test` run parts). make.ps1 has the same targets.
 
     python scripts/check.py [lint] [format] [test-backend] [test-ui] [test-scripts]   (default: all)
 
@@ -87,11 +88,10 @@ def main(argv: list[str]) -> int:
     if unknown:
         print(f"unknown step(s): {', '.join(unknown)}\n\n{__doc__}")
         return 2
-    for name in argv or list(STEPS):
-        code = STEPS[name]()
-        if code:
-            print(f"\ncheck failed at: {name}")
-            return code
+    failed = [name for name in argv or list(STEPS) if STEPS[name]()]
+    if failed:
+        print(f"\ncheck failed: {', '.join(failed)}")
+        return 1
     return 0
 
 
