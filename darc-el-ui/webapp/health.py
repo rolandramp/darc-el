@@ -17,10 +17,20 @@ PROBE_TIMEOUT_SECONDS = 3.0
 
 
 @dataclass(frozen=True)
+class VersionSource:
+    """Where a service reports its version: a JSON field, read from the health payload
+    or, given a reference, from a second GET resolved against the health URL."""
+
+    field: str = "version"
+    reference: str | None = None  # e.g. "props" turns ".../health" into ".../props"
+
+
+@dataclass(frozen=True)
 class ServiceCheck:
     name: str
     url: str
     profile: str | None = None  # compose profile; None means started by default
+    version: VersionSource | None = VersionSource()  # None: the service reports none
 
 
 @dataclass(frozen=True)
@@ -41,16 +51,19 @@ class ServiceHealth:
         return "status-fail"
 
 
+LLAMACPP_VERSION = VersionSource("build_info", reference="props")  # /props beside /health
+
+
 def configured_checks() -> list[ServiceCheck]:
     urls = settings.SERVICE_HEALTH_URLS
     return [
         ServiceCheck("Backend API", urls["backend"]),
-        ServiceCheck("Neo4j Knowledge Graph", urls["neo4j"]),
-        ServiceCheck("Embedding Server (llama.cpp)", urls["embed"]),
-        ServiceCheck("Chat LLM (llama.cpp)", urls["llm"], profile="gpu"),
-        ServiceCheck("OCR Server (llama.cpp)", urls["ocr"], profile="ocr"),
-        ServiceCheck("Ollama", urls["ollama"], profile="ollama"),
-        ServiceCheck("Chat LLM (Strata)", urls["strata"], profile="strata"),
+        ServiceCheck("Neo4j Knowledge Graph", urls["neo4j"], version=VersionSource("neo4j_version")),
+        ServiceCheck("Embedding Server (llama.cpp)", urls["embed"], version=LLAMACPP_VERSION),
+        ServiceCheck("Chat LLM (llama.cpp)", urls["llm"], profile="gpu", version=LLAMACPP_VERSION),
+        ServiceCheck("OCR Server (llama.cpp)", urls["ocr"], profile="ocr", version=LLAMACPP_VERSION),
+        ServiceCheck("Ollama", urls["ollama"], profile="ollama", version=VersionSource(reference="api/version")),
+        ServiceCheck("Chat LLM (Strata)", urls["strata"], profile="strata", version=None),
         ServiceCheck("Langfuse (tracing)", urls["langfuse"], profile="langfuse"),
     ]
 
@@ -70,14 +83,30 @@ def _error_message(response: httpx.Response) -> str:
     return str(payload)[:200]
 
 
-def _reported_version(response: httpx.Response) -> str | None:
+def _reported_version(response: httpx.Response, field: str) -> str | None:
     try:
         payload: Any = response.json()
     except Exception:
         return None
-    if isinstance(payload, dict) and payload.get("version"):
-        return str(payload["version"])
+    if isinstance(payload, dict) and payload.get(field):
+        return str(payload[field])
     return None
+
+
+def _fetch_version(client: httpx.Client, check: ServiceCheck, health: httpx.Response) -> str | None:
+    """The version a healthy service reports; None on any failure, which never affects its state."""
+    source = check.version
+    if source is None:
+        return None
+    if source.reference is None:
+        return _reported_version(health, source.field)
+    try:
+        response = client.get(httpx.URL(check.url).join(source.reference))
+    except Exception:
+        return None
+    if not response.is_success:
+        return None
+    return _reported_version(response, source.field)
 
 
 def probe(client: httpx.Client, check: ServiceCheck) -> ServiceHealth:
@@ -95,7 +124,7 @@ def probe(client: httpx.Client, check: ServiceCheck) -> ServiceHealth:
         return result("unreachable", str(exc))
 
     if response.is_success:
-        return result("up", f"HTTP {response.status_code}", _reported_version(response))
+        return result("up", f"HTTP {response.status_code}", _fetch_version(client, check, response))
     message = _error_message(response)
     # llama.cpp answers 503 "Loading model" until the weights are in memory.
     if response.status_code == 503 and "loading" in message.lower():

@@ -104,7 +104,7 @@ default_model: mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M
 default_embedding_model: nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0
 default_ocr_model: ATH-MaaS/OvisOCR3-GGUF:Q4_K_M
 providers:
-  llama_cpp: {base_url: "http://darc-el-llama-cpp-backend:8080", profile: gpu}
+  llama_cpp: {base_url: "http://darc-el-llama-cpp-backend:8080", profile: llamacpp}
   openai: {base_url: "https://api.openai.com/v1", api_key: "${OPENAI_API_KEY}", requires_key: true}
 models:
   mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M:

@@ -737,7 +737,7 @@ class ServiceHealthTest(SimpleTestCase):
         self.addCleanup(target.stop)
 
     def langfuse_check(self):
-        return next(c for c in health.configured_checks() if c.profile == "langfuse")
+        return self.check_named("Langfuse (tracing)")
 
     def test_classifies_each_service(self):
         checks = [
@@ -782,6 +782,138 @@ class ServiceHealthTest(SimpleTestCase):
         [result] = health.check_all([self.langfuse_check()])
         self.assertEqual(result.state, "up")
         self.assertEqual(result.version, "3.2.1")
+
+    def check_named(self, name):
+        return next(c for c in health.configured_checks() if c.name == name)
+
+    def test_neo4j_reports_its_version_from_the_discovery_document(self):
+        self.transport(
+            lambda request: httpx.Response(200, json={"neo4j_version": "5.26.0", "neo4j_edition": "community"})
+        )
+        [result] = health.check_all([self.check_named("Neo4j Knowledge Graph")])
+        self.assertEqual(result.state, "up")
+        self.assertEqual(result.version, "5.26.0")
+
+    def test_llamacpp_servers_report_build_info_from_props(self):
+        names = ["Embedding Server (llama.cpp)", "Chat LLM (llama.cpp)", "OCR Server (llama.cpp)"]
+        checks = [self.check_named(name) for name in names]
+        builds = {
+            str(httpx.URL(check.url).copy_with(path="/props")): f"b6123-{i}" for i, check in enumerate(checks)
+        }
+
+        def handler(request):
+            if str(request.url) in builds:
+                return httpx.Response(200, json={"build_info": builds[str(request.url)]})
+            return httpx.Response(200, json={"status": "ok"})
+
+        self.transport(handler)
+        results = health.check_all(checks)
+        self.assertEqual([r.state for r in results], ["up"] * 3)
+        self.assertEqual([r.version for r in results], ["b6123-0", "b6123-1", "b6123-2"])
+
+    def test_ollama_reports_its_version_from_api_version(self):
+        def handler(request):
+            if request.url.path == "/api/version":
+                return httpx.Response(200, json={"version": "0.12.3"})
+            return httpx.Response(200, text="Ollama is running")
+
+        self.transport(handler)
+        [result] = health.check_all([self.check_named("Ollama")])
+        self.assertEqual(result.state, "up")
+        self.assertEqual(result.version, "0.12.3")
+
+    def test_ollama_version_url_resolves_against_a_base_url_without_slash(self):
+        def handler(request):
+            if str(request.url) == "http://ollama:11434/api/version":
+                return httpx.Response(200, json={"version": "0.12.3"})
+            return httpx.Response(200, text="Ollama is running")
+
+        self.transport(handler)
+        with override_settings(
+            SERVICE_HEALTH_URLS={**settings.SERVICE_HEALTH_URLS, "ollama": "http://ollama:11434"}
+        ):
+            [result] = health.check_all([self.check_named("Ollama")])
+        self.assertEqual(result.version, "0.12.3")
+
+    def test_failing_props_request_leaves_llamacpp_up_without_version(self):
+        def handler(request):
+            if request.url.path == "/props":
+                return httpx.Response(500, text="boom")
+            return httpx.Response(200, json={"status": "ok"})
+
+        self.transport(handler)
+        [result] = health.check_all([self.check_named("Embedding Server (llama.cpp)")])
+        self.assertEqual(result.state, "up")
+        self.assertEqual(result.detail, "HTTP 200")
+        self.assertIsNone(result.version)
+
+    def test_failing_version_request_leaves_service_up_without_version(self):
+        failures = {
+            "connection error": None,
+            "non-2xx": httpx.Response(404, text="not found"),
+            "bad json": httpx.Response(200, text="<html>"),
+            "missing field": httpx.Response(200, json={"other": "x"}),
+        }
+        current = {}
+
+        def handler(request):
+            if request.url.path == "/api/version":
+                if current["response"] is None:
+                    raise httpx.ConnectError("refused", request=request)
+                return current["response"]
+            return httpx.Response(200, text="Ollama is running")
+
+        self.transport(handler)
+        for label, version_response in failures.items():
+            with self.subTest(label):
+                current["response"] = version_response
+                [result] = health.check_all([self.check_named("Ollama")])
+                self.assertEqual(result.state, "up")
+                self.assertEqual(result.detail, "HTTP 200")
+                self.assertIsNone(result.version)
+
+    def test_no_version_request_unless_service_is_up(self):
+        def loading(request):
+            return httpx.Response(503, json={"error": {"code": 503, "message": "Loading model"}})
+
+        def down(request):
+            return httpx.Response(500, text="boom")
+
+        def refused(request):
+            raise httpx.ConnectError("refused", request=request)
+
+        def timeout(request):
+            raise httpx.ReadTimeout("slow", request=request)
+
+        cases = [
+            ("loading", loading, "Chat LLM (llama.cpp)"),
+            ("down", down, "Ollama"),
+            ("not running", refused, "Ollama"),
+            ("unreachable", refused, "Embedding Server (llama.cpp)"),
+            ("unreachable", timeout, "OCR Server (llama.cpp)"),
+        ]
+        current = {}
+        paths = []
+
+        def handler(request):
+            paths.append(request.url.path)
+            return current["respond"](request)
+
+        self.transport(handler)
+        for state, respond, name in cases:
+            with self.subTest(state=state, service=name):
+                current["respond"] = respond
+                paths.clear()
+                [result] = health.check_all([self.check_named(name)])
+                self.assertEqual(result.state, state)
+                self.assertIsNone(result.version)
+                self.assertEqual(len(paths), 1)
+
+    def test_strata_reports_no_version(self):
+        self.transport(lambda request: httpx.Response(200, json={"status": "ok", "version": "1.0"}))
+        [result] = health.check_all([self.check_named("Chat LLM (Strata)")])
+        self.assertEqual(result.state, "up")
+        self.assertIsNone(result.version)
 
     def test_langfuse_without_its_profile_is_not_running(self):
         def refused(request):
