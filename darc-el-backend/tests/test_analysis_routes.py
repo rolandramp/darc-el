@@ -12,7 +12,13 @@ from workspace import MemoryStorage, Workspace
 
 import analyze_cli
 import main
-from tests.fakes import BrokenStorage, FakeModels, InMemoryPromptSetRepository, cli_workspace
+from tests.fakes import (
+    BrokenStorage,
+    FakeModels,
+    InMemoryPromptSetRepository,
+    cli_workspace,
+    recording_traces,
+)
 from tests.paths import REPO_ROOT
 from tests.test_analysis_run_service import GROUND_TRUTH, RunFixture
 from tests.test_tracing import without_langfuse_env
@@ -180,6 +186,50 @@ class AnalysisRouteTest(RunFixture):
         session = f"http://localhost:3000/project/darc-el/sessions/{started['id']}"
         self.assertEqual(started["langfuse_session_url"], session)
         self.assertEqual(status["langfuse_session_url"], session)
+
+    def trace_links(self, run_id):
+        findings = self.http.get(f"/analysis/runs/{run_id}/findings").json()["findings"]
+        return {f["doi"]: f["langfuse_trace_url"] for f in findings}
+
+    def test_a_traced_finding_links_to_the_trace_that_produced_it(self):
+        self.links_on()
+        traces = recording_traces(self)
+        request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL])
+        first = self.service().run(request)
+        reusing = self.service().run(request)
+
+        expected = {
+            doi: f"http://localhost:3000/project/darc-el/traces/{scope.trace_id}"
+            for doi, scope in zip(first.dois, traces.scopes[:2], strict=True)
+        }
+        self.assertEqual(self.trace_links(first.id), expected)
+        # The reusing run's Findings open the first run's Traces.
+        self.assertEqual(self.trace_links(reusing.id), expected)
+
+    def test_a_finding_has_no_trace_link_without_a_trace_id_or_the_link_variables(self):
+        self.links_on()
+        untraced = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+        self.assertEqual(set(self.trace_links(untraced.id).values()), {None})
+
+        recording_traces(self)
+        traced = self.service().run(
+            AnalysisRunRequest(properties=[Property.OVERPOTENTIAL], overwrite=True)
+        )
+        with without_langfuse_env():
+            self.assertEqual(set(self.trace_links(traced.id).values()), {None})
+
+    def test_the_findings_csv_carries_no_trace(self):
+        request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL])
+        untraced = self.service().run(request)
+        before = self.http.get(f"/analysis/runs/{untraced.id}/findings.csv").text
+        self.links_on()
+        recording_traces(self)
+        traced = self.service().run(request.model_copy(update={"overwrite": True}))
+        after = self.http.get(f"/analysis/runs/{traced.id}/findings.csv").text
+        self.assertTrue(all(f.trace_id for f in self.store.run_findings(traced.id)))
+        header = after.splitlines()[0]
+        self.assertEqual(header, before.splitlines()[0])
+        self.assertNotIn("trace", header)
 
     def test_store_failure_is_502(self):
         main.app.state.workspace = lambda: self.workspace(BrokenStorage())

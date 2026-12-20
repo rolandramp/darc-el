@@ -16,7 +16,7 @@ from infra import tracing
 from infra.background_operations import Launch, OperationInterface
 from infra.errors import upstream
 
-from .models import AnalysisRun, AnalysisRunRequest, FindingOutcome
+from .models import AnalysisRun, AnalysisRunRequest, FindingOutcome, StoredFinding
 from .runs import AnalysisRunService
 
 KIND = "analysis"
@@ -42,6 +42,20 @@ def run_payload(run: AnalysisRun, with_outcomes: bool = True) -> dict[str, Any]:
 def session_link(run: AnalysisRun) -> str | None:
     """The run's Langfuse Session page: None unless it was traced and the links are configured."""
     return tracing.session_url(run.id) if run.traced else None
+
+
+def finding_payload(finding: StoredFinding) -> dict[str, Any]:
+    """A Finding as the HTTP interface shows it: its fields and, when it has a Trace and the
+    links are configured, the link to the Langfuse Trace that produced it."""
+    payload = finding.model_dump(mode="json")
+    payload["langfuse_trace_url"] = trace_link(finding)
+    return payload
+
+
+def trace_link(finding: StoredFinding) -> str | None:
+    """The Langfuse page of the Trace that produced the Finding: None without a Trace id or
+    when the links aren't configured."""
+    return tracing.trace_url(finding.trace_id) if finding.trace_id else None
 
 
 def start(

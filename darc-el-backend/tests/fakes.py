@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+import uuid
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -263,11 +264,13 @@ class RecordedScope:
     tags: list[str]
     thread: int = 0
     calls: list[dict[str, Any]] = field(default_factory=list)
+    trace_id: str = ""
 
 
 class RecordingTraces:
     """Stands in for `infra.tracing.trace_scope`: records each scope it is given and, when told a
-    client, the calls that client got while the scope was open."""
+    client, the calls that client got while the scope was open. Each scope yields a new Trace
+    id, kept on its RecordedScope."""
 
     def __init__(self, client: Any | None = None) -> None:
         self.scopes: list[RecordedScope] = []
@@ -281,14 +284,19 @@ class RecordingTraces:
         session_id: str | None = None,
         metadata: dict[str, Any] | None = None,
         tags: Sequence[str] = (),
-    ) -> Iterator[None]:
+    ) -> Iterator[str]:
         scope = RecordedScope(
-            name, session_id, dict(metadata or {}), list(tags), threading.get_ident()
+            name,
+            session_id,
+            dict(metadata or {}),
+            list(tags),
+            threading.get_ident(),
+            trace_id=uuid.uuid4().hex,
         )
         self.scopes.append(scope)
         before = len(self._calls())
         try:
-            yield
+            yield scope.trace_id
         finally:
             scope.calls = self._calls()[before:]
 

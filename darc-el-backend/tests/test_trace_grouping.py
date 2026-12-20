@@ -1,11 +1,12 @@
 """Langfuse grouping, seen through a recording `trace_scope`: one Trace per Document of an
 Analysis Run or a Text Extraction, grouped in a Session, and one Trace per Prompt Trial."""
 
+import os
 import tempfile
 import threading
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import analysis
 import text_extraction
@@ -92,6 +93,62 @@ class AnalysisRunGroupingTest(RunFixture):
             (metadata["temperature"], metadata["max_tokens"], metadata["top_p"]), (0.7, 900, 0.9)
         )
         self.assertEqual(metadata["reasoning_effort"], "low")
+
+    def trace_ids(self, run_id):
+        return {(f.doi, f.property): f.trace_id for f in self.store.run_findings(run_id)}
+
+    def test_each_finding_stores_the_trace_of_its_document(self):
+        run = self.service().run(
+            AnalysisRunRequest(properties=[Property.OVERPOTENTIAL, Property.ECONOMIC_VIABILITY])
+        )
+
+        first, second = (scope.trace_id for scope in self.traces.scopes)
+        self.assertNotEqual(first, second)
+        self.assertEqual(
+            self.trace_ids(run.id),
+            {
+                (A, Property.OVERPOTENTIAL): first,
+                (A, Property.ECONOMIC_VIABILITY): first,
+                (B, Property.OVERPOTENTIAL): second,
+                (B, Property.ECONOMIC_VIABILITY): second,
+            },
+        )
+
+    def test_a_reused_finding_keeps_the_trace_that_produced_it(self):
+        request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL])
+        first = self.service().run(request)
+        second = self.service().run(request)
+
+        self.assertEqual(second.summary()["reused"], 2)
+        self.assertEqual(len(self.traces.scopes), 4)
+        self.assertEqual(self.trace_ids(second.id), self.trace_ids(first.id))
+        self.assertEqual(
+            set(self.trace_ids(second.id).values()),
+            {scope.trace_id for scope in self.traces.scopes[:2]},
+        )
+
+    def test_an_overwritten_finding_stores_the_new_trace(self):
+        request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL])
+        self.service().run(request)
+        run = self.service().run(request.model_copy(update={"overwrite": True}))
+
+        self.assertEqual(run.summary()["analysed"], 2)
+        self.assertEqual(
+            self.trace_ids(run.id),
+            {
+                (A, Property.OVERPOTENTIAL): self.traces.scopes[2].trace_id,
+                (B, Property.OVERPOTENTIAL): self.traces.scopes[3].trace_id,
+            },
+        )
+
+
+class UntracedAnalysisRunTest(RunFixture):
+    def test_findings_of_an_untraced_run_have_no_trace_id(self):
+        # The real trace_scope, with tracing off.
+        with patch.dict(os.environ, {"LANGFUSE_PUBLIC_KEY": ""}):
+            run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+
+        self.assertEqual([f.trace_id for f in self.store.run_findings(run.id)], [None, None])
 
 
 class BackgroundAnalysisRunGroupingTest(RunFixture, unittest.IsolatedAsyncioTestCase):

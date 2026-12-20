@@ -37,6 +37,7 @@ _FINDING_SCALARS = (
     "pages_failed",
     "duration_s",
     "created_at",
+    "trace_id",  # absent on Findings stored before Trace ids: reads as None
 )
 
 

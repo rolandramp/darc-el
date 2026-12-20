@@ -145,9 +145,10 @@ def trace_scope(
     session_id: str | None = None,
     metadata: Mapping[str, Any] | None = None,
     tags: Sequence[str] = (),
-) -> Iterator[None]:
+) -> Iterator[str | None]:
     """One Langfuse Trace named `name` for every traced call made inside the block, in the
-    Session `session_id` when one is given, carrying `metadata` and `tags`.
+    Session `session_id` when one is given, carrying `metadata` and `tags`. The block gets the
+    Trace's id, or None when no Trace was opened.
 
     The Trace is always a new one, never nested under a span already current. Open it in the
     thread that makes the calls: the Trace follows the thread's context. With
@@ -156,9 +157,10 @@ def trace_scope(
     """
     client = _langfuse_client() if tracing_enabled() else None
     if client is None:
-        yield
+        yield None
         return
     scope = ExitStack()
+    trace_id: str | None = None
     try:
         from langfuse import propagate_attributes  # type: ignore[import-not-found]
         from opentelemetry import context as otel_context
@@ -167,7 +169,9 @@ def trace_scope(
         # span the caller inherited, such as FastAPI's request span, which a Background
         # Operation's worker thread carries. Every Document would then share that one trace.
         scope.callback(otel_context.detach, otel_context.attach(otel_context.Context()))
-        scope.enter_context(client.start_as_current_observation(name=name, as_type="span"))
+        observation = scope.enter_context(
+            client.start_as_current_observation(name=name, as_type="span")
+        )
         scope.enter_context(
             propagate_attributes(
                 session_id=session_id,
@@ -176,12 +180,13 @@ def trace_scope(
                 trace_name=name,
             )
         )
+        trace_id = getattr(observation, "trace_id", None) or None
     except Exception:
         _scope_failed()
         _close_scope(scope, None)
         scope = ExitStack()
     try:
-        yield
+        yield trace_id
     except BaseException as error:
         _close_scope(scope, error)
         raise

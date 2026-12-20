@@ -187,11 +187,13 @@ class AnalysisRunService:
                     session_id=run.id,
                     metadata=self._trace_metadata(run, asker, doi),
                     tags=[run.method.value, run.model],
-                ):
+                ) as trace_id:
                     for prop in run.properties:
                         if should_stop():
                             raise RunCancelled
-                        outcome = self._one(run, method, doi, prompt_sets[prop], overwrite)
+                        outcome = self._one(
+                            run, method, doi, prompt_sets[prop], overwrite, trace_id
+                        )
                         run.outcomes.append(outcome)
                         self.store.save_run(run)
                         if on_progress:
@@ -237,7 +239,10 @@ class AnalysisRunService:
         doi: str,
         prompt_set: PromptSet,
         overwrite: bool,
+        trace_id: str | None = None,
     ) -> FindingOutcome:
+        """One Document x Property. A Finding it creates records `trace_id`, the Trace it was
+        made in; a reused one keeps the Trace that produced it."""
         prop = prompt_set.property
         max_tokens = run.max_tokens
         if not parameters_recorded(max_tokens):
@@ -296,6 +301,7 @@ class AnalysisRunService:
             pages_failed=result.failed_calls,
             duration_s=duration,
             created_at=_now_iso(),
+            trace_id=trace_id,
         )
         self.store.save_finding(run.id, stored)
         return FindingOutcome(

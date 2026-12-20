@@ -507,6 +507,15 @@ class ExportAndNodesTest(RunFixture):
             run = self.run_.model_copy(update={"traced": traced})
             self.assertIs(node_to_run(run_to_node(run)).traced, traced)
 
+    def test_the_trace_id_round_trips_through_nodes(self):
+        finding = self.findings[0].model_copy(update={"trace_id": "abc123"})
+        self.assertEqual(node_to_finding(finding_to_node(finding)).trace_id, "abc123")
+
+    def test_findings_stored_before_trace_ids_load_without_one(self):
+        old_finding = finding_to_node(self.findings[0].model_copy(update={"trace_id": "abc123"}))
+        del old_finding["trace_id"]
+        self.assertIsNone(node_to_finding(old_finding).trace_id)
+
     def test_records_stored_before_top_p_and_effort_load_them_as_null(self):
         old_run = run_to_node(self.run_)
         del old_run["top_p"], old_run["reasoning_effort"]

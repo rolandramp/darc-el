@@ -225,6 +225,13 @@ class StoredFinding(PropertyFinding):
     pages_failed: int = 0
     duration_s: float = 0.0
     created_at: str = ""
+    trace_id: str | None = Field(
+        default=None,
+        description=(
+            "The Langfuse Trace whose calls produced this Finding; None when untraced, or for "
+            "Findings stored before Trace ids were."
+        ),
+    )
 
 
 # Which Documents a run was asked to cover: the whole Corpus, the Ground Truth

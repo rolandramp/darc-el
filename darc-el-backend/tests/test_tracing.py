@@ -69,8 +69,10 @@ class FakeLangfuse:
     def start_as_current_observation(self, *, name, as_type="span"):
         self.calls.append(f"open {as_type} {name}")
         self.parents.append(trace.get_current_span().get_span_context())
+        # The SDK's observation carries the id of the Trace it belongs to.
+        observation = types.SimpleNamespace(trace_id=f"trace{len(self.parents)}")
         try:
-            yield
+            yield observation
         except BaseException as error:
             self.calls.append(f"close {name} after {type(error).__name__}")
             raise
@@ -436,8 +438,28 @@ class DisabledTraceScopeTest(DisabledTracingTestCase):
         with self.assertRaises(KeyError), tracing.trace_scope("analysis"):
             raise KeyError("work failed")
 
+    def test_a_scope_yields_no_trace_id(self):
+        with tracing.trace_scope("analysis", session_id="run1") as trace_id:
+            self.assertIsNone(trace_id)
+
 
 class TraceScopeTest(EnabledTracingTestCase):
+    def test_a_scope_yields_the_id_of_the_trace_it_opened(self):
+        ids = []
+        for doi in ("a", "b"):
+            with tracing.trace_scope("analysis", metadata={"doi": doi}) as trace_id:
+                ids.append(trace_id)
+        self.assertEqual(ids, ["trace1", "trace2"])
+
+    def test_a_scope_that_failed_to_open_yields_no_trace_id(self):
+        def broken(**_):
+            raise RuntimeError("bad attribute")
+
+        sys.modules["langfuse"].propagate_attributes = broken
+        with self.assertLogs("infra.tracing", "WARNING"):
+            with tracing.trace_scope("analysis") as trace_id:
+                self.assertIsNone(trace_id)
+
     def test_a_scope_is_one_root_observation_carrying_the_trace_attributes(self):
         with tracing.trace_scope(
             "analysis",
@@ -525,8 +547,8 @@ class TraceScopeTest(EnabledTracingTestCase):
 
     def test_without_a_langfuse_client_a_scope_does_nothing(self):
         with patch.object(tracing, "_setup_failed", True):
-            with tracing.trace_scope("analysis"):
-                pass
+            with tracing.trace_scope("analysis") as trace_id:
+                self.assertIsNone(trace_id)
         self.assertEqual(FakeLangfuse.instances, [])
 
 
