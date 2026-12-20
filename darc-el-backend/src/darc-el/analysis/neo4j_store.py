@@ -125,7 +125,9 @@ MERGE (r)-[:USED_PROMPT {property: used.property}]->(v)
 
 
 def _used_prompts(run: AnalysisRun) -> list[dict[str, Any]]:
-    return [{"property": prop.value, "number": number} for prop, number in run.prompt_numbers.items()]
+    return [
+        {"property": prop.value, "number": number} for prop, number in run.prompt_numbers.items()
+    ]
 
 
 class Neo4jAnalysisStore:
@@ -151,7 +153,9 @@ class Neo4jAnalysisStore:
     def save_run(self, run: AnalysisRun) -> None:
         with self._session() as session:
             session.execute_write(
-                lambda tx: tx.run(_SAVE_RUN, node=run_to_node(run), used=_used_prompts(run)).consume()
+                lambda tx: tx.run(
+                    _SAVE_RUN, node=run_to_node(run), used=_used_prompts(run)
+                ).consume()
             )
 
     def get_finding(self, key: str) -> StoredFinding | None:

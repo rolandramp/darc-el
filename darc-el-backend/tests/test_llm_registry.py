@@ -121,13 +121,17 @@ class ModelParameterTests(unittest.TestCase):
         ):
             parse_registry(raw)
         del raw["models"]["local-chat"]["parameters"]
-        with self.assertRaisesRegex(ValueError, r"model 'local-chat' lacks the parameters temperature"):
+        with self.assertRaisesRegex(
+            ValueError, r"model 'local-chat' lacks the parameters temperature"
+        ):
             parse_registry(raw)
 
     def test_an_ocr_model_without_parameters_is_refused(self):
         raw = registry()
         raw["models"]["ocr"] = {"provider": "local", "role": "ocr"}
-        with self.assertRaisesRegex(ValueError, r"model 'ocr' lacks the parameters .*request_timeout"):
+        with self.assertRaisesRegex(
+            ValueError, r"model 'ocr' lacks the parameters .*request_timeout"
+        ):
             parse_registry(raw)
 
     def test_keys_of_another_role_are_refused(self):
@@ -136,7 +140,11 @@ class ModelParameterTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "request_timeout: Extra inputs are not permitted"):
             parse_registry(raw)
         raw = registry()
-        raw["models"]["ocr"] = {"provider": "local", "role": "ocr", "parameters": OCR | {"use_json_schema": True}}
+        raw["models"]["ocr"] = {
+            "provider": "local",
+            "role": "ocr",
+            "parameters": OCR | {"use_json_schema": True},
+        }
         with self.assertRaisesRegex(ValueError, "use_json_schema: Extra inputs are not permitted"):
             parse_registry(raw)
 
@@ -153,7 +161,11 @@ class ModelParameterTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, key, msg=f"{key}={value}"):
                 parse_registry(raw)
         raw = registry()
-        raw["models"]["ocr"] = {"provider": "local", "role": "ocr", "parameters": OCR | {"request_timeout": 0}}
+        raw["models"]["ocr"] = {
+            "provider": "local",
+            "role": "ocr",
+            "parameters": OCR | {"request_timeout": 0},
+        }
         with self.assertRaisesRegex(ValueError, "request_timeout"):
             parse_registry(raw)
         raw = registry()
@@ -196,7 +208,11 @@ class ModelParameterTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, f"{key}: Extra inputs are not permitted"):
                 parse_registry(raw)
         raw = registry()
-        raw["models"]["ocr"] = {"provider": "local", "role": "ocr", "parameters": OCR | {"temperature": None}}
+        raw["models"]["ocr"] = {
+            "provider": "local",
+            "role": "ocr",
+            "parameters": OCR | {"temperature": None},
+        }
         with self.assertRaisesRegex(ValueError, "temperature"):
             parse_registry(raw)
 
@@ -233,10 +249,14 @@ class ApiKeyTests(unittest.TestCase):
 
     def test_env_reference_is_expanded(self):
         key = resolve_api_key("cloud", self.cloud, {}, {"CLOUD_KEY": " env-key-0123456789 "})
-        self.assertEqual((key.value, key.source, key.env_var), ("env-key-0123456789", "env", "CLOUD_KEY"))
+        self.assertEqual(
+            (key.value, key.source, key.env_var), ("env-key-0123456789", "env", "CLOUD_KEY")
+        )
 
     def test_the_secrets_file_wins_over_the_environment(self):
-        key = resolve_api_key("cloud", self.cloud, {"cloud": "secret-key-abcd"}, {"CLOUD_KEY": "env"})
+        key = resolve_api_key(
+            "cloud", self.cloud, {"cloud": "secret-key-abcd"}, {"CLOUD_KEY": "env"}
+        )
         self.assertEqual((key.value, key.source), ("secret-key-abcd", "secrets"))
 
     def test_a_missing_key_is_none(self):
@@ -259,8 +279,9 @@ class ClientServiceTests(unittest.TestCase):
             registry_config=parse_registry(registry()),
             secrets=secrets or {},
             environ=environ or {},
-            client_factory=lambda base_url, api_key: built.append((base_url, api_key))
-            or (base_url, api_key),
+            client_factory=lambda base_url, api_key: (
+                built.append((base_url, api_key)) or (base_url, api_key)
+            ),
         )
         return service, built
 
@@ -335,11 +356,16 @@ class ProbeTests(unittest.TestCase):
     def test_a_wrong_key_is_unreachable_with_the_reason(self):
         status = self.status(environ={"CLOUD_KEY": "wrong"})
         self.assertEqual(status["providers"]["cloud"]["state"], "unreachable")
-        self.assertIn("rejected the API key (401): invalid key", status["providers"]["cloud"]["detail"])
+        self.assertIn(
+            "rejected the API key (401): invalid key", status["providers"]["cloud"]["detail"]
+        )
 
     def test_models_carry_their_provider_state_and_listing(self):
         status = self.status()
-        self.assertEqual(status["models"]["local-chat"], {"provider": "local", "role": "chat", "state": "available", "listed": True})
+        self.assertEqual(
+            status["models"]["local-chat"],
+            {"provider": "local", "role": "chat", "state": "available", "listed": True},
+        )
         self.assertFalse(status["models"]["local-embed"]["listed"])
         self.assertIsNone(status["models"]["cloud-chat"]["listed"])
         self.assertEqual(status["models"]["cloud-chat"]["state"], "not configured")
@@ -460,7 +486,9 @@ class RegistryRouteTests(unittest.TestCase):
         self.assertEqual(response.status_code, 200, response.text)
         saved = self.client.get("/llm/registry").json()["registry"]["models"]["local-chat"]
         self.assertEqual(saved["parameters"], CHAT | set_values)
-        self.assertEqual(self.file.load().chat_parameters("local-chat").model_dump(), CHAT | set_values)
+        self.assertEqual(
+            self.file.load().chat_parameters("local-chat").model_dump(), CHAT | set_values
+        )
 
     def test_a_save_missing_top_p_is_refused(self):
         payload = self.client.get("/llm/registry").json()
@@ -492,7 +520,9 @@ class RegistryRouteTests(unittest.TestCase):
         revision = self.client.get("/llm/registry").json()["revision"]
         raw = registry()
         del raw["models"]["local-chat"]
-        response = self.client.put("/llm/registry", json={"registry": raw, "base_revision": revision})
+        response = self.client.put(
+            "/llm/registry", json={"registry": raw, "base_revision": revision}
+        )
         self.assertEqual(response.status_code, 400)
         self.assertIn("default chat model 'local-chat'", response.json()["detail"])
         self.assertEqual(self.app.state.llm_client_service.default_model, "local-chat")
@@ -513,9 +543,7 @@ class RegistryRouteTests(unittest.TestCase):
         payload = self.client.post("/llm/providers/local/probe").json()
         self.assertEqual(payload["listed_models"], ["local-chat", "other"])
 
-        tried = self.client.post(
-            "/llm/providers/cloud/probe", json={"api_key": "k-123"}
-        ).json()
+        tried = self.client.post("/llm/providers/cloud/probe", json={"api_key": "k-123"}).json()
         self.assertEqual(tried["state"], "available")
         self.assertEqual(self.file.secrets(), {})
 

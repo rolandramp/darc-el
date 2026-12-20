@@ -160,9 +160,7 @@ class OcrServiceTests(unittest.TestCase):
         self.assertEqual(kwargs["max_tokens"], 16384)
         self.assertEqual(kwargs["temperature"], 0.0)
         self.assertEqual(kwargs["timeout"], 600)
-        self.assertEqual(
-            kwargs["extra_body"], {"chat_template_kwargs": {"enable_thinking": False}}
-        )
+        self.assertEqual(kwargs["extra_body"], {"chat_template_kwargs": {"enable_thinking": False}})
 
         content = kwargs["messages"][0]["content"]
         self.assertEqual(content[0]["type"], "image_url")
@@ -235,17 +233,31 @@ class OcrServiceTests(unittest.TestCase):
 
         for key in OCR_PARAMETERS:
             with self.subTest(key), self.assertRaisesRegex(ValidationError, key):
-                OcrService(client=MagicMock(), **{k: v for k, v in OCR_PARAMETERS.items() if k != key})
+                OcrService(
+                    client=MagicMock(), **{k: v for k, v in OCR_PARAMETERS.items() if k != key}
+                )
 
     def test_render_scale_shrinks_towards_the_token_budget(self) -> None:
         # A4 in PDF points, rendered at 200 DPI would be ~3820 image tokens.
-        service = OcrService(client=MagicMock(), model_name="ocr-model", **OCR_PARAMETERS, max_image_tokens=1000, dpi=200)
+        service = OcrService(
+            client=MagicMock(),
+            model_name="ocr-model",
+            **OCR_PARAMETERS,
+            max_image_tokens=1000,
+            dpi=200,
+        )
         scale = service._render_scale(595, 842)
         tokens = estimate_image_tokens(round(595 * scale), round(842 * scale))
         self.assertLessEqual(tokens, 1000)
 
     def test_render_scale_stays_positive_for_oversized_pages(self) -> None:
-        service = OcrService(client=MagicMock(), model_name="ocr-model", **OCR_PARAMETERS, max_image_tokens=256, dpi=200)
+        service = OcrService(
+            client=MagicMock(),
+            model_name="ocr-model",
+            **OCR_PARAMETERS,
+            max_image_tokens=256,
+            dpi=200,
+        )
         scale = service._render_scale(30000, 40000)
         self.assertGreater(scale, 0)
         tokens = estimate_image_tokens(round(30000 * scale), round(40000 * scale))

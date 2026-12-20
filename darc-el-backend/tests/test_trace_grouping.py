@@ -73,12 +73,8 @@ class AnalysisRunGroupingTest(RunFixture):
         # Two pages x two Properties for A, one page x two Properties for B.
         self.assertEqual((len(first.calls), len(second.calls)), (4, 2))
         self.assertEqual(len(first.calls) + len(second.calls), len(self.client.calls))
-        self.assertTrue(
-            all("nothing here" in last_passage(c["messages"]) for c in second.calls)
-        )
-        self.assertFalse(
-            any("nothing here" in last_passage(c["messages"]) for c in first.calls)
-        )
+        self.assertTrue(all("nothing here" in last_passage(c["messages"]) for c in second.calls))
+        self.assertFalse(any("nothing here" in last_passage(c["messages"]) for c in first.calls))
 
     def test_the_trace_carries_the_run_overrides(self):
         self.service().run(

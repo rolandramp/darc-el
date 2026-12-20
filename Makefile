@@ -4,7 +4,7 @@ UI_SERVICE ?= darc-el-ui
 PYTHON ?= python
 LANGFUSE_SERVICES = langfuse-web langfuse-worker langfuse-postgres langfuse-clickhouse langfuse-redis langfuse-minio
 
-.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix clean
+.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix format-check test check hooks neo4j-test-up test-neo4j test-stack-up test-stack-down clean
 
 help:
 	@echo "Available targets:"
@@ -41,6 +41,14 @@ help:
 	@echo "  make langfuse-down - Stop and remove the Langfuse containers (data volumes are kept)"
 	@echo "  make lint          - Run static analysis with Ruff"
 	@echo "  make lint-fix      - Run Ruff with auto-fixes"
+	@echo "  make format-check  - Ruff format --check on the Python files changed since master"
+	@echo "  make test          - Run the backend, UI and scripts test suites"
+	@echo "  make check         - lint + format-check + test: run before pushing"
+	@echo "  make hooks         - Install the pre-commit hook (Ruff on staged files)"
+	@echo "  make neo4j-test-up - Start a throwaway Neo4j (compose project darc-el-test) for tests"
+	@echo "  make test-neo4j    - Backend tests against a fresh throwaway Neo4j, deleted afterwards"
+	@echo "  make test-stack-up - Throwaway Neo4j + backend + UI (:18000, :18081) for checks by hand"
+	@echo "  make test-stack-down - Stop the throwaway stack and delete its data"
 	@echo "  make clean         - Remove build artifacts and caches (dist, egg-info, __pycache__, ruff/pytest/mypy caches)"
 
 build:
@@ -134,10 +142,34 @@ langfuse-down:
 	$(COMPOSE) --profile langfuse rm --stop --force $(LANGFUSE_SERVICES)
 
 lint:
-	ruff check darc-el-backend/src darc-el-backend/tests darc-el-ui scripts
+	$(PYTHON) scripts/check.py lint
 
 lint-fix:
-	ruff check --fix darc-el-backend/src darc-el-backend/tests darc-el-ui scripts
+	uv run --project darc-el-backend ruff check --fix darc-el-backend/src darc-el-backend/tests darc-el-ui scripts
+
+format-check:
+	$(PYTHON) scripts/check.py format
+
+test:
+	$(PYTHON) scripts/check.py test-backend test-ui test-scripts
+
+check:
+	$(PYTHON) scripts/check.py
+
+hooks:
+	git config core.hooksPath scripts/hooks
+
+neo4j-test-up:
+	$(PYTHON) scripts/test_stack.py neo4j-up
+
+test-neo4j:
+	$(PYTHON) scripts/test_stack.py pytest
+
+test-stack-up:
+	$(PYTHON) scripts/test_stack.py up
+
+test-stack-down:
+	$(PYTHON) scripts/test_stack.py down
 
 docker-build: compose-build
 

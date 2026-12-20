@@ -146,7 +146,7 @@ class PropertyAsker:
     """Sends one Prompt Set + one text to an OpenAI-compatible chat client.
 
     `temperature`, `max_tokens`, `use_json_schema`, `top_p` and `reasoning_effort` are the
-    model's Model Parameters, from the registry or a run's overrides; they have no defaults here. 
+    model's Model Parameters, from the registry or a run's overrides; they have no defaults here.
     A `temperature`, `top_p` or `reasoning_effort` of None is not sent, so the
     provider's default applies.
     """
@@ -239,7 +239,9 @@ class PropertyAsker:
             "top_p": self.top_p,
             "reasoning_effort": self.reasoning_effort,
         }
-        payload.update({key: value for key, value in nullable_parameters.items() if value is not None})
+        payload.update(
+            {key: value for key, value in nullable_parameters.items() if value is not None}
+        )
         if self.use_json_schema:
             payload["response_format"] = {
                 "type": "json_schema",

@@ -37,11 +37,20 @@ analyze = "analyze_cli:main"
 
 [project.optional-dependencies]
 dev = [
+  "pytest>=9.2.0",
+  "ruff>=0.17.6",
+]
+
+# `uv run` installs this group, so `uv run pytest` and `uv run ruff` use the
+# project's .venv and not a pytest or ruff found elsewhere on PATH (e.g. conda).
+[dependency-groups]
+dev = [
+  "pytest>=9.2.0",
   "ruff>=0.17.6",
 ]
 
 [tool.ruff]
-target-version = "py314"
+target-version = "py313"
 line-length = 100
 src = ["src", "tests"]
 exclude = [

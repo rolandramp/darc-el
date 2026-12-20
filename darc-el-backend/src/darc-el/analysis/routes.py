@@ -398,7 +398,7 @@ async def upload_prompt_set(
         "Property Findings in Neo4j. Findings already stored for the same Document, Property, "
         "method, Rendition, model, Prompt Set version and Model Parameters are reused unless "
         "`overwrite` is true. `temperature`, `top_p` and `reasoning_effort` default to the chat "
-        "model's registry values when missing; an explicit null overrides to \"not sent\" (the "
+        'model\'s registry values when missing; an explicit null overrides to "not sent" (the '
         "field is left out of the request, so the provider's default applies). `max_tokens` "
         "defaults to the registry value when missing or null. "
         "Poll GET /analysis/status for progress."

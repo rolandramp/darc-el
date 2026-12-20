@@ -1,0 +1,40 @@
+# A throwaway copy of the stack, for tests and for checking a change by hand without
+# touching the live install. Use it through `make neo4j-test-up`, `make test-neo4j`,
+# `make test-stack-up` and `make test-stack-down` (scripts/test_stack.py), which run:
+#
+#   docker compose -p darc-el-test -f compose.yml -f compose.test.yml ...
+#
+# The separate project name gives it its own network and its own named volumes
+# (darc-el-test_darc-el-neo4j-data, ...), so its Neo4j starts empty and `down -v`
+# deletes it. Container names and host ports are moved off the live ones.
+#
+# The bind mounts (./data, ./extracted, ./config) are still the repo's own folders:
+# uploading or deleting Documents, or saving the Model Registry, in the test stack
+# changes them for the live stack too.
+
+services:
+  darc-el-backend:
+    container_name: darc-el-test-backend
+    ports: !override
+      - "18000:8000"
+    environment:
+      - NEO4J_URI=bolt://darc-el-neo4j-kg:7687
+      - NEO4J_USER=neo4j
+      - NEO4J_PASS=test4neo4j
+
+  darc-el-ui:
+    container_name: darc-el-test-ui
+    ports: !override
+      - "18081:8081"
+
+  darc-el-neo4j-kg:
+    container_name: darc-el-test-neo4j
+    ports: !override
+      - "17687:7687"
+      - "17474:7474"
+    environment:
+      - NEO4J_AUTH=neo4j/test4neo4j
+    healthcheck:
+      interval: 3s
+      start_period: 5s
+      retries: 40

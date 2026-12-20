@@ -775,34 +775,50 @@ scope" and the pipeline's Benchmark stage is `skipped` with that message:
 | `src/extract_cli.py` | The `extract-pdfs` CLI |
 | `src/analyze_cli.py` | The `analyze` CLI |
 
-## Static Analysis
+## Checks and tests
 
-This project uses Ruff for Python static code analysis and linting.
+From the repository root (`.\make.ps1 <target>` on Windows takes the same targets):
 
-From the repository root:
+| Target | What it runs |
+|---|---|
+| `make check` | All of the below, stopping at the first failure. Run it before pushing. |
+| `make lint` / `make lint-fix` | Ruff lint on the backend, the UI and `scripts/` |
+| `make format-check` | `ruff format --check` on the Python files changed since `master` (`CHECK_BASE` picks another ref) |
+| `make test` | The backend (`pytest`), UI (`manage.py test webapp`) and `scripts/tests` suites |
+| `make hooks` | Once per clone: a pre-commit hook running Ruff lint and format on the staged files |
+| `make test-neo4j` | The backend suite against a fresh throwaway Neo4j, deleted afterwards |
+
+All of them are `scripts/check.py` and `scripts/test_stack.py`.
+
+**Use `uv run`.** Every tool runs as `uv run <tool>` in its project (`darc-el-backend`,
+`darc-el-ui`), which syncs the project's `.venv` with the `dev` dependency group (pytest, ruff)
+first. A bare `pytest` or `ruff`, or `python -m pytest` with an activated conda env, picks up
+whatever is on PATH: another interpreter without this project's dependencies, or an older ruff.
+
+**In a git worktree**, `uv run` builds the worktree its own `.venv` on first use (gitignored). The
+main checkout's `.venv` also works there, because `tests/conftest.py` puts the worktree's `src`
+ahead of the editable install, which points at the main checkout:
+`"<main checkout>/darc-el-backend/.venv/Scripts/python" -m pytest -q`. The repo path contains a
+space: quote every path.
+
+**Neo4j tests.** The Analysis store and Prompt Set repository tests also run against Neo4j when
+`NEO4J_TEST_URI` (with `NEO4J_TEST_USER`, `NEO4J_TEST_PASS`) names a **throwaway** database; they
+wipe it. Otherwise they are skipped. Never point them at the live `darc-el-neo4j-kg`. The
+throwaway one comes from `compose.test.yml` (compose project `darc-el-test`, own volumes, host
+ports moved off the live ones):
 
 ```bash
-make lint
-make lint-fix
+make test-neo4j                 # fresh Neo4j, the whole backend suite, then delete it
+make neo4j-test-up              # or keep one running and print the NEO4J_TEST_* settings
+make test-stack-down            # stop it and delete its data
 ```
 
-Or from the backend folder:
-
-```bash
-pip install -e .[dev]
-ruff check src tests
-ruff check --fix src tests
-```
-
-The Analysis store tests also run against Neo4j when `NEO4J_TEST_URI` (with `NEO4J_TEST_USER`,
-`NEO4J_TEST_PASS`) names a **throwaway** database; they wipe it. Otherwise they are skipped:
-
-```bash
-docker run -d --rm --name darc-el-neo4j-test -p 17687:7687 -e NEO4J_AUTH=neo4j/testpass123 \
-  -e NEO4J_server_bolt_listen__address=:7687 -e NEO4J_server_http_listen__address=:7474 \
-  interdisciplinaryproject-darc-el-neo4j-kg
-NEO4J_TEST_URI=bolt://localhost:17687 NEO4J_TEST_PASS=testpass123 python -m pytest tests/test_analysis_store.py
-```
+**Checking a change by hand.** `make test-stack-up` builds this checkout's backend and UI and
+starts them with the throwaway Neo4j: UI on http://localhost:18081, backend on
+http://localhost:18000, Neo4j Browser on http://localhost:17474. It seeds the Prompt Sets into the
+empty database on first use. The live stack keeps running beside it. `./data`, `./extracted` and
+`./config` are still the repo's folders, so Document uploads and Model Registry saves there change
+the live install too. `make test-stack-down` removes it.
 
 ## Test File Upload Script
 

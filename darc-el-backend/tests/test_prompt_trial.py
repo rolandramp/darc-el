@@ -90,7 +90,9 @@ class TrialFixture(unittest.TestCase):
         return PromptTrialService(
             store=RenditionStore(root=self.root),
             prompt_sets=self.prompt_sets,
-            asker_factory=lambda model: PropertyAsker(self.client, model or "default-model", **CHAT_PARAMETERS),
+            asker_factory=lambda model: PropertyAsker(
+                self.client, model or "default-model", **CHAT_PARAMETERS
+            ),
             ground_truth=GROUND_TRUTH,
         )
 
@@ -102,9 +104,7 @@ class PromptTrialServiceTest(TrialFixture):
         )
         self.assertEqual(result.doi, "10.1039/d3mh02090h")
         self.assertEqual(result.model, "default-model")
-        self.assertEqual(
-            result.prompt_version, self.prompt_sets.latest(Property.OVERPOTENTIAL).tag
-        )
+        self.assertEqual(result.prompt_version, self.prompt_sets.latest(Property.OVERPOTENTIAL).tag)
         self.assertEqual(result.back_matter_from, 4)
         self.assertEqual([p.page for p in result.pages], [1, 2, 3])
         self.assertTrue(result.finding.reported)

@@ -55,8 +55,7 @@ def build_pdf(page_texts: list[str]) -> bytes:
     for offset in offsets:
         output += f"{offset:010d} 00000 n \n".encode()
     output += (
-        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\n"
-        f"startxref\n{xref_offset}\n%%EOF\n"
+        f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_offset}\n%%EOF\n"
     ).encode()
     return bytes(output)
 
@@ -119,7 +118,7 @@ class MarkdownExtractionServiceTests(unittest.TestCase):
         self.assertEqual(report.summary(), {"total": 2, "written": 2, "skipped": 0, "failed": 0})
         self.assertEqual([o.source for o in report.outcomes], ["a_paper.PDF", "b_paper.pdf"])
         markdown = (self.out / "pypdf" / "a_paper.md").read_text(encoding="utf-8")
-        self.assertTrue(markdown.startswith("---\nsource: \"a_paper.PDF\"\nmethod: \"pypdf\"\n"))
+        self.assertTrue(markdown.startswith('---\nsource: "a_paper.PDF"\nmethod: "pypdf"\n'))
         self.assertIn("page_count: 2", markdown)
         self.assertIn("# a_paper\n", markdown)
         self.assertIn("## Page 1\n\nOverpotential page", markdown)

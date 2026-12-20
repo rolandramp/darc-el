@@ -346,7 +346,7 @@ After starting the stack, verify UI and service functionality:
 - Strata chat API (`strata` profile): http://localhost:1236
 - Langfuse UI (tracing, `langfuse` profile): http://localhost:3000
 
-For backend endpoints, LLM client configuration, upload behavior, linting, and upload test scripts, see [`darc-el-backend/README.md`](darc-el-backend/README.md).
+For backend endpoints, LLM client configuration and upload behavior, see [`darc-el-backend/README.md`](darc-el-backend/README.md). Its [Checks and tests](darc-el-backend/README.md#checks-and-tests) section covers `make check`, the test suites, the throwaway Neo4j and the test stack.
 
 For UI local runtime and integration settings, see [`darc-el-ui/README.md`](darc-el-ui/README.md).
 

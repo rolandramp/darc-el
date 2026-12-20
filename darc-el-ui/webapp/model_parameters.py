@@ -132,7 +132,9 @@ def _form_value(post, key: str, not_sent: tuple[str, ...], prefix: str = "") -> 
     value = parse_number(post, name)
     if _has_not_sent_box(key, not_sent) and post.get(name + NOT_SENT):
         if value is not None:
-            raise ValueError(f"{key} is both set to {value} and ticked as not sent: clear one of them.")
+            raise ValueError(
+                f"{key} is both set to {value} and ticked as not sent: clear one of them."
+            )
         return None
     return _BLANK if value is None else value
 

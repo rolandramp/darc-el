@@ -86,17 +86,25 @@ class WorkspaceFixture(unittest.TestCase):
 class WorkspaceTest(WorkspaceFixture):
     def test_deleting_a_document_removes_its_chunks_and_outcomes_and_keeps_its_findings(self):
         doi = "10.1039/d3mh02090h"
-        chunk = RenditionChunk(doi=doi, rendition=Rendition.OCR, index=0, page=1, text="t",
-                               embedding=[1.0])
+        chunk = RenditionChunk(
+            doi=doi, rendition=Rendition.OCR, index=0, page=1, text="t", embedding=[1.0]
+        )
         self.chunks.replace(doi, "10.1039_D3MH02090H.pdf", Rendition.OCR, [chunk])
         self.store.save_run(make_run("r1", dois=[doi]))
         self.store.save_finding("r1", make_finding(doi, Property.OVERPOTENTIAL, reported=True))
         with self.workspace() as workspace:
             workspace.text_extraction_outcomes().merge(
                 BatchExtractionReport(
-                    source_dir="s", output_dir="o", started_at="t",
-                    outcomes=[FileOutcome(source="10.1039_D3MH02090H.pdf",
-                                          method=ExtractionMethod.OCR, status="written")],
+                    source_dir="s",
+                    output_dir="o",
+                    started_at="t",
+                    outcomes=[
+                        FileOutcome(
+                            source="10.1039_D3MH02090H.pdf",
+                            method=ExtractionMethod.OCR,
+                            status="written",
+                        )
+                    ],
                 )
             )
             result = workspace.corpus().delete(doi)
@@ -232,7 +240,9 @@ def sent(asker):
 def _overpotential_prompt_set():
     from analysis import PromptSet
 
-    return PromptSet(property=Property.OVERPOTENTIAL, version=1, instructions="Find it.", examples=[])
+    return PromptSet(
+        property=Property.OVERPOTENTIAL, version=1, instructions="Find it.", examples=[]
+    )
 
 
 class LlmModelsTest(unittest.TestCase):
@@ -240,7 +250,9 @@ class LlmModelsTest(unittest.TestCase):
         registry, _ = parameter_registry()
         models = LlmModels(lambda: registry)
         payload = sent(models.asker(None))
-        self.assertEqual((payload["model"], payload["temperature"], payload["max_tokens"]), ("chat-a", 0.3, 777))
+        self.assertEqual(
+            (payload["model"], payload["temperature"], payload["max_tokens"]), ("chat-a", 0.3, 777)
+        )
         self.assertNotIn("response_format", payload)
         self.assertEqual((payload["top_p"], payload["reasoning_effort"]), (0.8, "high"))
         payload = sent(models.asker("chat-b"))
@@ -260,7 +272,10 @@ class LlmModelsTest(unittest.TestCase):
         with patch("workspace._url_client", return_value=url_client) as built:
             models = LlmModels(lambda: registry, chat_url="http://localhost:1235/")
             payload = sent(models.asker(None))
-            self.assertEqual((payload["model"], payload["temperature"], payload["max_tokens"]), ("chat-a", 0.3, 777))
+            self.assertEqual(
+                (payload["model"], payload["temperature"], payload["max_tokens"]),
+                ("chat-a", 0.3, 777),
+            )
             self.assertEqual((payload["top_p"], payload["reasoning_effort"]), (0.8, "high"))
             payload = sent(models.asker("chat-b"))
             self.assertEqual((payload["model"], payload["max_tokens"]), ("chat-b", 99))

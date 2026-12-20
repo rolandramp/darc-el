@@ -51,4 +51,3 @@ def monitor(request):
         }
     )
     return render(request, "webapp/monitor.html", context)
-

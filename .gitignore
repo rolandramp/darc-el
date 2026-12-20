@@ -19,3 +19,4 @@ config/llm_secrets.yaml
 config/.llm_secrets.yaml.tmp
 config/.llm_models.yaml.tmp
 darc-el-backend/uv.lock
+darc-el-ui/uv.lock

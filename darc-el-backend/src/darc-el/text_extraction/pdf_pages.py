@@ -43,7 +43,9 @@ def pdf_stream_parsing_max_tokens() -> int:
 
     0 means no limit (pypdf itself would read 0 as an empty budget).
     """
-    limit = _limit_from_env(PDF_STREAM_PARSING_MAX_TOKENS_ENV, DEFAULT_PDF_STREAM_PARSING_MAX_TOKENS)
+    limit = _limit_from_env(
+        PDF_STREAM_PARSING_MAX_TOKENS_ENV, DEFAULT_PDF_STREAM_PARSING_MAX_TOKENS
+    )
     return limit or sys.maxsize
 
 
@@ -68,8 +70,7 @@ def read_pdf_pages(data: bytes) -> tuple[dict[str, Any], list[str]]:
                 page_texts.append(page.extract_text() or "")
             except LimitReachedError as error:
                 logger.warning(
-                    "pypdf limit reached on page %d, page read as empty: %s "
-                    "(see %s and %s)",
+                    "pypdf limit reached on page %d, page read as empty: %s (see %s and %s)",
                     number,
                     error,
                     PDF_ZLIB_MAX_OUTPUT_LENGTH_ENV,

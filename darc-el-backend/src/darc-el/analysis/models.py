@@ -27,7 +27,6 @@ ECONOMIC_ASSESSMENTS = (
 )
 
 
-
 def _check_quantities(prop: Property, quantities: list[Quantity]) -> None:
     allowed = PROPERTY_QUANTITIES[prop]
     wrong = [q.value for q in quantities if q not in allowed]

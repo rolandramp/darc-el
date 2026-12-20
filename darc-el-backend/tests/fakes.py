@@ -79,9 +79,7 @@ class FakeModels:
     def asker(self, model: str | None) -> Any:
         from analysis import PropertyAsker
 
-        return PropertyAsker(
-            self.client, model or self.default_model, **CHAT_PARAMETERS, retries=0
-        )
+        return PropertyAsker(self.client, model or self.default_model, **CHAT_PARAMETERS, retries=0)
 
     def embedder(self) -> Any:
         if self._embedder is None:

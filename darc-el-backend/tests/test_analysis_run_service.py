@@ -105,7 +105,9 @@ class RunFixture(unittest.TestCase):
         return AnalysisRunService(
             renditions=RenditionStore(root=self.root / "extracted"),
             prompt_sets=self.prompt_sets,
-            asker_factory=lambda model: PropertyAsker(self.client, model or "m", **CHAT_PARAMETERS, retries=0),
+            asker_factory=lambda model: PropertyAsker(
+                self.client, model or "m", **CHAT_PARAMETERS, retries=0
+            ),
             store=self.store,
             ground_truth=GROUND_TRUTH,
         )

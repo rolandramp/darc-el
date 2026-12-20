@@ -235,10 +235,20 @@ class AnalysisPageTest(SimpleTestCase):
 
     def test_benchmark_groups_are_labelled_by_all_their_dimensions(self):
         new = {
-            **ROW, "model": "ministral", "temperature": 0.0, "max_tokens": 2048,
-            "top_p": None, "reasoning_effort": "high",
+            **ROW,
+            "model": "ministral",
+            "temperature": 0.0,
+            "max_tokens": 2048,
+            "top_p": None,
+            "reasoning_effort": "high",
         }
-        old = {**ROW, "run_id": "run0", "model": "ministral", "temperature": None, "max_tokens": None}
+        old = {
+            **ROW,
+            "run_id": "run0",
+            "model": "ministral",
+            "temperature": None,
+            "max_tokens": None,
+        }
         self.backend({("POST", "/benchmark"): (200, {**REPORT, "rows": [new, old]})})
         response = self.client.post(
             reverse("analysis"), {"action": "benchmark", "run_ids": ["run1", "run0"]}
@@ -417,7 +427,10 @@ class DocumentPageTest(SimpleTestCase):
         routes = {
             ("GET", "/documents"): (200, {"documents": documents, "count": 2, "index_error": None}),
             ("GET", "/extract/status"): (200, {"state": "idle", "message": "No extraction."}),
-            ("GET", "/renditions/index/status"): (200, {"state": "idle", "message": "No Indexing."}),
+            ("GET", "/renditions/index/status"): (
+                200,
+                {"state": "idle", "message": "No Indexing."},
+            ),
             ("GET", "/pipeline/status"): (200, {"state": "idle"}),
             ("GET", "/analysis/status"): (200, {"state": "idle"}),
             ("POST", "/extract/batch"): (202, {"status": "started"}),
@@ -435,7 +448,12 @@ class DocumentPageTest(SimpleTestCase):
             ),
             ("DELETE", f"/documents/{DOI_A}"): (
                 200,
-                {"doi": DOI_A, "renditions_removed": ["pypdf"], "chunks_removed": 3, "chunk_error": None},
+                {
+                    "doi": DOI_A,
+                    "renditions_removed": ["pypdf"],
+                    "chunks_removed": 3,
+                    "chunk_error": None,
+                },
             ),
             ("GET", f"/documents/{DOI_A}/renditions/ocr"): (200, "# Page text\n\n## Page 1\n"),
             ("GET", "/ground-truth"): (200, GROUND_TRUTH_STATUS),
@@ -744,8 +762,17 @@ def fake_backend(handler):
     return patch.object(httpx, "Client", client)
 
 
-def backend_row(name, state="up", profile=None, detail="HTTP 200", version=None, url="http://svc/health"):
-    return {"name": name, "url": url, "profile": profile, "state": state, "detail": detail, "version": version}
+def backend_row(
+    name, state="up", profile=None, detail="HTTP 200", version=None, url="http://svc/health"
+):
+    return {
+        "name": name,
+        "url": url,
+        "profile": profile,
+        "state": state,
+        "detail": detail,
+        "version": version,
+    }
 
 
 def backend_answers(services=None, llm_status=None, fail=None):
@@ -770,9 +797,16 @@ BACKEND_SERVICES = [
     backend_row("Backend API", detail="Serving this request", version="9.8.7", url=None),
     backend_row("Neo4j Knowledge Graph", version="5.26.0"),
     backend_row("Embedding Server (llama.cpp)", state="unreachable", detail="refused"),
-    backend_row("Chat LLM (llama.cpp)", state="loading", profile="llamacpp", detail="Loading model"),
+    backend_row(
+        "Chat LLM (llama.cpp)", state="loading", profile="llamacpp", detail="Loading model"
+    ),
     backend_row("OCR Server (llama.cpp)", profile="ocr", version="b6123"),
-    backend_row("Ollama", state="not running", profile="ollama", detail="Optional; start with --profile ollama"),
+    backend_row(
+        "Ollama",
+        state="not running",
+        profile="ollama",
+        detail="Optional; start with --profile ollama",
+    ),
     backend_row("Chat LLM (Strata)", profile="strata"),
     backend_row("Langfuse (tracing)", profile="langfuse", version="3.2.1"),
 ]
@@ -867,7 +901,9 @@ class DocumentServiceHealthTest(SimpleTestCase):
 
         result = self.service_health(fail=refused)
         for key in ("ocr", "embed", "neo4j"):
-            self.assertIn("is unknown: Backend unreachable", document_views._unavailable(result, key))
+            self.assertIn(
+                "is unknown: Backend unreachable", document_views._unavailable(result, key)
+            )
 
 
 class MonitorPageTest(SimpleTestCase):
@@ -1551,6 +1587,8 @@ CORPUS_RUN = {
     "dois": ["10.1/a", "10.1/b"],
     "not_covered": ["10.1/c"],
 }
+
+
 class AnalysisExportTest(SimpleTestCase):
     def backend(self):
         routes = {("POST", "/corpus/export"): (200, "doi,in_ground_truth\n")}
@@ -1655,7 +1693,8 @@ class DocumentPickerTest(SimpleTestCase):
         with patch.object(analysis_views.httpx, "Client", FakeBackend(routes, [])):
             response = self.client.get(reverse("analysis"))
         self.assertContains(
-            response, 'data-pick="not_analysed" disabled title="The Analysis Runs could not be read"'
+            response,
+            'data-pick="not_analysed" disabled title="The Analysis Runs could not be read"',
         )
 
     def test_rows_show_readiness_per_rendition(self):
@@ -1718,7 +1757,12 @@ class RunsTableTest(SimpleTestCase):
 
     def test_the_runs_table_shows_the_model_parameters(self):
         recorded = scoped_run(
-            "g1", "ground_truth", temperature=0.0, max_tokens=2048, top_p=0.9, reasoning_effort="high"
+            "g1",
+            "ground_truth",
+            temperature=0.0,
+            max_tokens=2048,
+            top_p=0.9,
+            reasoning_effort="high",
         )
         not_sent = scoped_run(
             "c1", "corpus", temperature=None, max_tokens=2048, top_p=None, reasoning_effort=None
@@ -1750,8 +1794,12 @@ class RunsTableTest(SimpleTestCase):
 
     def test_latest_is_per_temperature_and_max_tokens_too(self):
         runs = [
-            scoped_run("g1", "ground_truth", "2026-12-08T10:00:00+00:00", temperature=0.0, max_tokens=2048),
-            scoped_run("g2", "ground_truth", "2026-12-09T10:00:00+00:00", temperature=0.7, max_tokens=2048),
+            scoped_run(
+                "g1", "ground_truth", "2026-12-08T10:00:00+00:00", temperature=0.0, max_tokens=2048
+            ),
+            scoped_run(
+                "g2", "ground_truth", "2026-12-09T10:00:00+00:00", temperature=0.7, max_tokens=2048
+            ),
         ]
         rows = self.page(runs).context["runs_shown"]
         self.assertEqual([row["latest"] for row in rows], [True, True])
@@ -1759,9 +1807,15 @@ class RunsTableTest(SimpleTestCase):
     def test_latest_is_per_top_p_and_reasoning_effort_too(self):
         runs = [
             scoped_run("g1", "ground_truth", "2026-12-08T10:00:00+00:00", max_tokens=2048),
-            scoped_run("g2", "ground_truth", "2026-12-09T10:00:00+00:00", max_tokens=2048, top_p=0.9),
             scoped_run(
-                "g3", "ground_truth", "2026-12-10T10:00:00+00:00", max_tokens=2048, reasoning_effort="high"
+                "g2", "ground_truth", "2026-12-09T10:00:00+00:00", max_tokens=2048, top_p=0.9
+            ),
+            scoped_run(
+                "g3",
+                "ground_truth",
+                "2026-12-10T10:00:00+00:00",
+                max_tokens=2048,
+                reasoning_effort="high",
             ),
         ]
         rows = self.page(runs).context["runs_shown"]
@@ -1847,9 +1901,7 @@ class RunsTableTest(SimpleTestCase):
         self.assertNotIn("/corpus", [path for _, path, _ in self.calls])
 
     def test_not_covered_is_unknown_when_the_corpus_overview_fails(self):
-        response = self.page(
-            [scoped_run("c1", "corpus")], corpus=(502, {"detail": "Neo4j down"})
-        )
+        response = self.page([scoped_run("c1", "corpus")], corpus=(502, {"detail": "Neo4j down"}))
         self.assertContains(
             response,
             '<td class="not-covered" title="GET /corpus: backend returned 502: Neo4j down">?</td>',
@@ -1885,7 +1937,11 @@ class RunsTableTest(SimpleTestCase):
 
 
 CHAT_PARAMETERS = {
-    "temperature": 0.0, "max_tokens": 2048, "use_json_schema": True, "top_p": None, "reasoning_effort": None,
+    "temperature": 0.0,
+    "max_tokens": 2048,
+    "use_json_schema": True,
+    "top_p": None,
+    "reasoning_effort": None,
 }
 OCR_PARAMETERS = {"temperature": 0.0, "max_tokens": 16384, "request_timeout": 600.0}
 REGISTRY = {
@@ -1933,8 +1989,18 @@ LLM_STATUS = {
     },
     "models": {
         "local-chat": {"provider": "local", "role": "chat", "state": "available", "listed": True},
-        "local-embed": {"provider": "local", "role": "embedding", "state": "available", "listed": False},
-        "cloud-chat": {"provider": "cloud", "role": "chat", "state": "not configured", "listed": None},
+        "local-embed": {
+            "provider": "local",
+            "role": "embedding",
+            "state": "available",
+            "listed": False,
+        },
+        "cloud-chat": {
+            "provider": "cloud",
+            "role": "chat",
+            "state": "not configured",
+            "listed": None,
+        },
     },
 }
 
@@ -1955,7 +2021,9 @@ class ModelsPageTest(SimpleTestCase):
         self.addCleanup(target.stop)
 
     def saved_registry(self):
-        puts = [body for method, path, body in self.calls if (method, path) == ("PUT", "/llm/registry")]
+        puts = [
+            body for method, path, body in self.calls if (method, path) == ("PUT", "/llm/registry")
+        ]
         self.assertEqual(len(puts), 1)
         self.assertEqual(puts[0]["base_revision"], "rev1")
         return puts[0]["registry"]
@@ -1975,7 +2043,11 @@ class ModelsPageTest(SimpleTestCase):
 
     def test_save_defaults_sends_the_whole_registry_with_the_revision(self):
         self.backend()
-        self.post(action="save_defaults", default_model="cloud-chat", default_embedding_model="local-embed")
+        self.post(
+            action="save_defaults",
+            default_model="cloud-chat",
+            default_embedding_model="local-embed",
+        )
         saved = self.saved_registry()
         self.assertEqual(saved["default_model"], "cloud-chat")
         self.assertNotIn("default_ocr_model", saved)
@@ -1983,18 +2055,28 @@ class ModelsPageTest(SimpleTestCase):
     def test_add_provider_never_puts_the_key_in_the_registry(self):
         self.backend({("PUT", "/llm/providers/mistral/secret"): (200, REGISTRY_PAYLOAD)})
         response = self.post(
-            action="add_provider", name="Mistral", base_url="https://api.mistral.ai/v1",
-            api_key="sk-secret-1234", requires_key="on",
+            action="add_provider",
+            name="Mistral",
+            base_url="https://api.mistral.ai/v1",
+            api_key="sk-secret-1234",
+            requires_key="on",
         )
         saved = self.saved_registry()
-        self.assertEqual(saved["providers"]["mistral"], {"base_url": "https://api.mistral.ai/v1", "requires_key": True})
+        self.assertEqual(
+            saved["providers"]["mistral"],
+            {"base_url": "https://api.mistral.ai/v1", "requires_key": True},
+        )
         self.assertNotIn("sk-secret-1234", json.dumps(saved))
-        self.assertIn(("PUT", "/llm/providers/mistral/secret", {"api_key": "sk-secret-1234"}), self.calls)
+        self.assertIn(
+            ("PUT", "/llm/providers/mistral/secret", {"api_key": "sk-secret-1234"}), self.calls
+        )
         self.assertContains(response, "Added the Provider mistral.")
 
     def test_a_key_in_the_env_var_field_is_refused_before_sending(self):
         self.backend()
-        response = self.post(action="add_provider", name="x", base_url="http://x", env_var="sk-123 456")
+        response = self.post(
+            action="add_provider", name="x", base_url="http://x", env_var="sk-123 456"
+        )
         self.assertContains(response, "must be a name like OPENAI_API_KEY")
         self.assertFalse(any(method == "PUT" for method, _, _ in self.calls))
 
@@ -2008,13 +2090,22 @@ class ModelsPageTest(SimpleTestCase):
     def test_add_listed_and_typed_models_with_a_role(self):
         self.backend()
         self.post(
-            action="add_models", provider="local", listed=["fresh-model"], manual="typed-one, typed-two",
-            role="chat", temperature="0", max_tokens="2048", use_json_schema="on",
-            top_p_not_sent="on", reasoning_effort="",
+            action="add_models",
+            provider="local",
+            listed=["fresh-model"],
+            manual="typed-one, typed-two",
+            role="chat",
+            temperature="0",
+            max_tokens="2048",
+            use_json_schema="on",
+            top_p_not_sent="on",
+            reasoning_effort="",
         )
         models = self.saved_registry()["models"]
         for name in ("fresh-model", "typed-one", "typed-two"):
-            self.assertEqual(models[name], {"provider": "local", "role": "chat", "parameters": CHAT_PARAMETERS})
+            self.assertEqual(
+                models[name], {"provider": "local", "role": "chat", "parameters": CHAT_PARAMETERS}
+            )
 
     def test_each_model_shows_the_parameters_of_its_role(self):
         self.backend()
@@ -2024,46 +2115,82 @@ class ModelsPageTest(SimpleTestCase):
         self.assertContains(response, 'name="request_timeout" value="600.0"')
         self.assertContains(response, 'name="use_json_schema" checked')
         # local-embed's form sends no parameters: its fields are hidden and disabled
-        embed_form = response.content.decode().split('name="model" value="local-embed"')[1].split("</form>")[0]
-        self.assertRegex(embed_form, r'<input[^>]*name="temperature"[^>]*min="0" max="2" step="any" disabled>')
+        embed_form = (
+            response.content.decode()
+            .split('name="model" value="local-embed"')[1]
+            .split("</form>")[0]
+        )
+        self.assertRegex(
+            embed_form, r'<input[^>]*name="temperature"[^>]*min="0" max="2" step="any" disabled>'
+        )
         self.assertNotIn('name="temperature" value', embed_form)
 
     def test_edit_a_chat_models_parameters(self):
         self.backend()
         response = self.post(
-            action="save_model", model="cloud-chat", role="chat",
-            temperature="0.7", max_tokens="8192", request_timeout="99",
+            action="save_model",
+            model="cloud-chat",
+            role="chat",
+            temperature="0.7",
+            max_tokens="8192",
+            request_timeout="99",
         )
         self.assertEqual(
             self.saved_registry()["models"]["cloud-chat"],
-            {"provider": "cloud", "role": "chat",
-             "parameters": {"temperature": 0.7, "max_tokens": 8192, "use_json_schema": False}},
+            {
+                "provider": "cloud",
+                "role": "chat",
+                "parameters": {"temperature": 0.7, "max_tokens": 8192, "use_json_schema": False},
+            },
         )
         self.assertContains(response, "Saved cloud-chat")
 
     def test_a_chat_model_saves_top_p_and_reasoning_effort(self):
         self.backend()
         self.post(
-            action="save_model", model="cloud-chat", role="chat",
-            temperature="0.7", max_tokens="8192", top_p="0.9", reasoning_effort="high",
+            action="save_model",
+            model="cloud-chat",
+            role="chat",
+            temperature="0.7",
+            max_tokens="8192",
+            top_p="0.9",
+            reasoning_effort="high",
         )
         self.assertEqual(
             self.saved_registry()["models"]["cloud-chat"]["parameters"],
-            {"temperature": 0.7, "max_tokens": 8192, "use_json_schema": False,
-             "top_p": 0.9, "reasoning_effort": "high"},
+            {
+                "temperature": 0.7,
+                "max_tokens": 8192,
+                "use_json_schema": False,
+                "top_p": 0.9,
+                "reasoning_effort": "high",
+            },
         )
 
     def test_not_sent_saves_null(self):
         self.backend()
         self.post(
-            action="save_model", model="cloud-chat", role="chat",
-            temperature="", temperature_not_sent="on", max_tokens="8192", max_tokens_not_sent="on",
-            top_p="", top_p_not_sent="on", reasoning_effort="", use_json_schema="on",
+            action="save_model",
+            model="cloud-chat",
+            role="chat",
+            temperature="",
+            temperature_not_sent="on",
+            max_tokens="8192",
+            max_tokens_not_sent="on",
+            top_p="",
+            top_p_not_sent="on",
+            reasoning_effort="",
+            use_json_schema="on",
         )
         self.assertEqual(
             self.saved_registry()["models"]["cloud-chat"]["parameters"],
-            {"temperature": None, "max_tokens": 8192, "use_json_schema": True,
-             "top_p": None, "reasoning_effort": None},
+            {
+                "temperature": None,
+                "max_tokens": 8192,
+                "use_json_schema": True,
+                "top_p": None,
+                "reasoning_effort": None,
+            },
         )
 
     def page_with(self, **models):
@@ -2078,10 +2205,20 @@ class ModelsPageTest(SimpleTestCase):
         return page.split(f'name="model" value="{name}"')[1].split("</form>")[0]
 
     def test_a_chat_models_form_shows_its_values_and_not_sent_choices(self):
-        page = self.page_with(**{"cloud-chat": {
-            "provider": "cloud", "role": "chat",
-            "parameters": {**CHAT_PARAMETERS, "temperature": None, "top_p": 0.9, "reasoning_effort": "high"},
-        }})
+        page = self.page_with(
+            **{
+                "cloud-chat": {
+                    "provider": "cloud",
+                    "role": "chat",
+                    "parameters": {
+                        **CHAT_PARAMETERS,
+                        "temperature": None,
+                        "top_p": 0.9,
+                        "reasoning_effort": "high",
+                    },
+                }
+            }
+        )
         form = self.model_form(page, "cloud-chat")
         self.assertRegex(form, r'name="temperature_not_sent" checked')
         self.assertNotRegex(form, r'name="temperature" value')
@@ -2106,7 +2243,9 @@ class ModelsPageTest(SimpleTestCase):
         page = self.page_with()
         # local-ocr's chat-only fields are hidden and disabled until its role is changed to chat
         ocr_form = self.model_form(page, "local-ocr")
-        self.assertRegex(ocr_form, r'<input type="checkbox" name="top_p_not_sent" checked disabled>')
+        self.assertRegex(
+            ocr_form, r'<input type="checkbox" name="top_p_not_sent" checked disabled>'
+        )
         self.assertRegex(ocr_form, r'<select[^>]*name="reasoning_effort"[^>]*disabled>')
         self.assertRegex(ocr_form, r'<option value="" selected>not sent</option>')
         self.assertRegex(ocr_form, r'<input type="checkbox" name="temperature_not_sent" disabled>')
@@ -2118,8 +2257,16 @@ class ModelsPageTest(SimpleTestCase):
     def test_the_ocr_form_has_no_not_sent_choice(self):
         self.backend()
         self.post(
-            action="save_model", model="local-ocr", role="ocr", temperature="0", temperature_not_sent="on",
-            max_tokens="16384", request_timeout="600", top_p="0.5", top_p_not_sent="on", reasoning_effort="high",
+            action="save_model",
+            model="local-ocr",
+            role="ocr",
+            temperature="0",
+            temperature_not_sent="on",
+            max_tokens="16384",
+            request_timeout="600",
+            top_p="0.5",
+            top_p_not_sent="on",
+            reasoning_effort="high",
         )
         self.assertEqual(
             self.saved_registry()["models"]["local-ocr"]["parameters"],
@@ -2129,8 +2276,14 @@ class ModelsPageTest(SimpleTestCase):
     def test_a_value_with_not_sent_ticked_is_refused_before_sending(self):
         self.backend()
         response = self.post(
-            action="save_model", model="cloud-chat", role="chat", temperature="0", max_tokens="10",
-            top_p="0.9", top_p_not_sent="on", reasoning_effort="",
+            action="save_model",
+            model="cloud-chat",
+            role="chat",
+            temperature="0",
+            max_tokens="10",
+            top_p="0.9",
+            top_p_not_sent="on",
+            reasoning_effort="",
         )
         self.assertContains(response, "top_p is both set to 0.9 and ticked as not sent")
         self.assertFalse(any(method == "PUT" for method, _, _ in self.calls))
@@ -2139,20 +2292,37 @@ class ModelsPageTest(SimpleTestCase):
         self.backend()
         # what local-ocr's form sends once its role is changed to chat: the chat fields as it started
         self.post(
-            action="save_model", model="local-ocr", role="chat", temperature="0", max_tokens="16384",
-            request_timeout="600", top_p="", top_p_not_sent="on", reasoning_effort="",
+            action="save_model",
+            model="local-ocr",
+            role="chat",
+            temperature="0",
+            max_tokens="16384",
+            request_timeout="600",
+            top_p="",
+            top_p_not_sent="on",
+            reasoning_effort="",
         )
         self.assertEqual(
             self.saved_registry()["models"]["local-ocr"]["parameters"],
-            {"temperature": 0.0, "max_tokens": 16384, "use_json_schema": False,
-             "top_p": None, "reasoning_effort": None},
+            {
+                "temperature": 0.0,
+                "max_tokens": 16384,
+                "use_json_schema": False,
+                "top_p": None,
+                "reasoning_effort": None,
+            },
         )
 
     def test_changing_the_role_takes_the_parameters_of_the_new_role(self):
         self.backend()
         self.post(
-            action="save_model", model="cloud-chat", role="ocr",
-            temperature="0", max_tokens="16384", request_timeout="300", use_json_schema="on",
+            action="save_model",
+            model="cloud-chat",
+            role="ocr",
+            temperature="0",
+            max_tokens="16384",
+            request_timeout="300",
+            use_json_schema="on",
         )
         self.assertEqual(
             self.saved_registry()["models"]["cloud-chat"]["parameters"],
@@ -2162,7 +2332,9 @@ class ModelsPageTest(SimpleTestCase):
     def test_a_role_change_without_the_new_parameters_shows_the_backends_error(self):
         detail = "model 'cloud-chat' lacks the parameters request_timeout (declare them under its `parameters:`)"
         self.backend({("PUT", "/llm/registry"): (400, {"detail": detail})})
-        response = self.post(action="save_model", model="cloud-chat", role="ocr", temperature="0", max_tokens="16384")
+        response = self.post(
+            action="save_model", model="cloud-chat", role="ocr", temperature="0", max_tokens="16384"
+        )
         saved = self.saved_registry()["models"]["cloud-chat"]
         self.assertEqual(saved["parameters"], {"temperature": 0.0, "max_tokens": 16384})
         self.assertContains(response, "Not saved")
@@ -2170,19 +2342,40 @@ class ModelsPageTest(SimpleTestCase):
 
     def test_an_embedding_model_takes_no_parameters(self):
         self.backend()
-        self.post(action="save_model", model="cloud-chat", role="embedding", temperature="0", max_tokens="5")
-        self.assertEqual(self.saved_registry()["models"]["cloud-chat"], {"provider": "cloud", "role": "embedding"})
+        self.post(
+            action="save_model",
+            model="cloud-chat",
+            role="embedding",
+            temperature="0",
+            max_tokens="5",
+        )
+        self.assertEqual(
+            self.saved_registry()["models"]["cloud-chat"],
+            {"provider": "cloud", "role": "embedding"},
+        )
 
     def test_a_role_less_model_has_chat_parameters_or_none(self):
         self.backend()
         # the form's starting choices (top_p and reasoning_effort not sent) don't count as set
         self.post(
-            action="save_model", model="cloud-chat", role="", temperature="", max_tokens="",
-            top_p_not_sent="on", reasoning_effort="",
+            action="save_model",
+            model="cloud-chat",
+            role="",
+            temperature="",
+            max_tokens="",
+            top_p_not_sent="on",
+            reasoning_effort="",
         )
         self.assertEqual(self.saved_registry()["models"]["cloud-chat"], {"provider": "cloud"})
         self.calls.clear()
-        self.post(action="save_model", model="cloud-chat", role="", temperature="0.2", max_tokens="100", use_json_schema="on")
+        self.post(
+            action="save_model",
+            model="cloud-chat",
+            role="",
+            temperature="0.2",
+            max_tokens="100",
+            use_json_schema="on",
+        )
         self.assertEqual(
             self.saved_registry()["models"]["cloud-chat"]["parameters"],
             {"temperature": 0.2, "max_tokens": 100, "use_json_schema": True},
@@ -2202,7 +2395,14 @@ class ModelsPageTest(SimpleTestCase):
         ):
             response = self.post(action="save_model", model="cloud-chat", role="chat", **bad)
             self.assertContains(response, "Not saved")
-        response = self.post(action="save_model", model="local-ocr", role="ocr", temperature="0", max_tokens="10", request_timeout="0")
+        response = self.post(
+            action="save_model",
+            model="local-ocr",
+            role="ocr",
+            temperature="0",
+            max_tokens="10",
+            request_timeout="0",
+        )
         self.assertContains(response, "request_timeout must be more than 0")
         self.assertFalse(any(method == "PUT" for method, _, _ in self.calls))
 
@@ -2216,20 +2416,30 @@ class ModelsPageTest(SimpleTestCase):
     def test_add_models_with_the_parameters_of_their_role(self):
         self.backend()
         self.post(
-            action="add_models", provider="local", manual="reader", role="ocr",
-            temperature="0", max_tokens="16384", request_timeout="600",
+            action="add_models",
+            provider="local",
+            manual="reader",
+            role="ocr",
+            temperature="0",
+            max_tokens="16384",
+            request_timeout="600",
         )
         self.assertEqual(
             self.saved_registry()["models"]["reader"],
-            {"provider": "local", "role": "ocr",
-             "parameters": {"temperature": 0.0, "max_tokens": 16384, "request_timeout": 600.0}},
+            {
+                "provider": "local",
+                "role": "ocr",
+                "parameters": {"temperature": 0.0, "max_tokens": 16384, "request_timeout": 600.0},
+            },
         )
 
     def test_add_models_without_parameters_shows_the_backends_error(self):
         detail = "model 'reader' lacks the parameters temperature, max_tokens, request_timeout"
         self.backend({("PUT", "/llm/registry"): (400, {"detail": detail})})
         response = self.post(action="add_models", provider="local", manual="reader", role="ocr")
-        self.assertEqual(self.saved_registry()["models"]["reader"], {"provider": "local", "role": "ocr"})
+        self.assertEqual(
+            self.saved_registry()["models"]["reader"], {"provider": "local", "role": "ocr"}
+        )
         self.assertContains(response, "lacks the parameters temperature")
 
     def test_set_and_clear_key(self):
@@ -2241,7 +2451,14 @@ class ModelsPageTest(SimpleTestCase):
         self.assertIn(("DELETE", "/llm/providers/cloud/secret", None), self.calls)
 
     def test_backend_refusals_are_shown(self):
-        self.backend({("PUT", "/llm/registry"): (400, {"detail": "the default chat model 'local-chat' is not a registered model"})})
+        self.backend(
+            {
+                ("PUT", "/llm/registry"): (
+                    400,
+                    {"detail": "the default chat model 'local-chat' is not a registered model"},
+                )
+            }
+        )
         response = self.post(action="delete_model", model="local-chat")
         self.assertContains(response, "Not saved")
         self.assertContains(response, "is not a registered model")
@@ -2252,8 +2469,17 @@ class ModelsPageTest(SimpleTestCase):
         self.assertContains(response, "shows the current registry")
 
     def test_test_new_probes_without_saving(self):
-        self.backend({("POST", "/llm/providers/mistral/probe"): (200, {"state": "available", "detail": "", "listed_models": ["m-large"]})})
-        response = self.post(action="test_new", name="mistral", base_url="https://api.mistral.ai/v1", api_key="k")
+        self.backend(
+            {
+                ("POST", "/llm/providers/mistral/probe"): (
+                    200,
+                    {"state": "available", "detail": "", "listed_models": ["m-large"]},
+                )
+            }
+        )
+        response = self.post(
+            action="test_new", name="mistral", base_url="https://api.mistral.ai/v1", api_key="k"
+        )
         self.assertContains(response, "m-large")
         self.assertContains(response, 'value="https://api.mistral.ai/v1"')
         self.assertFalse(any(method == "PUT" for method, _, _ in self.calls))
@@ -2299,7 +2525,9 @@ class ChatModelPickerTest(SimpleTestCase):
     def test_the_picked_model_is_sent_with_the_pipeline(self):
         self.backend()
         self.client.post(reverse("analysis"), {"action": "start_pipeline", "model": "cloud-chat"})
-        body = next(json for method, path, json in self.calls if (method, path) == ("POST", "/pipeline"))
+        body = next(
+            json for method, path, json in self.calls if (method, path) == ("POST", "/pipeline")
+        )
         self.assertEqual(body["model"], "cloud-chat")
 
     def test_the_model_parameters_are_prefilled_from_the_default_chat_model(self):
@@ -2310,8 +2538,12 @@ class ChatModelPickerTest(SimpleTestCase):
         self.assertContains(response, 'name="max_tokens" value="2048"')
         # The default model's top_p and reasoning_effort are null: prefilled as not sent.
         self.assertContains(response, 'name="top_p" value=""')
-        self.assertContains(response, 'name="top_p_not_sent" data-parameter="top_p_not_sent" checked')
-        self.assertContains(response, 'name="temperature_not_sent" data-parameter="temperature_not_sent">')
+        self.assertContains(
+            response, 'name="top_p_not_sent" data-parameter="top_p_not_sent" checked'
+        )
+        self.assertContains(
+            response, 'name="temperature_not_sent" data-parameter="temperature_not_sent">'
+        )
         self.assertContains(response, '<select class="input" name="reasoning_effort"')
         self.assertContains(response, '<option value="" selected>not sent</option>')
         # use_json_schema is set only in the registry (spec decision 7).
@@ -2328,7 +2560,9 @@ class ChatModelPickerTest(SimpleTestCase):
         self.assertContains(response, 'name="prefilled_top_p" value="0.9"')
         self.assertContains(response, '<option value="high" selected>high</option>')
         self.assertContains(response, 'name="prefilled_reasoning_effort" value="high"')
-        self.assertContains(response, 'name="temperature_not_sent" data-parameter="temperature_not_sent" checked')
+        self.assertContains(
+            response, 'name="temperature_not_sent" data-parameter="temperature_not_sent" checked'
+        )
         self.assertContains(response, 'name="prefilled_temperature_not_sent" value="on"')
 
     def test_each_chat_model_carries_its_values_for_the_prefill(self):
@@ -2351,7 +2585,9 @@ class ChatModelPickerTest(SimpleTestCase):
     def pipeline_body(self, form):
         self.backend()
         self.client.post(reverse("analysis"), {"action": "start_pipeline", **form})
-        return next(json for method, path, json in self.calls if (method, path) == ("POST", "/pipeline"))
+        return next(
+            json for method, path, json in self.calls if (method, path) == ("POST", "/pipeline")
+        )
 
     def test_unchanged_model_parameters_are_not_sent(self):
         body = self.pipeline_body(

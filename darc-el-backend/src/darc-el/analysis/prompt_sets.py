@@ -22,6 +22,7 @@ from .models import ANSWER_FORMAT, PropertyAnswer
 
 logger = logging.getLogger(__name__)
 
+
 def _squash(text: str) -> str:
     return " ".join(text.split())
 

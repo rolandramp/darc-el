@@ -198,7 +198,9 @@ def _scope_failed() -> None:
         if _scope_failure_logged:
             return
         _scope_failure_logged = True
-    logger.warning("A Langfuse Trace could not be opened or closed: its calls may go ungrouped", exc_info=True)
+    logger.warning(
+        "A Langfuse Trace could not be opened or closed: its calls may go ungrouped", exc_info=True
+    )
 
 
 def _flatten_metadata(metadata: Mapping[str, Any], prefix: str = "") -> dict[str, Any]:
