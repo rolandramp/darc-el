@@ -148,6 +148,18 @@ def prompts_with_few_shot(dest: Any, doi: str) -> Any:
     return dest
 
 
+def config_prompt_sets() -> InMemoryPromptSetRepository:
+    """An in-memory repository seeded from the shipped config/prompts, as a fresh database is."""
+    from tests.paths import REPO_ROOT
+
+    return InMemoryPromptSetRepository(seed_dir=REPO_ROOT / "config" / "prompts")
+
+
+def config_prompt_set_map() -> dict[Any, Any]:
+    """The shipped Prompt Sets by Property, as a fresh database seeds them."""
+    return {version.property: version.prompt_set for version in config_prompt_sets().list_latest()}
+
+
 def cli_workspace(**changes: Any) -> Any:
     """Patch the CLI's Workspace: built from the arguments as usual, then with `changes`."""
     from unittest.mock import patch

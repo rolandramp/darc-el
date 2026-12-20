@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import yaml
 from analysis import (
     PromptTrialRequest,
     PromptTrialService,
@@ -22,12 +23,12 @@ from tests.fakes import (
     FakeChatClient,
     FakeModels,
     cli_workspace,
+    config_prompt_sets,
     last_passage,
     markdown,
 )
 from tests.paths import REPO_ROOT
 
-PROMPTS_DIR = REPO_ROOT / "config" / "prompts"
 LLM_CONFIG_PATH = REPO_ROOT / "config" / "llm_models.yaml"
 
 GROUND_TRUTH = parse_ground_truth_rows(
@@ -75,11 +76,12 @@ class TrialFixture(unittest.TestCase):
             encoding="utf-8",
         )
         self.client = FakeChatClient(reply)
+        self.prompt_sets = config_prompt_sets()
 
     def service(self):
         return PromptTrialService(
             store=RenditionStore(root=self.root),
-            prompts_dir=PROMPTS_DIR,
+            prompt_sets=self.prompt_sets,
             asker_factory=lambda model: PropertyAsker(self.client, model or "default-model", **CHAT_PARAMETERS),
             ground_truth=GROUND_TRUTH,
         )
@@ -92,7 +94,9 @@ class PromptTrialServiceTest(TrialFixture):
         )
         self.assertEqual(result.doi, "10.1039/d3mh02090h")
         self.assertEqual(result.model, "default-model")
-        self.assertRegex(result.prompt_version, r"^v\d+\+[0-9a-f]{12}$")
+        self.assertEqual(
+            result.prompt_version, self.prompt_sets.latest(Property.OVERPOTENTIAL).tag
+        )
         self.assertEqual(result.back_matter_from, 4)
         self.assertEqual([p.page for p in result.pages], [1, 2, 3])
         self.assertTrue(result.finding.reported)
@@ -103,6 +107,19 @@ class PromptTrialServiceTest(TrialFixture):
         report = format_trial(result)
         self.assertIn("✓ p2 overpotential_mV = 310 mV", report)
         self.assertIn("overpotential_mV: 310, 333", report)
+
+    def test_trial_uses_the_latest_version(self):
+        latest = self.prompt_sets.latest(Property.OVERPOTENTIAL)
+        data = yaml.safe_load(latest.text)
+        data["instructions"] += "\nTRIAL-MARKER"
+        saved = self.prompt_sets.save(Property.OVERPOTENTIAL, yaml.safe_dump(data)).version
+
+        result = self.service().run(
+            PromptTrialRequest(doi="10.1039/D3MH02090H", property=Property.OVERPOTENTIAL)
+        )
+
+        self.assertEqual(result.prompt_version, saved.tag)
+        self.assertIn("TRIAL-MARKER", self.client.calls[0]["messages"][0]["content"])
 
     def test_property_without_ground_truth_column(self):
         result = self.service().run(
@@ -139,11 +156,11 @@ class PromptTrialRouteTest(TrialFixture):
         main.app.state.workspace = lambda: Workspace(
             source_root=self.root / "data",
             extracted_root=self.root,
-            prompts_dir=PROMPTS_DIR,
             ground_truth=GROUND_TRUTH,
             doi_overrides={},
             models=FakeModels(self.client, default_model="default-model"),
             storage=MemoryStorage(),
+            prompt_sets=self.prompt_sets,
         )
         target = patch("main.load_dotenv")
         target.start()
@@ -185,7 +202,9 @@ class AnalyzeCliTest(TrialFixture):
     def test_trial_command(self):
         with (
             cli_workspace(
-                models=FakeModels(self.client, default_model="cli-model"), ground_truth=GROUND_TRUTH
+                models=FakeModels(self.client, default_model="cli-model"),
+                ground_truth=GROUND_TRUTH,
+                prompt_sets=self.prompt_sets,
             ),
             patch("builtins.print") as printed,
         ):
@@ -198,8 +217,6 @@ class AnalyzeCliTest(TrialFixture):
                     "overpotential",
                     "--extracted-root",
                     str(self.root),
-                    "--prompts-dir",
-                    str(PROMPTS_DIR),
                 ]
             )
         self.assertEqual(code, 0)

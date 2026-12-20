@@ -514,7 +514,7 @@ quote is then searched in the text: a value whose quote is not found word for wo
 | PDFs | `data/*.pdf` | `/app/data` | `EXTRACTION_SOURCE_ROOT` |
 | Markdown Renditions | `extracted/{pypdf,ocr}/<stem>.md` | `/app/extracted` | `EXTRACTION_OUTPUT_ROOT` |
 | Ground Truth | `data/ground_truth/ground_truth.xlsx` | `/app/data/ground_truth/ground_truth.xlsx` | `GROUND_TRUTH_PATH` |
-| Prompt Sets | `config/prompts/<property>.yaml` | `/app/config/prompts` (mounted) | `PROMPTS_DIR` |
+| Prompt Sets | Neo4j; seeded once from `config/prompts/<property>.yaml` | `/app/config/prompts` (seed files, from the image) | — |
 | DOI overrides | `config/doi_overrides.yaml` | `/app/config/doi_overrides.yaml` (mounted) | `DOI_OVERRIDES_PATH` |
 
 **Managing the Ground Truth.** `GET /ground-truth` tells whether the workbook is there and

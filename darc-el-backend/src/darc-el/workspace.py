@@ -1,8 +1,8 @@
 """The Workspace: what one entry point (the server or the CLI) works with.
 
-It holds the folders, the Ground Truth, the DOI overrides, the models and the stores, and builds
-every service from them. The server builds it from environment variables (`Workspace.from_env`),
-the CLI from its arguments; tests build it with in-memory stores and fake models. Whatever the
+It holds the folders, the Ground Truth, the DOI overrides, the models, the stores and the Prompt
+Set repository, and builds every service from them. The server builds it from environment
+variables (`Workspace.from_env`), the CLI from its arguments; tests build it with in-memory stores and fake models. Whatever the
 Workspace opens it also closes: use it as a context manager, or call `close`.
 """
 
@@ -18,11 +18,10 @@ from analysis import (
     AnalysisStore,
     InMemoryAnalysisStore,
     MethodBuilder,
+    PromptSetRepository,
     PromptTrialService,
     PropertyAsker,
     excluded_dois,
-    load_prompt_sets,
-    resolve_prompts_dir,
 )
 from benchmark import BenchmarkService
 from corpus import (
@@ -158,22 +157,31 @@ def _url_client(url: str, *, traced: bool) -> Any:
 
 
 class Storage(Protocol):
-    """Where Analysis Runs, Property Findings and Chunks are kept. Each store is given the
-    Workspace's DOI overrides."""
+    """Where Analysis Runs, Property Findings, Chunks and the Prompt Sets are kept. Each store
+    is given the Workspace's DOI overrides."""
 
     def analysis_store(self, doi_overrides: Mapping[str, str]) -> AnalysisStore: ...
 
     def chunk_store(self, doi_overrides: Mapping[str, str]) -> ChunkStore: ...
 
+    def prompt_set_repository(self, doi_overrides: Mapping[str, str]) -> PromptSetRepository:
+        """NotConfigured when this storage keeps no Prompt Sets."""
+        ...
+
 
 class Neo4jStorage:
     """Neo4j. `connection` builds the connection from the Workspace's DOI overrides; it
-    raises ValueError without a password."""
+    raises ValueError without a password. `prompt_seed_dir` is the folder the Prompt Set
+    repository seeds a Property without a version from (default: the image's config/prompts)."""
 
     def __init__(
-        self, connection: Callable[[dict[str, str]], Neo4jConnection] | None = None
+        self,
+        connection: Callable[[dict[str, str]], Neo4jConnection] | None = None,
+        *,
+        prompt_seed_dir: Path | None = None,
     ) -> None:
         self._connection = connection
+        self._prompt_seed_dir = prompt_seed_dir
 
     def _connect(self, doi_overrides: Mapping[str, str]) -> Neo4jConnection:
         from infra.neo4j import Neo4jConnection
@@ -196,23 +204,40 @@ class Neo4jStorage:
 
         return Neo4jChunkStore(self._connect(doi_overrides))
 
+    def prompt_set_repository(self, doi_overrides: Mapping[str, str]) -> PromptSetRepository:
+        from analysis import Neo4jPromptSetRepository
+        from analysis.prompt_store import SEED_DIR
+
+        seed_dir = self._prompt_seed_dir if self._prompt_seed_dir is not None else SEED_DIR
+        return Neo4jPromptSetRepository(self._connect(doi_overrides), seed_dir=seed_dir)
+
 
 class MemoryStorage:
-    """In memory: nothing outlives the process. Pass stores to share them between Workspaces."""
+    """In memory: nothing outlives the process. Pass stores to share them between Workspaces.
+
+    Prompt Sets are not kept in memory: `prompt_sets` builds the repository they are read from
+    (for the CLI's --no-store, Neo4j's); without it, asking for them is NotConfigured."""
 
     def __init__(
         self,
         analysis: AnalysisStore | None = None,
         chunks: ChunkStore | None = None,
+        prompt_sets: Callable[[Mapping[str, str]], PromptSetRepository] | None = None,
     ) -> None:
         self._analysis = analysis if analysis is not None else InMemoryAnalysisStore()
         self._chunks = chunks if chunks is not None else InMemoryChunkStore()
+        self._prompt_sets = prompt_sets
 
     def analysis_store(self, doi_overrides: Mapping[str, str]) -> AnalysisStore:
         return self._analysis
 
     def chunk_store(self, doi_overrides: Mapping[str, str]) -> ChunkStore:
         return self._chunks
+
+    def prompt_set_repository(self, doi_overrides: Mapping[str, str]) -> PromptSetRepository:
+        if self._prompt_sets is None:
+            raise NotConfigured("this Workspace keeps no Prompt Sets")
+        return self._prompt_sets(doi_overrides)
 
 
 # -- Workspace ------------------------------------------------------------------------------------
@@ -221,20 +246,23 @@ _UNSET: Any = object()
 
 
 class Workspace:
+    """`prompt_sets` is the Prompt Set repository to use; None (the default) builds one from
+    `storage` on first use, which the Workspace then also closes."""
+
     def __init__(
         self,
         *,
         source_root: Path,
         extracted_root: Path,
-        prompts_dir: Path,
         ground_truth: GroundTruth | Path | None,
         doi_overrides: dict[str, str] | Path,
         models: Models,
         storage: Storage,
+        prompt_sets: PromptSetRepository | None = None,
     ) -> None:
         self.source_root = Path(source_root)
         self.extracted_root = Path(extracted_root)
-        self.prompts_dir = Path(prompts_dir)
+        self.prompt_sets_source = prompt_sets
         self.ground_truth_source = ground_truth
         self.doi_overrides_source = doi_overrides
         self.models = models
@@ -244,17 +272,17 @@ class Workspace:
         self._renditions = None
         self._analysis_store = None
         self._chunk_store = None
+        self._prompt_sets = None
 
     @classmethod
     def from_env(cls, llm_client_service: Any) -> Workspace:
         """The server's Workspace: folders and files from environment variables, models from the
-        shared LLM registry, Findings and Chunks in Neo4j."""
+        shared LLM registry, Findings, Chunks and Prompt Sets in Neo4j."""
         return cls(
             source_root=root_from_env(EXTRACTION_SOURCE_ROOT_ENV, DEFAULT_EXTRACTION_SOURCE_ROOT),
             extracted_root=root_from_env(
                 EXTRACTION_OUTPUT_ROOT_ENV, DEFAULT_EXTRACTION_OUTPUT_ROOT
             ),
-            prompts_dir=resolve_prompts_dir(),
             ground_truth=resolve_ground_truth_path(),
             doi_overrides=resolve_doi_overrides_path(),
             models=LlmModels(lambda: llm_client_service),
@@ -266,11 +294,11 @@ class Workspace:
         inputs = {
             "source_root": self.source_root,
             "extracted_root": self.extracted_root,
-            "prompts_dir": self.prompts_dir,
             "ground_truth": self.ground_truth_source,
             "doi_overrides": self.doi_overrides_source,
             "models": self.models,
             "storage": self.storage,
+            "prompt_sets": self.prompt_sets_source,
         }
         return Workspace(**(inputs | changes))
 
@@ -312,8 +340,8 @@ class Workspace:
         return set(truth.dois()) if truth else set()
 
     def few_shot_dois(self) -> set[str]:
-        """Documents used as few-shot examples, left out of Benchmarks. ValueError: bad Prompt Set."""
-        return excluded_dois(load_prompt_sets(self.prompts_dir).values())
+        """Documents used as few-shot examples in the latest Prompt Sets, left out of Benchmarks."""
+        return excluded_dois(v.prompt_set for v in self.prompt_set_repository().list_latest())
 
     # -- Documents and text
 
@@ -368,6 +396,13 @@ class Workspace:
             self._chunk_store = self.storage.chunk_store(self.doi_overrides)
         return self._chunk_store
 
+    def prompt_set_repository(self) -> PromptSetRepository:
+        if self.prompt_sets_source is not None:
+            return self.prompt_sets_source
+        if self._prompt_sets is None:
+            self._prompt_sets = self.storage.prompt_set_repository(self.doi_overrides)
+        return self._prompt_sets
+
     # -- Analysis
 
     def methods(self, retrieval: bool | None = None) -> MethodBuilder:
@@ -399,7 +434,7 @@ class Workspace:
     def prompt_trial_service(self, retrieval: bool | None = None) -> PromptTrialService:
         return PromptTrialService(
             store=self.renditions(),
-            prompts_dir=self.prompts_dir,
+            prompt_sets=self.prompt_set_repository(),
             asker_factory=self.models.asker,
             ground_truth=self.ground_truth,
             methods=self.methods(retrieval),
@@ -408,7 +443,7 @@ class Workspace:
     def analysis_run_service(self, retrieval: bool | None = None) -> AnalysisRunService:
         return AnalysisRunService(
             renditions=self.renditions(),
-            prompts_dir=self.prompts_dir,
+            prompt_sets=self.prompt_set_repository(),
             asker_factory=self.models.asker,
             store=self.analysis_store(),
             ground_truth=self.ground_truth,
@@ -436,7 +471,7 @@ class Workspace:
 
     def close(self) -> None:
         """Close the stores this Workspace opened. Safe to call more than once."""
-        for name in ("_analysis_store", "_chunk_store"):
+        for name in ("_analysis_store", "_chunk_store", "_prompt_sets"):
             store = getattr(self, name)
             setattr(self, name, None)
             close = getattr(store, "close", None)

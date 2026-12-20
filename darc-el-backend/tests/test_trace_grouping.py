@@ -104,7 +104,7 @@ class BackgroundAnalysisRunGroupingTest(RunFixture, unittest.IsolatedAsyncioTest
         workspace = Workspace(
             source_root=self.root / "data",
             extracted_root=self.root / "extracted",
-            prompts_dir=self.prompts,
+            prompt_sets=self.prompt_sets,
             ground_truth=GROUND_TRUTH,
             doi_overrides={},
             models=FakeModels(self.client),
@@ -174,7 +174,6 @@ class TextExtractionGroupingTest(unittest.TestCase):
         self.workspace = Workspace(
             source_root=source,
             extracted_root=root / "extracted",
-            prompts_dir=root / "prompts",
             ground_truth=None,
             doi_overrides={},
             models=FakeModels(client=None, ocr=ocr),

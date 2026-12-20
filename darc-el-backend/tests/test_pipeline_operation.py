@@ -164,7 +164,7 @@ class PipelineCliOutputTest(PipelineFixture):
             cli_workspace(
                 source_root=self.source,
                 extracted_root=self.extracted,
-                prompts_dir=self.prompts,
+                prompt_sets=self.prompt_sets,
                 ground_truth=GROUND_TRUTH,
                 models=FakeModels(self.client, embedder=self.embedder, ocr=self.ocr),
                 storage=MemoryStorage(self.store, self.chunks),

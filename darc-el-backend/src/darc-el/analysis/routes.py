@@ -41,16 +41,17 @@ def _workspace(request: Request) -> AbstractContextManager[Any]:
     description=(
         "Runs one Prompt Set on one Document's Markdown Rendition and returns the Property "
         "Finding next to the Ground Truth, with the answer for every page. Nothing is stored. "
-        "Use it to tailor the Prompt Sets in config/prompts/."
+        "It uses the latest version of the Property's Prompt Set; use it to tailor them."
     ),
     response_description="Finding, expected Ground Truth values and per-page answers.",
     responses={
         400: {"description": "Invalid Prompt Set."},
-        404: {"description": "No Markdown Rendition of that kind, or no Prompt Set file."},
+        404: {"description": "No Markdown Rendition of that kind, or no Prompt Set."},
         502: {
             "description": "The chat model could not be reached or gave no usable answer, "
             "or the retrieval method is not configured."
         },
+        503: {"description": "Neo4j, which holds the Prompt Sets, cannot be reached."},
     },
 )
 async def prompt_trial(request: Request, payload: PromptTrialRequest) -> dict[str, Any]:
@@ -176,12 +177,13 @@ def save_prompt_set(prop: Property, payload: PromptSetSave) -> dict[str, Any]:
     response_description="The planned run.",
     responses={
         400: {"description": "No Documents, or invalid Prompt Set."},
-        404: {"description": "A Prompt Set file is missing."},
+        404: {"description": "A Property has no Prompt Set."},
         409: {"description": "An Analysis Run or another job is running."},
         502: {
             "description": "Neo4j or the chat model could not be set up, or the retrieval "
             "method is not configured."
         },
+        503: {"description": "Neo4j cannot be reached."},
     },
 )
 async def start_analysis_run(request: Request, payload: AnalysisRunRequest) -> dict[str, Any]:

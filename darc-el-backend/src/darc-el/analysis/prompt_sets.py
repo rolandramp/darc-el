@@ -1,4 +1,6 @@
-"""Load the versioned Prompt Sets, one YAML file per Property: config/prompts/<property>.yaml."""
+"""Prompt Sets: their model, validation and fingerprint, and the version history they are kept in
+(PromptSetRepository; see prompt_store). Files are read only to seed a Property that has no
+version yet (config/prompts/<property>.yaml)."""
 
 from __future__ import annotations
 
@@ -20,14 +22,6 @@ from vocabulary import Property
 from .models import ANSWER_FORMAT, PropertyAnswer
 
 logger = logging.getLogger(__name__)
-
-PROMPTS_DIR_ENV = "PROMPTS_DIR"
-DEFAULT_PROMPTS_DIR = "/app/config/prompts"
-
-
-def resolve_prompts_dir() -> Path:
-    return Path(os.getenv(PROMPTS_DIR_ENV, "").strip() or DEFAULT_PROMPTS_DIR)
-
 
 def _squash(text: str) -> str:
     return " ".join(text.split())
@@ -58,7 +52,7 @@ class PromptSet(BaseModel):
     )
 
     # The `version` key of files written before versions were numbered by the store; kept
-    # only for the file-based version_tag() until runs read versions from the repository.
+    # only for the leftover file-based Prompt Set routes (version_tag, see below).
     _file_version: int = PrivateAttr(default=1)
 
     @model_validator(mode="wrap")
@@ -100,7 +94,8 @@ class PromptSet(BaseModel):
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
 
     def version_tag(self) -> str:
-        """Transitional tag for Prompt Sets read from files; see PromptSetVersion.tag."""
+        """Leftover tag of the file-based Prompt Set routes; everything else uses
+        PromptSetVersion.tag."""
         return f"v{self._file_version}+{self.fingerprint()}"
 
     def excluded_dois(self) -> set[str]:
@@ -125,28 +120,8 @@ def parse_prompt_set(text: str, prop: Property | None = None, source: str = "") 
     return prompt_set
 
 
-def load_prompt_set(path: str | Path) -> PromptSet:
-    path = Path(path)
-    return parse_prompt_set(path.read_text(encoding="utf-8"), source=str(path))
-
-
 def prompt_set_path(directory: str | Path, prop: Property) -> Path:
     return Path(directory) / f"{prop.value}.yaml"
-
-
-def load_prompt_sets(
-    directory: str | Path, properties: Iterable[Property] | None = None
-) -> dict[Property, PromptSet]:
-    directory = Path(directory)
-    prompt_sets: dict[Property, PromptSet] = {}
-    for prop in properties or list(Property):
-        path = prompt_set_path(directory, prop)
-        if not path.exists():
-            raise FileNotFoundError(f"no Prompt Set for {prop.value}: {path}")
-        prompt_sets[prop] = parse_prompt_set(
-            path.read_text(encoding="utf-8"), prop, source=str(path)
-        )
-    return prompt_sets
 
 
 def excluded_dois(prompt_sets: Iterable[PromptSet]) -> set[str]:
@@ -284,7 +259,25 @@ def read_seed(directory: str | Path, prop: Property) -> PromptSetVersion | None:
     except ValueError as exc:
         logger.warning("the %s seed file %s is invalid: %s", prop.value, path, exc)
         return None
-    return new_version(prop, prompt_set._file_version, text, prompt_set, SEED_NOTE)
+    return new_version(prop, _seed_number(text), text, prompt_set, SEED_NOTE)
+
+
+def _seed_number(text: str) -> int:
+    """The hand-set `version` key of a seed file, so numbering visibly carries on; default 1."""
+    raw = yaml.safe_load(text).get("version")
+    return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1 else 1
+
+
+# -- leftover file API ---------------------------------------------------------------------------
+# Only the file-based Prompt Set routes (analysis/routes.py) still use what follows, with
+# PromptSet.version_tag and _file_version; delete it all once those routes read the repository.
+
+PROMPTS_DIR_ENV = "PROMPTS_DIR"
+DEFAULT_PROMPTS_DIR = "/app/config/prompts"
+
+
+def resolve_prompts_dir() -> Path:
+    return Path(os.getenv(PROMPTS_DIR_ENV, "").strip() or DEFAULT_PROMPTS_DIR)
 
 
 def text_revision(text: str) -> str:

@@ -1,6 +1,7 @@
 """Neo4j storage for Analysis Runs and Property Findings.
 
 (:Document)-[:HAS_FINDING]->(:PropertyFinding {key})<-[:INCLUDES]-(:AnalysisRun {id})
+(:AnalysisRun)-[:USED_PROMPT {property}]->(:PromptSetVersion {property, number})
 
 A Finding is shared by every run with the same inputs (see analysis.models.finding_key).
 Documents are keyed by DOI.
@@ -75,6 +76,7 @@ def run_to_node(run: AnalysisRun) -> dict[str, Any]:
         "started_at": data["started_at"],
         "finished_at": data["finished_at"],
         "prompt_versions_json": json.dumps(data["prompt_versions"]),
+        "prompt_numbers_json": json.dumps(data["prompt_numbers"]),
         "outcomes_json": json.dumps(data["outcomes"], ensure_ascii=False),
     }
 
@@ -105,8 +107,25 @@ def node_to_run(node: dict[str, Any]) -> AnalysisRun:
     data["properties"] = list(data["properties"] or [])
     data["dois"] = list(data["dois"] or [])
     data["prompt_versions"] = json.loads(node.get("prompt_versions_json") or "{}")
+    data["prompt_numbers"] = json.loads(node.get("prompt_numbers_json") or "{}")
     data["outcomes"] = json.loads(node.get("outcomes_json") or "[]")
     return AnalysisRun.model_validate(data)
+
+
+# A run links to the Prompt Set Version each Property used; a version that is not stored (a
+# Prompt Set from elsewhere) gets no link, rather than an empty version node.
+_SAVE_RUN = """
+MERGE (r:AnalysisRun {id: $node.id})
+SET r += $node
+WITH r
+UNWIND $used AS used
+MATCH (v:PromptSetVersion {property: used.property, number: used.number})
+MERGE (r)-[:USED_PROMPT {property: used.property}]->(v)
+"""
+
+
+def _used_prompts(run: AnalysisRun) -> list[dict[str, Any]]:
+    return [{"property": prop.value, "number": number} for prop, number in run.prompt_numbers.items()]
 
 
 class Neo4jAnalysisStore:
@@ -132,9 +151,7 @@ class Neo4jAnalysisStore:
     def save_run(self, run: AnalysisRun) -> None:
         with self._session() as session:
             session.execute_write(
-                lambda tx: tx.run(
-                    "MERGE (r:AnalysisRun {id: $node.id}) SET r += $node", node=run_to_node(run)
-                ).consume()
+                lambda tx: tx.run(_SAVE_RUN, node=run_to_node(run), used=_used_prompts(run)).consume()
             )
 
     def get_finding(self, key: str) -> StoredFinding | None:

@@ -31,7 +31,6 @@ class IndexingFixture(unittest.TestCase):
         self.workspace = Workspace(
             source_root=root / "data",
             extracted_root=root,
-            prompts_dir=root / "prompts",
             ground_truth=None,
             doi_overrides={},
             models=FakeModels(client=None, embedder=FakeEmbedder()),

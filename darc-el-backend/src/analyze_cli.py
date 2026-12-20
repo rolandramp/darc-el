@@ -55,7 +55,6 @@ def _add_model_options(parser: argparse.ArgumentParser, one_method: bool = True)
             "--method", default="prompted", choices=[m.value for m in AnalysisMethod]
         )
     parser.add_argument("--model", default=None, help="Chat model; default = registry default")
-    parser.add_argument("--prompts-dir", default=str(REPO_ROOT / "config" / "prompts"))
     parser.add_argument(
         "--llm-base-url",
         default=None,
@@ -72,13 +71,15 @@ def _add_storage_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--neo4j-uri",
         default="bolt://localhost:7687",
-        help="Neo4j for Findings and Chunks (user/password from NEO4J_USER/NEO4J_PASS or .env)",
+        help="Neo4j for Findings, Chunks and Prompt Sets "
+        "(user/password from NEO4J_USER/NEO4J_PASS or .env)",
     )
     parser.add_argument(
         "--no-store",
         action="store_true",
-        help="Keep everything in memory (no Neo4j): nothing is reused later, and the "
-        "retrieval method indexes the Documents it needs on the fly",
+        help="Keep Findings and Chunks in memory: nothing is reused later, and the "
+        "retrieval method indexes the Documents it needs on the fly. Prompt Sets are "
+        "still read from Neo4j",
     )
     parser.add_argument(
         "--embed-base-url",
@@ -155,11 +156,11 @@ def build_parser() -> argparse.ArgumentParser:
             "max_tokens x top_p x reasoning_effort"
         ),
     )
-    benchmark.add_argument("--prompts-dir", default=str(REPO_ROOT / "config" / "prompts"))
     benchmark.add_argument(
         "--neo4j-uri",
         default="bolt://localhost:7687",
-        help="Neo4j holding the runs (user/password from NEO4J_USER/NEO4J_PASS or .env)",
+        help="Neo4j holding the runs and Prompt Sets "
+        "(user/password from NEO4J_USER/NEO4J_PASS or .env)",
     )
     benchmark.add_argument(
         "--out",
@@ -215,7 +216,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def workspace_from_args(args: argparse.Namespace):
     """The CLI's Workspace: folders and files from the arguments, models from the registry file
-    unless a URL is given, Findings and Chunks in Neo4j unless --no-store."""
+    unless a URL is given, Findings and Chunks in Neo4j unless --no-store, Prompt Sets always
+    in Neo4j (a fresh database is seeded from config/prompts)."""
     from workspace import LlmModels, MemoryStorage, Neo4jStorage, Workspace
 
     ground_truth = Path(args.ground_truth)
@@ -235,10 +237,15 @@ def workspace_from_args(args: argparse.Namespace):
         load_dotenv(REPO_ROOT / ".env", override=False)
         return Neo4jConnection(uri=args.neo4j_uri, doi_overrides=doi_overrides)
 
+    neo4j_storage = Neo4jStorage(neo4j, prompt_seed_dir=REPO_ROOT / "config" / "prompts")
+    storage = (
+        MemoryStorage(prompt_sets=neo4j_storage.prompt_set_repository)
+        if getattr(args, "no_store", False)
+        else neo4j_storage
+    )
     return Workspace(
         source_root=Path(getattr(args, "source", REPO_ROOT / "data")),
         extracted_root=Path(args.extracted_root),
-        prompts_dir=Path(getattr(args, "prompts_dir", REPO_ROOT / "config" / "prompts")),
         ground_truth=ground_truth,
         doi_overrides=Path(args.doi_overrides),
         models=LlmModels(
@@ -247,7 +254,7 @@ def workspace_from_args(args: argparse.Namespace):
             embed_url=getattr(args, "embed_base_url", None),
             ocr_url=getattr(args, "ocr_base_url", None),
         ),
-        storage=MemoryStorage() if getattr(args, "no_store", False) else Neo4jStorage(neo4j),
+        storage=storage,
     )
 
 

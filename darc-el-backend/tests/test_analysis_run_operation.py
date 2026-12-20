@@ -22,7 +22,7 @@ class AnalysisRunOperationTest(RunFixture):
         self.workspace = Workspace(
             source_root=self.root / "data",
             extracted_root=self.root / "extracted",
-            prompts_dir=self.prompts,
+            prompt_sets=self.prompt_sets,
             ground_truth=GROUND_TRUTH,
             doi_overrides={},
             models=FakeModels(self.client),
@@ -124,7 +124,11 @@ class AnalyzeRunCliOutputTest(RunFixture):
         stdout, stderr = io.StringIO(), io.StringIO()
         out = self.root / "runs"
         with (
-            cli_workspace(models=FakeModels(self.client), ground_truth=GROUND_TRUTH),
+            cli_workspace(
+                models=FakeModels(self.client),
+                ground_truth=GROUND_TRUTH,
+                prompt_sets=self.prompt_sets,
+            ),
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
         ):
@@ -134,8 +138,6 @@ class AnalyzeRunCliOutputTest(RunFixture):
                     "--no-store",
                     "--extracted-root",
                     str(self.root / "extracted"),
-                    "--prompts-dir",
-                    str(self.prompts),
                     "--out",
                     str(out),
                     *args,

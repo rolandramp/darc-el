@@ -7,18 +7,13 @@ from analysis import (
     PromptSet,
     PromptSetConflict,
     excluded_dois,
-    load_prompt_set,
-    load_prompt_sets,
     parse_prompt_set,
-    read_prompt_set_file,
-    save_prompt_set_file,
 )
+from analysis.prompt_sets import read_prompt_set_file, save_prompt_set_file
 from pydantic import ValidationError
 from vocabulary import Property
 
-from tests.paths import REPO_ROOT
-
-REPO_PROMPTS = REPO_ROOT / "config" / "prompts"
+from tests.fakes import config_prompt_set_map
 
 
 def prompt_set_data(**overrides):
@@ -91,25 +86,14 @@ class PromptSetTest(unittest.TestCase):
         self.assertEqual(prompt_set.excluded_dois(), set())
 
 
-class LoadPromptSetsTest(unittest.TestCase):
-    def test_file_must_declare_its_own_property(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "stability.yaml"
-            path.write_text(yaml.safe_dump(prompt_set_data(examples=[])), encoding="utf-8")
-            with self.assertRaises(ValueError):
-                load_prompt_sets(tmp, [Property.STABILITY])
+class ParsePromptSetTest(unittest.TestCase):
+    def test_text_must_declare_the_property_asked_for(self):
+        with self.assertRaisesRegex(ValueError, "declares property overpotential"):
+            parse_prompt_set(yaml.safe_dump(prompt_set_data(examples=[])), Property.STABILITY)
 
-    def test_missing_file_fails(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(FileNotFoundError):
-                load_prompt_sets(tmp, [Property.STABILITY])
-
-    def test_invalid_file_names_the_path(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "overpotential.yaml"
-            path.write_text("property: overpotential\nversion: 0\n", encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "overpotential.yaml"):
-                load_prompt_set(path)
+    def test_invalid_text_names_its_source(self):
+        with self.assertRaisesRegex(ValueError, "overpotential.yaml"):
+            parse_prompt_set("property: overpotential\n", source="overpotential.yaml")
 
 
 class SavePromptSetTest(unittest.TestCase):
@@ -175,7 +159,7 @@ class RepoPromptSetsTest(unittest.TestCase):
     """The Prompt Sets shipped in config/prompts must always load."""
 
     def test_all_properties_load(self):
-        prompt_sets = load_prompt_sets(REPO_PROMPTS)
+        prompt_sets = config_prompt_set_map()
         self.assertEqual(set(prompt_sets), set(Property))
         for prompt_set in prompt_sets.values():
             self.assertTrue(prompt_set.retrieval_queries, prompt_set.property)
@@ -192,7 +176,7 @@ class RepoPromptSetsTest(unittest.TestCase):
             "10.26599/nre.2022.9120028",
             "10.1038/s41563-019-0535-9",
         }
-        used = excluded_dois(load_prompt_sets(REPO_PROMPTS).values())
+        used = excluded_dois(config_prompt_set_map().values())
         self.assertFalse(used & ground_truth_dois)
 
 

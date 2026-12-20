@@ -4,12 +4,19 @@ throwaway database (it is wiped), against Neo4j."""
 import os
 import unittest
 
-from analysis import AnalysisRunRequest, InMemoryAnalysisStore, Neo4jAnalysisStore
+from analysis import (
+    AnalysisRunRequest,
+    InMemoryAnalysisStore,
+    Neo4jAnalysisStore,
+    Neo4jPromptSetRepository,
+)
+from analysis.prompt_store import reset_seeded
 from indexing import Neo4jChunkStore, RenditionChunk
 from infra.neo4j import Neo4jConnection
 from vocabulary import Property, Rendition
 
-from tests.test_analysis_run_service import A, B, RunFixture
+from tests.paths import REPO_ROOT
+from tests.test_analysis_run_service import A, B, RunFixture, save_stricter
 
 NEO4J_TEST_URI = os.getenv("NEO4J_TEST_URI")
 
@@ -62,6 +69,57 @@ class Neo4jStoreTest(StoreContract, RunFixture):
         self.store = Neo4jAnalysisStore(connection)
         self.addCleanup(self.store.close)
         self.cypher("MATCH (n) DETACH DELETE n")
+        reset_seeded()  # the database was wiped
+        self.prompt_sets = Neo4jPromptSetRepository(
+            connection, seed_dir=REPO_ROOT / "config" / "prompts"
+        )
+        self.addCleanup(self.prompt_sets.close)
+
+    def used_prompts(self, run_id):
+        return self.cypher(
+            """
+            MATCH (:AnalysisRun {id: $id})-[u:USED_PROMPT]->(v:PromptSetVersion)
+            RETURN u.property AS property, v.property AS version_of, v.number AS number
+            ORDER BY property
+            """,
+            id=run_id,
+        )
+
+    def test_a_run_links_to_the_prompt_set_version_each_property_used(self):
+        stricter = save_stricter(self.prompt_sets, Property.STABILITY)
+        overpotential = self.prompt_sets.latest(Property.OVERPOTENTIAL)
+        run = self.service().run(
+            AnalysisRunRequest(properties=[Property.OVERPOTENTIAL, Property.STABILITY])
+        )
+        save_stricter(self.prompt_sets, Property.STABILITY)  # after the run: not linked
+
+        self.assertEqual(
+            self.used_prompts(run.id),
+            [
+                {
+                    "property": "overpotential",
+                    "version_of": "overpotential",
+                    "number": overpotential.number,
+                },
+                {"property": "stability", "version_of": "stability", "number": stricter.number},
+            ],
+        )
+        self.assertEqual(self.store.get_run(run.id).prompt_numbers, run.prompt_numbers)
+
+    def test_a_run_stored_before_versions_has_no_links_and_still_lists_and_loads(self):
+        self.cypher(
+            """
+            CREATE (:AnalysisRun {id: 'old', method: 'prompted', rendition: 'ocr', model: 'm',
+                    properties: ['overpotential'], dois: [], state: 'completed', message: '',
+                    started_at: '2026-01-01T00:00:00+00:00',
+                    prompt_versions_json: '{"overpotential": "v3+0123456789ab"}'})
+            """
+        )
+        self.assertEqual([run.id for run in self.store.list_runs()], ["old"])
+        old = self.store.get_run("old")
+        self.assertEqual(old.prompt_versions, {Property.OVERPOTENTIAL: "v3+0123456789ab"})
+        self.assertEqual(old.prompt_numbers, {})
+        self.assertEqual(self.used_prompts("old"), [])
 
     def cypher(self, query, **params):
         with self.store._session() as session:

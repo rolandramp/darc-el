@@ -6,15 +6,13 @@ from analysis import (
     PropertyAsker,
     answer_schema,
     build_messages,
-    load_prompt_sets,
     parse_answer,
 )
 from vocabulary import Property, Quantity
 
-from tests.fakes import CHAT_PARAMETERS, FakeChatClient
-from tests.paths import REPO_ROOT
+from tests.fakes import CHAT_PARAMETERS, FakeChatClient, config_prompt_set_map
 
-PROMPT_SETS = load_prompt_sets(REPO_ROOT / "config" / "prompts")
+PROMPT_SETS = config_prompt_set_map()
 OVERPOTENTIAL = PROMPT_SETS[Property.OVERPOTENTIAL]
 
 GOOD = {

@@ -5,11 +5,21 @@ from unittest.mock import patch
 
 from analysis import InMemoryAnalysisStore
 from indexing import InMemoryChunkStore, RenditionChunk
+from infra.errors import NotConfigured
 from text_extraction import BatchExtractionReport, ExtractionMethod, FileOutcome
 from vocabulary import AnalysisMethod, Property, Rendition
 from workspace import LlmModels, MemoryStorage, Neo4jStorage, Workspace
 
-from tests.fakes import BrokenStorage, FakeChatClient, FakeModels, markdown, parameter_registry
+from tests.fakes import (
+    BrokenStorage,
+    FakeChatClient,
+    FakeModels,
+    InMemoryPromptSetRepository,
+    config_prompt_sets,
+    markdown,
+    parameter_registry,
+    prompts_with_few_shot,
+)
 from tests.test_analysis_run_service import GROUND_TRUTH, reply
 from tests.test_corpus_analysis import make_finding, make_run
 from tests.test_retrieval import FakeEmbedder
@@ -33,6 +43,15 @@ class ClosingChunks(InMemoryChunkStore):
         self.closed += 1
 
 
+class ClosingPromptSets(InMemoryPromptSetRepository):
+    def __init__(self, seed_dir=None):
+        super().__init__(seed_dir=seed_dir)
+        self.closed = 0
+
+    def close(self):
+        self.closed += 1
+
+
 class WorkspaceFixture(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -50,11 +69,14 @@ class WorkspaceFixture(unittest.TestCase):
         self.chunks = ClosingChunks()
 
     def workspace(self, embedder=None, ground_truth=GROUND_TRUTH, **changes):
-        inputs = {"doi_overrides": {}, "storage": MemoryStorage(self.store, self.chunks)}
+        inputs = {
+            "doi_overrides": {},
+            "storage": MemoryStorage(self.store, self.chunks),
+            "prompt_sets": config_prompt_sets(),
+        }
         return Workspace(
             source_root=self.source,
             extracted_root=self.extracted,
-            prompts_dir=self.root / "prompts",
             ground_truth=ground_truth,
             models=FakeModels(FakeChatClient(reply), embedder=embedder),
             **(inputs | changes),
@@ -98,14 +120,12 @@ class WorkspaceTest(WorkspaceFixture):
             "EXTRACTION_OUTPUT_ROOT": str(self.extracted),
             "DOI_OVERRIDES_PATH": str(overrides),
             "GROUND_TRUTH_PATH": str(self.root / "missing.xlsx"),
-            "PROMPTS_DIR": str(self.root / "prompts"),
         }
         with patch.dict("os.environ", env):
             workspace = Workspace.from_env(llm_client_service=None)
         self.assertEqual(workspace.source_root, self.source.resolve())
         self.assertEqual(workspace.renditions().root, self.extracted.resolve())
         self.assertEqual(workspace.doi_overrides, {"odd_name": "10.1000/odd"})
-        self.assertEqual(workspace.prompts_dir, self.root / "prompts")
         self.assertIsNone(workspace.ground_truth)
         corpus = workspace.corpus()
         self.assertEqual(list(corpus.pdfs()), ["10.1039/d3mh02090h"])
@@ -159,8 +179,34 @@ class WorkspaceTest(WorkspaceFixture):
         )
         workspace.chunk_store()
         workspace.analysis_store()
+        workspace.replace(prompt_sets=None).prompt_set_repository()
 
-        self.assertEqual(given, [{"odd_name": "10.1000/odd"}] * 2)
+        self.assertEqual(given, [{"odd_name": "10.1000/odd"}] * 3)
+
+    def test_services_share_one_prompt_set_repository_from_the_storage_and_close_it_once(self):
+        prompt_sets = ClosingPromptSets()
+        storage = MemoryStorage(self.store, self.chunks, prompt_sets=lambda overrides: prompt_sets)
+        with self.workspace(storage=storage, prompt_sets=None) as workspace:
+            self.assertIs(workspace.analysis_run_service().prompt_sets, prompt_sets)
+            self.assertIs(workspace.prompt_trial_service().prompt_sets, prompt_sets)
+            self.assertIs(workspace.prompt_set_repository(), prompt_sets)
+        self.assertEqual(prompt_sets.closed, 1)
+
+    def test_a_given_prompt_set_repository_is_used_and_left_open(self):
+        prompt_sets = ClosingPromptSets()
+        with self.workspace(prompt_sets=prompt_sets) as workspace:
+            self.assertIs(workspace.analysis_run_service().prompt_sets, prompt_sets)
+        self.assertEqual(prompt_sets.closed, 0)
+
+    def test_memory_storage_without_prompt_sets_is_not_configured(self):
+        workspace = self.workspace(prompt_sets=None)
+        with self.assertRaises(NotConfigured):
+            workspace.analysis_run_service()
+
+    def test_few_shot_dois_come_from_the_latest_prompt_sets(self):
+        seeds = prompts_with_few_shot(self.root / "seeds", "10.1000/Few.Shot")
+        workspace = self.workspace(prompt_sets=InMemoryPromptSetRepository(seed_dir=seeds))
+        self.assertIn("10.1000/few.shot", workspace.few_shot_dois())
 
     def test_close_without_use_opens_nothing(self):
         workspace = self.workspace()

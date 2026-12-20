@@ -30,7 +30,6 @@ class TextExtractionOperationTest(unittest.TestCase):
         self.workspace = Workspace(
             source_root=self.source,
             extracted_root=self.extracted,
-            prompts_dir=root / "prompts",
             ground_truth=None,
             doi_overrides={},
             models=FakeModels(client=None),
@@ -154,7 +153,6 @@ class OcrModelParametersTest(unittest.TestCase):
         self.workspace = Workspace(
             source_root=source,
             extracted_root=root / "extracted",
-            prompts_dir=root / "prompts",
             ground_truth=None,
             doi_overrides={},
             models=FakeModels(client=None, ocr=ocr),

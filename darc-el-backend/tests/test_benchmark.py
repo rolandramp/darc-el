@@ -28,7 +28,13 @@ from workspace import MemoryStorage, Workspace
 
 import analyze_cli
 import main
-from tests.fakes import FakeModels, cli_workspace, prompts_with_few_shot
+from tests.fakes import (
+    FakeModels,
+    InMemoryPromptSetRepository,
+    cli_workspace,
+    config_prompt_sets,
+    prompts_with_few_shot,
+)
 from tests.paths import REPO_ROOT
 
 A, B, C, X = "10.1000/a", "10.1000/b", "10.1000/c", "10.1000/example"
@@ -382,7 +388,7 @@ class BenchmarkRouteTest(unittest.TestCase):
         main.app.state.workspace = lambda: Workspace(
             source_root=root / "data",
             extracted_root=root / "extracted",
-            prompts_dir=prompts,
+            prompt_sets=InMemoryPromptSetRepository(seed_dir=prompts),
             ground_truth=GROUND_TRUTH,
             doi_overrides={},
             models=FakeModels(client=None),
@@ -420,7 +426,11 @@ class BenchmarkCliTest(unittest.TestCase):
         store = populated_store()
         with (
             tempfile.TemporaryDirectory() as tmp,
-            cli_workspace(ground_truth=GROUND_TRUTH, storage=MemoryStorage(store)),
+            cli_workspace(
+                ground_truth=GROUND_TRUTH,
+                storage=MemoryStorage(store),
+                prompt_sets=config_prompt_sets(),
+            ),
             patch("builtins.print"),
         ):
             code = analyze_cli.main(["benchmark", "--runs", "r1", "--out", tmp])
