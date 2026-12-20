@@ -366,6 +366,57 @@ class AnalysisPageTest(SimpleTestCase):
         response = self.client.get(reverse("analysis_run", args=["run1"]) + "?property=stability")
         self.assertContains(response, "No Findings for this Property")
 
+    def run_page(self, run, findings):
+        self.backend(
+            {
+                ("GET", "/analysis/runs/run1/findings"): (
+                    200,
+                    {"run": run, "findings": findings, "count": len(findings)},
+                )
+            }
+        )
+        return self.client.get(reverse("analysis_run", args=["run1"]))
+
+    def test_the_trace_column_links_each_finding_to_its_trace(self):
+        own = "https://langfuse.example/project/p1/traces/t-run1"
+        earlier = "https://langfuse.example/project/p1/traces/t-run0"  # a reused Finding
+        findings = [
+            {**FINDING, "doi": "10.1/a", "langfuse_trace_url": own},
+            {**FINDING, "doi": "10.1/b", "langfuse_trace_url": earlier},
+            {**FINDING, "doi": "10.1/c", "langfuse_trace_url": None},
+            {**FINDING, "doi": "10.1/d"},  # an older payload without the field
+        ]
+        response = self.run_page(RUN, findings)
+        self.assertContains(response, "<th>Trace</th>", html=False)
+        for url in (own, earlier):
+            self.assertContains(
+                response,
+                f'<td class="trace"><a href="{url}" target="_blank" rel="noopener">Trace ↗</a></td>',
+                html=False,
+            )
+        self.assertContains(response, '<td class="trace"></td>', count=2, html=False)
+
+    def test_without_a_linked_finding_there_is_no_trace_column(self):
+        findings = [{**FINDING, "langfuse_trace_url": None}, {**FINDING, "doi": "10.1/d"}]
+        response = self.run_page(RUN, findings)
+        self.assertNotContains(response, "<th>Trace</th>", html=False)
+        self.assertNotContains(response, 'class="trace"', html=False)
+
+    def test_the_run_page_links_a_traced_run_to_its_session(self):
+        session = "https://langfuse.example/project/p1/sessions/run1"
+        response = self.run_page({**RUN, "langfuse_session_url": session}, [FINDING])
+        self.assertContains(
+            response,
+            f'<a class="btn btn-link" href="{session}" target="_blank" rel="noopener">'
+            "Langfuse Session ↗</a>",
+            html=True,
+        )
+
+    def test_the_run_page_has_no_session_link_without_one(self):
+        for run in ({**RUN, "langfuse_session_url": None}, RUN):
+            response = self.run_page(run, [FINDING])
+            self.assertNotContains(response, "Langfuse Session")
+
     def test_csv_downloads_are_proxied(self):
         self.backend()
         response = self.client.get(reverse("analysis_run_csv", args=["run1"]))
@@ -1922,6 +1973,38 @@ class RunsTableTest(SimpleTestCase):
             self.assertContains(response, button, html=True)
         self.assertContains(response, 'value="delete_runs" data-needs-runs', html=False)
         self.assertNotContains(response, "None selected")
+
+    def test_the_langfuse_column_links_each_traced_run_to_its_session(self):
+        session = "https://langfuse.example/project/p1/sessions/g1"
+        runs = [
+            scoped_run("g1", "ground_truth", langfuse_session_url=session),
+            scoped_run("c1", "corpus", langfuse_session_url=None),
+            scoped_run("g2", "ground_truth"),  # an older payload without the field
+        ]
+        response = self.page(runs)
+        self.assertContains(response, "<th>Langfuse</th>", html=False)
+        html = response.content.decode()
+        g1 = html[html.index('data-run="g1"') : html.index('data-run="c1"')]
+        c1 = html[html.index('data-run="c1"') : html.index('data-run="g2"')]
+        g2 = html[html.index('data-run="g2"') : html.index("</tbody>")]
+        self.assertIn(
+            f'<td class="langfuse"><a href="{session}" target="_blank" rel="noopener">'
+            "Session ↗</a></td>",
+            g1,
+        )
+        self.assertIn('<td class="langfuse"></td>', c1)
+        self.assertIn('<td class="langfuse"></td>', g2)
+        # The column sits beside the checkboxes; ticking and "Select latest" still work.
+        self.assertEqual(self.run_links(response), ["g1", "c1", "g2"])
+
+    def test_without_a_linked_run_there_is_no_langfuse_column(self):
+        runs = [
+            scoped_run("g1", "ground_truth", langfuse_session_url=None),
+            scoped_run("c1", "corpus"),
+        ]
+        response = self.page(runs)
+        self.assertNotContains(response, "<th>Langfuse</th>", html=False)
+        self.assertNotContains(response, 'class="langfuse"', html=False)
 
     def test_the_scope_filter_links_mark_the_current_scope(self):
         response = self.page([scoped_run("g1", "ground_truth")], "?scope=ground_truth")

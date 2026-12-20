@@ -26,6 +26,7 @@
     </div>
     <p class="form-actions">
         <a class="btn btn-link" href="{% url 'analysis_run_csv' run_id %}">Download Findings CSV</a>
+        {% if run.langfuse_session_url %}<a class="btn btn-link" href="{{ run.langfuse_session_url }}" target="_blank" rel="noopener">Langfuse Session ↗</a>{% endif %}
     </p>
     <form method="post" class="inline-form"
           onsubmit="return confirm('Delete Analysis Run {{ run_id|escapejs }}? Its Property Findings that no other run includes are removed as well.');">
@@ -52,7 +53,7 @@
     <div class="table-wrap">
         <table class="data-table">
             <thead>
-                <tr><th>Document</th><th>Property</th><th>Reported</th><th>Values or statement, with evidence</th></tr>
+                <tr><th>Document</th><th>Property</th><th>Reported</th><th>Values or statement, with evidence</th>{% if show_traces %}<th>Trace</th>{% endif %}</tr>
             </thead>
             <tbody>
                 {% for finding in findings %}
@@ -84,6 +85,7 @@
                         {% endif %}
                         {% if not finding.values and not finding.statement %}<span class="muted">-</span>{% endif %}
                     </td>
+                    {% if show_traces %}<td class="trace">{% if finding.langfuse_trace_url %}<a href="{{ finding.langfuse_trace_url }}" target="_blank" rel="noopener">Trace ↗</a>{% endif %}</td>{% endif %}
                 </tr>
                 {% endfor %}
             </tbody>

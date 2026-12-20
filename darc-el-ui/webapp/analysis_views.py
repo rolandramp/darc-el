@@ -374,6 +374,8 @@ def analysis_page(request):
         ticked=_ticked(request.POST.getlist("run_ids")),
     )
     add_not_covered(context["runs_shown"])
+    # The backend sends langfuse_session_url only for a run it traced and can link to.
+    context["show_langfuse"] = any(row.get("langfuse_session_url") for row in context["runs_shown"])
     context["picker"] = picker_rows((documents or {}).get("documents", []), context["runs"])
     running = any(
         (status or {}).get("state") == "running" for status in (pipeline_status, analysis_status)
@@ -405,6 +407,8 @@ def analysis_run_page(request, run_id: str):
             findings = [f for f in findings if f["property"] == property_filter]
         context["property_filter"] = property_filter
         context["findings"] = sorted(findings, key=lambda f: (f["doi"], f["property"]))
+        # Each Finding links to the Trace that produced it, a reused one to an earlier run's.
+        context["show_traces"] = any(f.get("langfuse_trace_url") for f in context["findings"])
     return render(request, "webapp/analysis_run.html", context)
 
 

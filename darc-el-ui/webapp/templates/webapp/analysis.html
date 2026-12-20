@@ -170,6 +170,7 @@
                         <th title="Corpus Documents the run has no Finding for (corpus runs only)">Not covered</th>
                         <th>Analysed / reused / failed</th>
                         <th>Findings CSV</th>
+                        {% if show_langfuse %}<th>Langfuse</th>{% endif %}
                         <th title="The newest completed run per method × Rendition × model × temperature × max_tokens × top_p × reasoning_effort among the shown runs">Latest</th>
                     </tr>
                 </thead>
@@ -190,6 +191,7 @@
                         {% else %}<td class="not-covered"{% if run.not_covered %} title="{{ run.not_covered|join:', ' }}"{% endif %}>{{ run.not_covered|length }}</td>{% endif %}
                         <td>{{ run.summary.analysed }} / {{ run.summary.reused }} / {{ run.summary.failed }}</td>
                         <td><a href="{% url 'analysis_run_csv' run.id %}">CSV</a></td>
+                        {% if show_langfuse %}<td class="langfuse">{% if run.langfuse_session_url %}<a href="{{ run.langfuse_session_url }}" target="_blank" rel="noopener">Session ↗</a>{% endif %}</td>{% endif %}
                         <td>{% if run.latest %}<span class="pill">Latest</span>{% endif %}</td>
                     </tr>
                     {% endfor %}
