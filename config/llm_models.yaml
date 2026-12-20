@@ -7,7 +7,7 @@ default_ocr_model: ATH-MaaS/OvisOCR3-GGUF:Q4_K_M
 providers:
   llama_cpp:
     base_url: http://darc-el-llama-cpp-backend:8080
-    profile: gpu
+    profile: llamacpp
   llama_cpp_embed:
     base_url: http://darc-el-embed-backend:8080
   llama_cpp_ocr:

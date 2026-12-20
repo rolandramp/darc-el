@@ -1413,7 +1413,7 @@ class ModelsPageTest(SimpleTestCase):
         self.assertContains(response, "set CLOUD_KEY")
         self.assertContains(response, 'value="fresh-model"')  # listed, not registered
         self.assertNotContains(response, 'name="listed" value="local-chat"')
-        self.assertContains(response, "profile: gpu")
+        self.assertContains(response, "profile: llamacpp")
         self.assertContains(response, reverse("models"))
 
     def test_save_defaults_sends_the_whole_registry_with_the_revision(self):
