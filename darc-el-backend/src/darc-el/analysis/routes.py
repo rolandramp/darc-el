@@ -6,11 +6,9 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Annotated, Any
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
 from infra.background_operations import OperationBusy
-from infra.errors import NotConfigured, NotFound, upstream
-from infra.neo4j import Neo4jConnection
+from infra.errors import NotFound, upstream
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 from vocabulary import Property
@@ -21,15 +19,12 @@ from .operation import KIND, run_payload, start
 from .prompt_archive import (
     MAX_FILE_BYTES,
     MAX_ZIP_BYTES,
-    ArchiveInvalid,
-    UploadTooLarge,
     decode_upload,
     file_name,
     read_zip,
     write_zip,
 )
 from .prompt_sets import PromptSetRepository, PromptSetVersion, SaveResult
-from .prompt_store import Neo4jPromptSetRepository
 from .store import AnalysisStore
 from .trial import PromptTrialRequest
 
@@ -78,40 +73,21 @@ async def prompt_trial(request: Request, payload: PromptTrialRequest) -> dict[st
 
 
 def prompt_set_repository(request: Request) -> Iterator[PromptSetRepository]:
-    """The Prompt Set versions in the server's Neo4j, seeded from config/prompts on first use.
-    Tests override this dependency with the in-memory repository."""
+    """The Workspace's Prompt Set repository (the server's: in Neo4j, seeded from config/prompts
+    on first use); the Workspace closes it. Tests override this dependency with the in-memory
+    repository."""
     with _workspace(request) as workspace:
-        doi_overrides = workspace.doi_overrides
-    try:
-        connection = Neo4jConnection(doi_overrides=doi_overrides)
-    except ValueError as exc:  # no password: Neo4j is not set up for this server
-        raise NotConfigured(str(exc)) from exc
-    repository = Neo4jPromptSetRepository(connection)
-    try:
-        yield repository
-    finally:
-        repository.close()
+        yield workspace.prompt_set_repository()
 
 
 Repository = Annotated[PromptSetRepository, Depends(prompt_set_repository)]
 
-_NO_VERSION = {
-    "number": None,
-    "tag": None,
-    "fingerprint": None,
-    "created_at": None,
-    "note": None,
-}
+_METADATA = ("property", "number", "tag", "fingerprint", "created_at", "note")
 
 
 def _version_metadata(version: PromptSetVersion) -> dict[str, Any]:
-    return {
-        "property": version.property.value,
-        "number": version.number,
-        "tag": version.tag,
-        "fingerprint": version.fingerprint,
-        "created_at": version.created_at,
-        "note": version.note,
+    return {name: getattr(version, name) for name in _METADATA} | {
+        "property": version.property.value
     }
 
 
@@ -120,6 +96,14 @@ def _version_summary(version: PromptSetVersion) -> dict[str, Any]:
         "examples": len(version.prompt_set.examples),
         "retrieval_queries": len(version.prompt_set.retrieval_queries),
         "error": None,
+    }
+
+
+def _no_version_summary(prop: Property) -> dict[str, Any]:
+    """The row of a Property without a version: no number, tag or counts, and an `error`."""
+    return dict.fromkeys((*_METADATA, "examples", "retrieval_queries")) | {
+        "property": prop.value,
+        "error": f"no Prompt Set for {prop.value}",
     }
 
 
@@ -136,11 +120,7 @@ def _version_summary(version: PromptSetVersion) -> dict[str, Any]:
 def list_prompt_sets(repository: Repository) -> dict[str, Any]:
     latest = {version.property: version for version in repository.list_latest()}
     prompt_sets = [
-        _version_summary(latest[prop])
-        if prop in latest
-        else {"property": prop.value}
-        | _NO_VERSION
-        | {"examples": None, "retrieval_queries": None, "error": f"no Prompt Set for {prop.value}"}
+        _version_summary(latest[prop]) if prop in latest else _no_version_summary(prop)
         for prop in Property
     ]
     return {"prompt_sets": prompt_sets}
@@ -178,15 +158,6 @@ def download_prompt_sets_zip(repository: Repository) -> Response:
     )
 
 
-async def _read_upload(file: UploadFile, limit: int) -> bytes:
-    # One byte over the cap is enough to know the upload is too large.
-    return await file.read(limit + 1)
-
-
-def _too_large(exc: UploadTooLarge) -> HTTPException:
-    return HTTPException(status_code=413, detail=str(exc))
-
-
 @router.post(
     "/prompt-sets/upload.zip",
     summary="Upload Prompt Sets as a zip",
@@ -213,24 +184,13 @@ async def upload_prompt_sets_zip(
     repository: Repository,
     file: Annotated[UploadFile, File(description="The zip.")],
     note: Annotated[str | None, Form(description="Why; stored on every version created.")] = None,
-) -> Any:
-    try:
-        texts = read_zip(await _read_upload(file, MAX_ZIP_BYTES))
-    except UploadTooLarge as exc:
-        raise _too_large(exc) from exc
-    except ArchiveInvalid as exc:
-        errors = [{"file": name, "error": error} for name, error in exc.errors.items()]
-        return JSONResponse({"detail": str(exc), "errors": errors}, status_code=400)
+) -> dict[str, Any]:
+    # One byte over the cap is enough to know the upload is too large.
+    texts = read_zip(await file.read(MAX_ZIP_BYTES + 1))
     results = await run_in_threadpool(repository.save_many, texts, note=note or None)
     return {
         "results": [
-            {
-                "property": result.version.property.value,
-                "number": result.version.number,
-                "tag": result.version.tag,
-                "created": result.created,
-            }
-            for result in results
+            _version_metadata(result.version) | {"created": result.created} for result in results
         ]
     }
 
@@ -420,10 +380,7 @@ async def upload_prompt_set(
         Form(ge=0, description="When given, refused (409) unless the latest is this version."),
     ] = None,
 ) -> dict[str, Any]:
-    try:
-        text = decode_upload(await _read_upload(file, MAX_FILE_BYTES))
-    except UploadTooLarge as exc:
-        raise _too_large(exc) from exc
+    text = decode_upload(await file.read(MAX_FILE_BYTES + 1))
     result = await run_in_threadpool(
         repository.save, prop, text, base_version=base_version, note=note or None
     )

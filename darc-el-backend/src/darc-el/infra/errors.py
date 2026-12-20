@@ -6,6 +6,9 @@ that cannot be met as given and `FileNotFoundError` for a file that should be th
 not. A failure of something outside the backend (Neo4j, a model server) that is none of these
 is wrapped by `upstream` and answers 502. A service that cannot be reached at all raises
 `ServiceUnavailable` and answers 503.
+
+The answer is `{"detail": <message>}`; an error that says more about what is wrong gives the
+extra fields of its answer in `response_fields` (a zip upload's bad entries, for one).
 """
 
 from __future__ import annotations
@@ -37,6 +40,10 @@ class ServiceUnavailable(Exception):
     """A service the request needs (Neo4j) cannot be reached now; try again once it is up."""
 
 
+class TooLarge(Exception):
+    """What the request sends (an uploaded file) is over its size cap."""
+
+
 # Only base errors belong here; a module's own errors subclass one of them. Starlette picks
 # the handler of the closest class in the exception's MRO, so NotConfigured (a ValueError)
 # gets its own answer.
@@ -45,6 +52,7 @@ STATUS_BY_ERROR: dict[type[Exception], int] = {
     FileNotFoundError: 404,
     NotFound: 404,
     Conflict: 409,
+    TooLarge: 413,
     NotConfigured: 502,
     Unavailable: 502,
     ServiceUnavailable: 503,
@@ -55,7 +63,8 @@ DOMAIN_ERRORS: tuple[type[Exception], ...] = (*STATUS_BY_ERROR, HTTPException)
 
 def _respond_with(status_code: int):
     async def handler(_request: Request, exc: Exception) -> JSONResponse:
-        return JSONResponse({"detail": str(exc)}, status_code=status_code)
+        body = {"detail": str(exc)} | getattr(exc, "response_fields", {})
+        return JSONResponse(body, status_code=status_code)
 
     return handler
 

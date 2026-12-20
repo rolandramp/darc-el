@@ -12,6 +12,7 @@ import io
 import zipfile
 from collections.abc import Iterable
 
+from infra.errors import TooLarge
 from vocabulary import Property
 
 from .prompt_sets import PromptSetVersion, parse_prompt_set
@@ -20,8 +21,8 @@ MAX_FILE_BYTES = 1024 * 1024
 MAX_ZIP_BYTES = 5 * 1024 * 1024
 
 
-class UploadTooLarge(Exception):
-    """The upload is over its size cap (413)."""
+class UploadTooLarge(TooLarge):
+    """The upload is over its size cap."""
 
 
 class ArchiveInvalid(ValueError):
@@ -31,6 +32,11 @@ class ArchiveInvalid(ValueError):
         self.errors = errors
         lines = "; ".join(f"{name}: {error}" for name, error in errors.items())
         super().__init__(f"the zip was not imported, nothing was saved: {lines}")
+
+    @property
+    def response_fields(self) -> dict[str, list[dict[str, str]]]:
+        """The 400 answer names every bad entry: `errors: [{file, error}]`."""
+        return {"errors": [{"file": name, "error": error} for name, error in self.errors.items()]}
 
 
 def file_name(prop: Property) -> str:
