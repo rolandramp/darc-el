@@ -5,14 +5,14 @@ This folder contains the custom Neo4j image used by the project. The image now d
 ## Quick Summary
 
 - Service name: `neo4j-kg` in [docker-compose.yml](../../docker-compose.yml)
-- Base image: `neo4j:2026.10.2-community`
+- Base image: `neo4j:2026.11.0-community`
 - Credentials: `neo4j` / `pass4neo` (set via `NEO4J_AUTH` in [docker-compose.yml](../../docker-compose.yml))
 - Ports:
   - Bolt: `7687`
   - HTTP: `7474`
   - HTTPS: `7475`
 - Plugins downloaded at build time:
-  - APOC `2026.10.2`
+  - APOC `2026.11.0`
   - neosemantics `2025.06.1`
   - spatial `2026.10.0`
 
