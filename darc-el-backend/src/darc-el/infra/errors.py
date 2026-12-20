@@ -4,7 +4,8 @@ Modules raise these base errors, or their own subclasses of them, and let them t
 nothing else decides a status code. Besides these, modules raise `ValueError` for a request
 that cannot be met as given and `FileNotFoundError` for a file that should be there and is
 not. A failure of something outside the backend (Neo4j, a model server) that is none of these
-is wrapped by `upstream` and answers 502.
+is wrapped by `upstream` and answers 502. A service that cannot be reached at all raises
+`ServiceUnavailable` and answers 503.
 """
 
 from __future__ import annotations
@@ -32,6 +33,10 @@ class Unavailable(Exception):
     """Something the backend depends on failed while answering the request."""
 
 
+class ServiceUnavailable(Exception):
+    """A service the request needs (Neo4j) cannot be reached now; try again once it is up."""
+
+
 # Only base errors belong here; a module's own errors subclass one of them. Starlette picks
 # the handler of the closest class in the exception's MRO, so NotConfigured (a ValueError)
 # gets its own answer.
@@ -42,6 +47,7 @@ STATUS_BY_ERROR: dict[type[Exception], int] = {
     Conflict: 409,
     NotConfigured: 502,
     Unavailable: 502,
+    ServiceUnavailable: 503,
 }
 
 DOMAIN_ERRORS: tuple[type[Exception], ...] = (*STATUS_BY_ERROR, HTTPException)

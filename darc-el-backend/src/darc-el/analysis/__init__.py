@@ -1,6 +1,7 @@
 """Analysis: finding Properties in Documents with the chat model (GLOSSARY.md).
 
-The Prompt Sets (loading, editing with revision conflicts, their few-shot DOIs), asking the chat
+The Prompt Sets (loading, editing with revision conflicts, their few-shot DOIs, and their
+version history: the `PromptSetRepository` and its Neo4j implementation), asking the chat
 model about one Property, the Prompted and Retrieval Methods and the `MethodBuilder` that builds
 them, checking that evidence is Verified, unit normalisation, Prompt Trials, and Analysis Runs:
 planning and executing them (reusing stored Findings), the analysis store (its interface, its
@@ -53,6 +54,10 @@ from .prompt_sets import (
     PromptSet,
     PromptSetConflict,
     PromptSetFile,
+    PromptSetNotFound,
+    PromptSetRepository,
+    PromptSetVersion,
+    SaveResult,
     excluded_dois,
     load_prompt_set,
     load_prompt_sets,
@@ -63,6 +68,7 @@ from .prompt_sets import (
     save_prompt_set_file,
     text_revision,
 )
+from .prompt_store import Neo4jPromptSetRepository
 from .prompted import (
     MethodResult,
     PageOutcome,
@@ -105,10 +111,14 @@ __all__ = [
     "MethodBuilder",
     "MethodResult",
     "Neo4jAnalysisStore",
+    "Neo4jPromptSetRepository",
     "PageOutcome",
     "PromptSet",
     "PromptSetConflict",
     "PromptSetFile",
+    "PromptSetNotFound",
+    "PromptSetRepository",
+    "PromptSetVersion",
     "PromptTrialRequest",
     "PromptTrialResult",
     "PromptTrialService",
@@ -121,6 +131,7 @@ __all__ = [
     "RunCancelled",
     "RunScope",
     "RunState",
+    "SaveResult",
     "Statement",
     "StoredFinding",
     "answer_schema",

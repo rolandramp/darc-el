@@ -9,6 +9,7 @@ from analysis import (
     excluded_dois,
     load_prompt_set,
     load_prompt_sets,
+    parse_prompt_set,
     read_prompt_set_file,
     save_prompt_set_file,
 )
@@ -23,7 +24,6 @@ REPO_PROMPTS = REPO_ROOT / "config" / "prompts"
 def prompt_set_data(**overrides):
     data = {
         "property": "overpotential",
-        "version": 1,
         "instructions": "Report overpotentials.",
         "examples": [
             {
@@ -80,6 +80,12 @@ class PromptSetTest(unittest.TestCase):
         self.assertEqual(first.fingerprint(), same.fingerprint())
         self.assertNotEqual(first.fingerprint(), changed.fingerprint())
 
+    def test_a_version_key_is_accepted_and_ignored(self):
+        without = parse_prompt_set(yaml.safe_dump(prompt_set_data()))
+        with_version = parse_prompt_set(yaml.safe_dump(prompt_set_data(version=3)))
+        self.assertFalse(hasattr(with_version, "version"))
+        self.assertEqual(with_version.fingerprint(), without.fingerprint())
+
     def test_zero_shot_is_allowed(self):
         prompt_set = PromptSet.model_validate(prompt_set_data(examples=[]))
         self.assertEqual(prompt_set.excluded_dois(), set())
@@ -127,7 +133,7 @@ class SavePromptSetTest(unittest.TestCase):
         self.path.write_text("property: overpotential\nversion: 0\n", encoding="utf-8")
         file = read_prompt_set_file(self.dir, Property.OVERPOTENTIAL)
         self.assertIsNone(file.prompt_set)
-        self.assertIn("version", file.error)
+        self.assertIn("instructions", file.error)
 
     def test_save_keeps_text_and_comments(self):
         text = self.file.text.replace("Report overpotentials.", "Report every η.")
@@ -147,7 +153,7 @@ class SavePromptSetTest(unittest.TestCase):
 
     def test_invalid_text_is_refused_and_nothing_written(self):
         before = self.path.read_text(encoding="utf-8")
-        for text in ("property: [", "- a list", yaml.safe_dump(prompt_set_data(version=0))):
+        for text in ("property: [", "- a list", yaml.safe_dump(prompt_set_data(instructions=""))):
             with self.assertRaises(ValueError):
                 save_prompt_set_file(self.dir, Property.OVERPOTENTIAL, text, self.file.revision)
         self.assertEqual(self.path.read_text(encoding="utf-8"), before)

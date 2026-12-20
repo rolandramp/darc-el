@@ -6,12 +6,14 @@ import hashlib
 import json
 import os
 from collections.abc import Iterable
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any, Protocol
 
 import yaml
 from infra.doi import normalize_doi
-from infra.errors import Conflict
-from pydantic import BaseModel, Field, field_validator, model_validator
+from infra.errors import Conflict, NotFound
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 from vocabulary import Property
 
 from .models import ANSWER_FORMAT, PropertyAnswer
@@ -46,12 +48,29 @@ class FewShotExample(BaseModel):
 
 class PromptSet(BaseModel):
     property: Property
-    version: int = Field(ge=1, description="Raise by hand when the meaning of the prompt changes.")
     instructions: str = Field(min_length=1)
     examples: list[FewShotExample] = Field(default_factory=list)
     retrieval_queries: list[str] = Field(
         default_factory=list, description="Search texts for the Retrieval Method."
     )
+
+    # The `version` key of files written before versions were numbered by the store; kept
+    # only for the file-based version_tag() until runs read versions from the repository.
+    _file_version: int = PrivateAttr(default=1)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _drop_version_key(cls, data: Any, handler: Any) -> "PromptSet":
+        """Old files still carry a hand-set `version`; it is accepted and ignored."""
+        file_version = 1
+        if isinstance(data, dict) and "version" in data:
+            data = dict(data)
+            raw = data.pop("version")
+            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
+                file_version = raw
+        prompt_set = handler(data)
+        prompt_set._file_version = file_version
+        return prompt_set
 
     @model_validator(mode="after")
     def _examples_fit(self) -> "PromptSet":
@@ -78,7 +97,8 @@ class PromptSet(BaseModel):
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
 
     def version_tag(self) -> str:
-        return f"v{self.version}+{self.fingerprint()}"
+        """Transitional tag for Prompt Sets read from files; see PromptSetVersion.tag."""
+        return f"v{self._file_version}+{self.fingerprint()}"
 
     def excluded_dois(self) -> set[str]:
         return {example.source_doi for example in self.examples if example.source_doi}
@@ -132,7 +152,116 @@ def excluded_dois(prompt_sets: Iterable[PromptSet]) -> set[str]:
 
 
 class PromptSetConflict(Conflict):
-    """The Prompt Set file changed on disk since the editor loaded it."""
+    """The Prompt Set changed since the editor loaded it (a newer version, or a changed file)."""
+
+
+class PromptSetNotFound(NotFound):
+    """The Property has no Prompt Set, or no version with that number."""
+
+
+# -- versions -------------------------------------------------------------------------------------
+
+
+class PromptSetVersion(BaseModel):
+    """One immutable, numbered version of a Property's Prompt Set, as stored."""
+
+    property: Property
+    number: int = Field(ge=1)
+    text: str = Field(description="The YAML as stored: comments kept, final newline.")
+    fingerprint: str
+    created_at: str
+    note: str | None = None
+    prompt_set: PromptSet
+
+    @property
+    def tag(self) -> str:
+        return f"v{self.number}+{self.fingerprint}"
+
+
+class SaveResult(BaseModel):
+    """What a save did: `created` is False when the text equalled the latest version."""
+
+    version: PromptSetVersion
+    created: bool
+    previous: PromptSetVersion | None = None
+
+
+class PromptSetRepository(Protocol):
+    """The append-only version history of every Property's Prompt Set; the latest is live."""
+
+    def ensure_seeded(self) -> None: ...
+
+    def list_latest(self) -> list[PromptSetVersion]:
+        """The latest version of every Property that has one, in Property order."""
+        ...
+
+    def latest(self, prop: Property) -> PromptSetVersion:
+        """Raises PromptSetNotFound when the Property has no version."""
+        ...
+
+    def history(self, prop: Property) -> list[PromptSetVersion]:
+        """Every version, newest first; empty when there is none."""
+        ...
+
+    def get(self, prop: Property, number: int) -> PromptSetVersion:
+        """Raises PromptSetNotFound when there is no such version."""
+        ...
+
+    def save(
+        self,
+        prop: Property,
+        text: str,
+        *,
+        base_version: int | None = None,
+        note: str | None = None,
+    ) -> SaveResult:
+        """Store text as the next version. ValueError when it is not a valid Prompt Set for
+        prop, PromptSetConflict when base_version is given and is not the latest number;
+        nothing is written then. Text equal to the latest is a no-op (`created=False`)."""
+        ...
+
+
+def normalize_text(text: str) -> str:
+    """The text as stored: `\\n` newlines, ending in a newline."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return text if text.endswith("\n") else text + "\n"
+
+
+def prepare_save(prop: Property, text: str) -> tuple[str, PromptSet]:
+    """Normalize and validate text for a save; ValueError when it is invalid."""
+    text = normalize_text(text)
+    return text, parse_prompt_set(text, prop)
+
+
+def check_base_version(prop: Property, latest: int | None, base_version: int | None) -> None:
+    """Refuse a save based on a version that is no longer the latest."""
+    if base_version is not None and base_version != (latest or 0):
+        current = f"version {latest}" if latest else "no version"
+        raise PromptSetConflict(
+            f"the {prop.value} Prompt Set is at {current}, not {base_version}; "
+            "reload it and edit again"
+        )
+
+
+def new_version(
+    prop: Property, number: int, text: str, prompt_set: PromptSet, note: str | None
+) -> PromptSetVersion:
+    """The next version to store, created now."""
+    return PromptSetVersion(
+        property=prop,
+        number=number,
+        text=text,
+        fingerprint=prompt_set.fingerprint(),
+        created_at=datetime.now(timezone.utc).isoformat(),
+        note=note,
+        prompt_set=prompt_set,
+    )
+
+
+def not_found(prop: Property, number: int | None = None) -> PromptSetNotFound:
+    if number is None:
+        return PromptSetNotFound(f"no Prompt Set for {prop.value}")
+    return PromptSetNotFound(f"no version {number} of the {prop.value} Prompt Set")
 
 
 def text_revision(text: str) -> str:

@@ -300,3 +300,54 @@ def recording_traces(test: Any, client: Any | None = None) -> RecordingTraces:
     patcher.start()
     test.addCleanup(patcher.stop)
     return traces
+
+
+class InMemoryPromptSetRepository:
+    """The PromptSetRepository rules, kept in memory."""
+
+    def __init__(self) -> None:
+        self.versions: dict[Any, list[Any]] = {}
+        self._lock = threading.Lock()
+
+    def ensure_seeded(self) -> None:
+        pass
+
+    def list_latest(self) -> list[Any]:
+        from vocabulary import Property
+
+        return [self.versions[prop][-1] for prop in Property if self.versions.get(prop)]
+
+    def latest(self, prop: Any) -> Any:
+        from analysis.prompt_sets import not_found
+
+        if not self.versions.get(prop):
+            raise not_found(prop)
+        return self.versions[prop][-1]
+
+    def history(self, prop: Any) -> list[Any]:
+        return list(reversed(self.versions.get(prop, [])))
+
+    def get(self, prop: Any, number: int) -> Any:
+        from analysis.prompt_sets import not_found
+
+        for version in self.versions.get(prop, []):
+            if version.number == number:
+                return version
+        raise not_found(prop, number)
+
+    def save(
+        self, prop: Any, text: str, *, base_version: int | None = None, note: str | None = None
+    ) -> Any:
+        from analysis.prompt_sets import SaveResult, check_base_version, new_version, prepare_save
+
+        text, prompt_set = prepare_save(prop, text)
+        with self._lock:
+            versions = self.versions.setdefault(prop, [])
+            previous = versions[-1] if versions else None
+            check_base_version(prop, previous.number if previous else None, base_version)
+            if previous is not None and previous.text == text:
+                return SaveResult(version=previous, created=False, previous=previous)
+            number = previous.number + 1 if previous else 1
+            version = new_version(prop, number, text, prompt_set, note)
+            versions.append(version)
+            return SaveResult(version=version, created=True, previous=previous)

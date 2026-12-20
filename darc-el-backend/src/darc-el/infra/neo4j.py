@@ -85,6 +85,11 @@ CONSTRAINTS = (
     "CREATE CONSTRAINT property_finding_key IF NOT EXISTS "
     "FOR (f:PropertyFinding) REQUIRE f.key IS UNIQUE",
     "CREATE CONSTRAINT analysis_run_id IF NOT EXISTS FOR (r:AnalysisRun) REQUIRE r.id IS UNIQUE",
+    "CREATE CONSTRAINT prompt_set_property IF NOT EXISTS "
+    "FOR (s:PromptSet) REQUIRE s.property IS UNIQUE",
+    # Versions are numbered per Property; this is what keeps two concurrent saves apart.
+    "CREATE CONSTRAINT prompt_set_version_number IF NOT EXISTS "
+    "FOR (v:PromptSetVersion) REQUIRE (v.property, v.number) IS UNIQUE",
 )
 
 _applied: set[str] = set()

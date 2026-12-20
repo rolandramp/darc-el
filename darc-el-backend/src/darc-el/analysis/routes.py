@@ -72,7 +72,8 @@ def _prompt_set_summary(file: PromptSetFile) -> dict[str, Any]:
     return {
         "property": file.property.value,
         "revision": file.revision,
-        "version": prompt_set.version if prompt_set else None,
+        # Transitional: the file's ignored `version` key, until the routes read the repository.
+        "version": prompt_set._file_version if prompt_set else None,
         "version_tag": file.version_tag,
         "examples": len(prompt_set.examples) if prompt_set else None,
         "retrieval_queries": len(prompt_set.retrieval_queries) if prompt_set else None,
