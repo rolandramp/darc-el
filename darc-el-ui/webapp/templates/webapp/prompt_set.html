@@ -16,41 +16,56 @@
 <section class="card"><p class="error">{{ load_error }}</p></section>
 {% else %}
 
-{% if file.error %}
+{% if viewing_old %}
 <section class="card notice">
-    <p class="error">The file on disk is not a valid Prompt Set, so Analysis Runs will fail until it is fixed:</p>
-    <pre>{{ file.error }}</pre>
+    <p>
+        You are viewing version <strong>{{ version.number }}</strong> ({{ version.tag }}), an older
+        version; it is read-only. The latest is version {{ latest_number }}.
+    </p>
+    <form method="post" action="{% url 'prompt_set_restore' prop version.number %}" class="inline-form">
+        {% csrf_token %}
+        <input type="hidden" name="base_version" value="{{ latest_number }}">
+        <label for="restore_note">Note (optional):</label>
+        <input id="restore_note" class="input" type="text" name="note" placeholder="restored from version {{ version.number }}">
+        <button class="btn" type="submit">Restore as the next version</button>
+        <a class="btn btn-link" href="{% url 'prompt_set_download' prop %}?version={{ version.number }}">Download YAML</a>
+        <a class="btn btn-link" href="{% url 'prompt_set' prop %}">Back to the latest</a>
+    </form>
 </section>
 {% endif %}
 
 {% if editing %}
 <section class="card">
     <div class="title-row">
-        <span>Edit {{ prop }}.yaml</span>
+        <span>Edit {{ prop }}</span>
         <span class="pill">PUT /prompt-sets/{{ prop }}</span>
     </div>
     {% if save_error %}
     <div class="notice">
         <p class="error">Not saved: nothing was written.</p>
-        <pre>{{ save_error }}</pre>
         {% if conflict %}
-        <p class="note">The file changed since you opened it. Copy your text, then <a href="{% url 'prompt_set' prop %}?edit=1">reload the current file</a> and apply your edit again.</p>
+        <p class="error">A newer version exists. Copy your text, then <a href="{% url 'prompt_set' prop %}?edit=1">reload</a> and apply your edit again.</p>
         {% endif %}
+        <pre>{{ save_error }}</pre>
     </div>
     {% endif %}
     <p class="note">
-        The whole file is saved as written, comments included. Raise <code>version</code> when the
-        meaning of the prompt changes; the fingerprint after the <code>+</code> changes with every edit.
-        {% if file.version_tag %}Current version tag: <strong>{{ file.version_tag }}</strong>.{% endif %}
+        The whole YAML text is saved as written, comments included, as the next version
+        {% if no_version %}(this Property has no Prompt Set yet, so it becomes version 1){% else %}after version {{ base_version }}{% endif %}.
+        The server numbers the versions; a <code>version</code> key in the text is ignored.
     </p>
     <form method="post" action="{% url 'prompt_set' prop %}">
         {% csrf_token %}
-        <input type="hidden" name="base_revision" value="{{ base_revision }}">
+        <input type="hidden" name="base_version" value="{{ base_version }}">
         <label for="text" class="sr-only">YAML</label>
         <textarea id="text" name="text" class="input prompt-editor" rows="36" spellcheck="false">{{ text }}</textarea>
+        <p>
+            <label for="note">Note (optional): why it changed</label>
+            <input id="note" class="input" type="text" name="note" value="{{ note|default:'' }}">
+        </p>
         <p class="form-actions">
             <button class="btn" type="submit">Save</button>
-            {% if prompt_set or file.prompt_set %}<a class="btn btn-link" href="{% url 'prompt_set' prop %}">Cancel</a>{% endif %}
+            {% if not no_version %}<a class="btn btn-link" href="{% url 'prompt_set' prop %}">Cancel</a>{% endif %}
         </p>
     </form>
 </section>
@@ -58,16 +73,21 @@
 {% else %}
 <section class="card">
     <div class="title-row">
-        <span>{{ prop }}.yaml</span>
-        <span class="pill">GET /prompt-sets/{{ prop }}</span>
+        <span>{{ prop }}: version {{ version.number }}</span>
+        <span class="pill">GET /prompt-sets/{{ prop }}{% if viewing_old %}/versions/{{ version.number }}{% endif %}</span>
     </div>
     <div class="kv-list">
-        <div class="kv-item"><span class="kv-key">Version tag</span><span class="kv-value">{{ file.version_tag }}</span></div>
+        <div class="kv-item"><span class="kv-key">Version tag</span><span class="kv-value">{{ version.tag }}</span></div>
+        <div class="kv-item"><span class="kv-key">Saved</span><span class="kv-value">{{ version.saved_at|date:"Y-m-d H:i" }}</span></div>
+        <div class="kv-item"><span class="kv-key">Note</span><span class="kv-value">{{ version.note|default:"" }}</span></div>
         <div class="kv-item"><span class="kv-key">Few-shot examples</span><span class="kv-value">{{ prompt_set.examples|length }}</span></div>
     </div>
+    {% if not viewing_old %}
     <p class="form-actions">
         <a class="btn btn-link" href="{% url 'prompt_set' prop %}?edit=1">Edit YAML</a>
+        <a class="btn btn-link" href="{% url 'prompt_set_download' prop %}">Download YAML</a>
     </p>
+    {% endif %}
 </section>
 
 <section class="card spaced">
@@ -114,6 +134,137 @@
     </ul>
     {% else %}
     <p>None.</p>
+    {% endif %}
+</section>
+
+{% if viewing_old %}
+<section class="card spaced">
+    <div class="title-row"><span>YAML of version {{ version.number }}</span></div>
+    <pre>{{ text }}</pre>
+</section>
+{% else %}
+<section class="card spaced">
+    <div class="title-row">
+        <span>Upload {{ prop }}.yaml</span>
+        <span class="pill">POST /prompt-sets/{{ prop }}/upload</span>
+    </div>
+    <p class="note">The file is saved as the next version, over the latest one; an unchanged file creates nothing.</p>
+    <form method="post" action="{% url 'prompt_set_upload' prop %}" enctype="multipart/form-data">
+        {% csrf_token %}
+        <p>
+            <label for="yaml_file">YAML file:</label>
+            <input id="yaml_file" class="input" type="file" name="file" accept=".yaml,.yml,text/yaml" required>
+        </p>
+        <p>
+            <label for="upload_note">Note (optional):</label>
+            <input id="upload_note" class="input" type="text" name="note">
+        </p>
+        <p class="form-actions"><button class="btn" type="submit">Upload</button></p>
+    </form>
+</section>
+{% endif %}
+{% endif %}
+
+<section class="card spaced">
+    <div class="title-row">
+        <span>History</span>
+        <span class="pill">GET /prompt-sets/{{ prop }}/versions</span>
+    </div>
+    {% if history_error %}
+    <p class="error">{{ history_error }}</p>
+    {% else %}
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead><tr><th>Version</th><th>Saved</th><th>Note</th><th>Fingerprint</th><th></th></tr></thead>
+            <tbody>
+                {% for row in history %}
+                <tr>
+                    <td>{{ row.number }}{% if forloop.first %} <span class="pill">Latest</span>{% endif %}</td>
+                    <td class="nowrap">{{ row.saved_at|date:"Y-m-d H:i" }}</td>
+                    <td>{{ row.note|default:"" }}</td>
+                    <td><code>{{ row.fingerprint }}</code></td>
+                    <td class="nowrap">
+                        <a class="btn btn-link btn-small" href="{% url 'prompt_set_version' prop row.number %}">View</a>
+                        <a class="btn btn-link btn-small" href="{% url 'prompt_set_download' prop %}?version={{ row.number }}">Download</a>
+                        {% if not forloop.first %}
+                        <form method="post" action="{% url 'prompt_set_restore' prop row.number %}" class="inline-form">
+                            {% csrf_token %}
+                            <input type="hidden" name="base_version" value="{{ latest_number }}">
+                            <button class="btn btn-link btn-small" type="submit">Restore</button>
+                        </form>
+                        {% endif %}
+                    </td>
+                </tr>
+                {% empty %}
+                <tr><td colspan="5">No versions yet.</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+</section>
+
+{% if history %}
+<section class="card spaced" id="trial">
+    <div class="title-row">
+        <span>Prompt Trial</span>
+        <span class="pill">POST /analysis/trial</span>
+    </div>
+    <p class="note">Runs one version of this Prompt Set on one Document and shows the Property Finding next to the Ground Truth. Nothing is stored.</p>
+    <form method="post" action="{% url 'prompt_set_trial' prop %}">
+        {% csrf_token %}
+        <p>
+            <label for="trial_doi">DOI:</label>
+            <input id="trial_doi" class="input" type="text" name="doi" value="{{ trial_form.doi|default:'' }}" placeholder="10.1002/adfm.202107862" required>
+        </p>
+        <p>
+            <label for="trial_version">Version:</label>
+            <select id="trial_version" class="input" name="version">
+                <option value="">Latest (version {{ latest_number }})</option>
+                {% for row in history %}
+                <option value="{{ row.number }}"{% if trial_form.version == row.number|stringformat:"d" %} selected{% endif %}>Version {{ row.number }} · {{ row.tag }}</option>
+                {% endfor %}
+            </select>
+        </p>
+        <p>
+            <label for="trial_rendition">Rendition:</label>
+            <select id="trial_rendition" class="input" name="rendition">
+                {% for value, name in renditions %}<option value="{{ value }}"{% if trial_form.rendition == value %} selected{% endif %}>{{ name }}</option>{% endfor %}
+            </select>
+            <label for="trial_method">Method:</label>
+            <select id="trial_method" class="input" name="method">
+                {% for value, name in methods %}<option value="{{ value }}"{% if trial_form.method == value %} selected{% endif %}>{{ name }}</option>{% endfor %}
+            </select>
+        </p>
+        <p class="form-actions"><button class="btn" type="submit">Run Prompt Trial</button></p>
+    </form>
+    {% if trial_error %}
+    <p class="error">{{ trial_error }}</p>
+    {% endif %}
+    {% if trial_result %}
+    <h3 class="section-title">Result <span class="muted">· {{ trial_result.doi }} · {{ trial_result.prompt_version }} · {{ trial_result.model }}</span></h3>
+    {% if trial_result.used_as_example %}<p class="note">This Document is a few-shot example source of the Prompt Set.</p>{% endif %}
+    <div class="finding-value">
+        <strong>Finding: {% if trial_result.finding.reported %}<span class="status-badge status-ok">reported</span>{% else %}<span class="status-badge status-warn">not reported</span>{% endif %}</strong>
+        {% if trial_result.expected %}
+        <span class="muted">Ground Truth: {% if not trial_result.expected.known %}no column for this Property{% elif trial_result.expected.reported %}reported{% else %}not reported{% endif %}{% for quantity, numbers in trial_result.expected.values.items %} · {{ quantity }} {{ numbers|join:", " }}{% endfor %}</span>
+        {% else %}
+        <span class="muted">Not in the Ground Truth.</span>
+        {% endif %}
+    </div>
+    {% for value in trial_result.finding.values %}
+    <div class="finding-value">
+        <strong>{% if value.value is not None %}{{ value.value|floatformat:"-3" }} {{ value.unit|default:"" }}{% else %}(no number){% endif %}</strong>
+        <span class="muted">{{ value.quantity }}{% if value.material %} · {{ value.material }}{% endif %}{% if value.conditions %} · {{ value.conditions }}{% endif %}{% if value.evidence.page %} · page {{ value.evidence.page }}{% endif %}</span>
+        <blockquote class="quote">“{{ value.evidence.quote }}”</blockquote>
+    </div>
+    {% endfor %}
+    {% if trial_result.finding.statement %}
+    <div class="finding-value">
+        <strong>{{ trial_result.finding.statement.text }}</strong>
+        <blockquote class="quote">“{{ trial_result.finding.statement.evidence.quote }}”</blockquote>
+    </div>
+    {% endif %}
     {% endif %}
 </section>
 {% endif %}
