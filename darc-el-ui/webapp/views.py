@@ -50,5 +50,5 @@ def monitor(request):
             "langfuse_ui_url": settings.LANGFUSE_UI_URL,
         }
     )
-    return render(request, "webapp/moitor.html", context)
+    return render(request, "webapp/monitor.html", context)
 

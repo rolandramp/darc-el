@@ -60,7 +60,7 @@ def configured_checks() -> list[ServiceCheck]:
         ServiceCheck("Backend API", urls["backend"]),
         ServiceCheck("Neo4j Knowledge Graph", urls["neo4j"], version=VersionSource("neo4j_version")),
         ServiceCheck("Embedding Server (llama.cpp)", urls["embed"], version=LLAMACPP_VERSION),
-        ServiceCheck("Chat LLM (llama.cpp)", urls["llm"], profile="gpu", version=LLAMACPP_VERSION),
+        ServiceCheck("Chat LLM (llama.cpp)", urls["llm"], profile="llamacpp", version=LLAMACPP_VERSION),
         ServiceCheck("OCR Server (llama.cpp)", urls["ocr"], profile="ocr", version=LLAMACPP_VERSION),
         ServiceCheck("Ollama", urls["ollama"], profile="ollama", version=VersionSource(reference="api/version")),
         ServiceCheck("Chat LLM (Strata)", urls["strata"], profile="strata", version=None),

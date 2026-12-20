@@ -786,6 +786,15 @@ class ServiceHealthTest(SimpleTestCase):
     def check_named(self, name):
         return next(c for c in health.configured_checks() if c.name == name)
 
+    def test_stopped_chat_llm_names_the_llamacpp_compose_profile(self):
+        def refuse(request):
+            raise httpx.ConnectError("refused", request=request)
+
+        self.transport(refuse)
+        [result] = health.check_all([self.check_named("Chat LLM (llama.cpp)")])
+        self.assertEqual(result.state, "not running")
+        self.assertEqual(result.detail, "Optional; start with --profile llamacpp")
+
     def test_neo4j_reports_its_version_from_the_discovery_document(self):
         self.transport(
             lambda request: httpx.Response(200, json={"neo4j_version": "5.26.0", "neo4j_edition": "community"})
