@@ -175,11 +175,203 @@ configurable: `PDF_ZLIB_MAX_OUTPUT_LENGTH`, the decompressed bytes of one stream
 as empty text with a warning in the log; the other pages are kept. Raising the limits costs
 time and memory: a 234 MB stream of 58M tokens takes about two minutes to read.
 
-The current Neo4j connection used by the app inside Docker is `bolt://darc-el-neo4j-kg:7687`, with credentials controlled by `NEO4J_USER` and `NEO4J_PASS`.
+## Neo4j schema
 
-Changing the embedding model means re-embedding: vectors from different models are not
-comparable, and the Chunk vector index keeps its original dimensions. Drop it with
-`DROP INDEX document_chunk_embedding` and index the Renditions again (`POST /renditions/index`).
+Inside Docker the backend connects to `bolt://darc-el-neo4j-kg:7687`, with the credentials
+in `NEO4J_USER` and `NEO4J_PASS`. Neo4j holds the Rendition Chunks, the Indexing outcome
+per Rendition, the Property Findings and the Analysis Runs. The PDFs, the Markdown
+Renditions and the Ground Truth live in files. A `Document` node is created when it is first
+indexed or analysed.
+
+```mermaid
+erDiagram
+    Document ||--o{ DocumentChunk : HAS_CHUNK
+    Document ||--o{ RenditionIndex : HAS_INDEX
+    Document ||--o{ PropertyFinding : HAS_FINDING
+    AnalysisRun }o--o{ PropertyFinding : INCLUDES
+
+    Document {
+        string doi UK
+        string file_name
+    }
+    DocumentChunk {
+        string rendition
+        int index
+        int page
+        string text
+        list embedding
+    }
+    RenditionIndex {
+        string rendition
+        string status
+        int chunk_count
+        string source_hash
+        datetime indexed_at
+    }
+    PropertyFinding {
+        string key UK
+        string doi
+        string property
+        bool reported
+        string values_json
+    }
+    AnalysisRun {
+        string id UK
+        string method
+        string rendition
+        string model
+        string state
+    }
+```
+
+```
+(:Document {doi})-[:HAS_CHUNK]->(:DocumentChunk {rendition, index, page})
+(:Document {doi})-[:HAS_INDEX]->(:RenditionIndex {rendition})
+(:Document {doi})-[:HAS_FINDING]->(:PropertyFinding {key})<-[:INCLUDES]-(:AnalysisRun {id})
+```
+
+A Document has one `RenditionIndex` per Rendition (`pypdf`, `ocr`), and its chunks for each
+Rendition. A Finding belongs to exactly one Document but can be included in many runs, because
+runs reuse stored Findings (see [Analysis Runs](#analysis-runs-the-benchmark-and-the-pipeline-cli)).
+
+### Constraints and indexes
+
+| Name | On | Kind |
+| --- | --- | --- |
+| `document_doi` | `Document.doi` | unique |
+| `property_finding_key` | `PropertyFinding.key` | unique |
+| `analysis_run_id` | `AnalysisRun.id` | unique |
+| `document_chunk_embedding` | `DocumentChunk.embedding` | vector, cosine |
+
+The backend creates the constraints the first time it connects to a database
+([`src/darc-el/infra/neo4j.py`](src/darc-el/infra/neo4j.py)). It creates the vector index
+the first time it stores embedded chunks
+([`src/darc-el/indexing/neo4j_store.py`](src/darc-el/indexing/neo4j_store.py)), and the index
+takes its dimensions from those first embeddings. So changing the embedding model means
+re-embedding: vectors from different models cannot be compared, and the index keeps its
+original dimensions. Drop it with `DROP INDEX document_chunk_embedding` and index the
+Renditions again (`POST /renditions/index`). The Retrieval Method does not use the vector
+index itself. It scores the few dozen chunks of one Document and Rendition exactly, with
+`vector.similarity.cosine`.
+
+### Properties
+
+Properties marked *written, not read* are set by the backend, but no code reads them back.
+
+**`Document`**
+
+| Property | Type | Meaning |
+| --- | --- | --- |
+| `doi` | string | The Document's DOI, lowercase (`10.1039/d3mh02090h`). Unique. |
+| `file_name` | string | Its PDF in the corpus folder (`10.1039_D3MH02090H.pdf`). Set on create. |
+| `source_type` | string | Always `pdf`. Set on create. *Written, not read.* |
+| `updated_at` | datetime | When the node was created. *Written, not read.* |
+
+**`DocumentChunk`** (one piece of a Markdown Rendition, see [The two Analysis Methods](#the-two-analysis-methods))
+
+| Property | Type | Meaning |
+| --- | --- | --- |
+| `rendition` | string | `pypdf` or `ocr`. |
+| `index` | int | Position of the chunk in the Rendition, from 0. |
+| `page` | int | Page the chunk was cut from. |
+| `text` | string | The chunk's text. |
+| `embedding` | list of float | Its embedding (`search_document: ` prefix). |
+
+**`RenditionIndex`** (the last Indexing outcome of one Rendition)
+
+| Property | Type | Meaning |
+| --- | --- | --- |
+| `rendition` | string | `pypdf` or `ocr`. |
+| `status` | string | `indexed` or `failed`. |
+| `chunk_count` | int | Chunks stored by the last successful Indexing. |
+| `source_hash` | string | Hash of the Rendition that was indexed. If it no longer matches, `GET /documents` shows `stale`. |
+| `indexed_at` | datetime | Last successful Indexing. A later failure leaves it unchanged. |
+| `error` | string | Why the last Indexing failed. Null after a success. |
+| `failed_at` | datetime | Last failed Indexing. *Written, not read.* |
+
+**`PropertyFinding`** (one Property in one Document, from one set of inputs; model:
+`StoredFinding` in [`src/darc-el/analysis/models.py`](src/darc-el/analysis/models.py))
+
+| Property | Type | Meaning |
+| --- | --- | --- |
+| `key` | string | Hash of the inputs: DOI, Property, method, Rendition, model, Prompt Set version, settings and Model Parameters (`finding_key`). Unique. |
+| `doi`, `file_name` | string | The Document, repeated on the node. |
+| `property` | string | The Property, e.g. `overpotential`, `stability`. |
+| `method`, `rendition`, `model` | string | Analysis Method, Rendition and chat model. |
+| `prompt_version` | string | Version of the Prompt Set used. |
+| `settings` | string | The method's own inputs, e.g. `top_k` and embedding model for `retrieval`. |
+| `temperature`, `top_p` | float | Model Parameters. Null means not sent (or not recorded when `max_tokens` is null). |
+| `max_tokens` | int | Requested token budget. Null for Findings stored before it was recorded. |
+| `reasoning_effort` | string | Model Parameter. Null means not sent. |
+| `reported` | bool | The Document reports the Property. |
+| `verified` | bool | Every evidence quote was found in the text. |
+| `values_json` | string (JSON) | List of `PropertyValue`: quantity, value, unit, normalized value, material, conditions, evidence. |
+| `statement_json` | string (JSON) | `Statement` (text and evidence) or `null`. |
+| `pages_asked`, `pages_failed` | int | Model calls made, and how many of them failed. |
+| `duration_s` | float | Time spent on this Finding. |
+| `created_at` | string (ISO time) | When the Finding was stored. |
+
+**`AnalysisRun`** (model: `AnalysisRun` in [`src/darc-el/analysis/models.py`](src/darc-el/analysis/models.py))
+
+| Property | Type | Meaning |
+| --- | --- | --- |
+| `id` | string | Run id. Unique. |
+| `method`, `rendition`, `model`, `settings` | string | As on the Finding. |
+| `temperature`, `max_tokens`, `top_p`, `reasoning_effort` | | The effective Model Parameters, as on the Finding. |
+| `properties`, `dois` | list of string | What the run was asked to cover. |
+| `scope` | string | `corpus`, `ground_truth` or `custom`. Null for older runs. |
+| `state` | string | `running`, `completed`, `failed` or `cancelled`. |
+| `message` | string | Summary or error message. |
+| `started_at`, `finished_at` | string (ISO time) | Start and end. `finished_at` is null while running. |
+| `prompt_versions_json` | string (JSON) | Object mapping each Property to its Prompt Set version. |
+| `outcomes_json` | string (JSON) | List of `FindingOutcome`: DOI, Property, status (`analysed`, `reused`, `failed`), Finding key, reported, verified, error, duration. |
+
+### Writes and deletes
+
+- **Indexing a Rendition** (`POST /renditions/index`, a `retrieval` run, the pipeline)
+  replaces all of that Rendition's chunks of the Document in one transaction, and updates its
+  `RenditionIndex`. A failure updates only `status`, `error` and `failed_at`, and the old chunks
+  stay.
+- **Storing a Finding** merges the `Document` and the `PropertyFinding` by key, overwrites the
+  Finding's properties, and adds `INCLUDES` from the run. A run that **reuses** a stored
+  Finding only adds `INCLUDES`.
+- **`DELETE /documents/{doi}`** deletes the Document's chunks and `RenditionIndex` nodes. The
+  `Document` node and its Findings are kept.
+- **`DELETE /analysis/runs/{id}`** deletes the run and the Findings that no other run
+  includes. It then deletes those Findings' Documents if they have no relationships left.
+
+### Example queries
+
+For Neo4j Browser (`http://localhost:7474`):
+
+```cypher
+// Indexing state per Document and Rendition
+MATCH (d:Document)-[:HAS_INDEX]->(i:RenditionIndex)
+RETURN d.doi, i.rendition, i.status, i.chunk_count, i.indexed_at, i.error
+ORDER BY d.doi, i.rendition;
+
+// Chunks per Document and Rendition
+MATCH (d:Document)-[:HAS_CHUNK]->(c:DocumentChunk)
+RETURN d.doi, c.rendition, count(c) AS chunks
+ORDER BY d.doi, c.rendition;
+
+// Every Finding for one Document and Property, with the runs that include it
+MATCH (d:Document {doi: '10.1039/d3mh02090h'})-[:HAS_FINDING]->(f:PropertyFinding {property: 'overpotential'})
+OPTIONAL MATCH (r:AnalysisRun)-[:INCLUDES]->(f)
+RETURN f.method, f.rendition, f.model, f.reported, f.verified, f.values_json, collect(r.id) AS runs;
+
+// Runs with their Finding counts, newest first
+MATCH (r:AnalysisRun)
+OPTIONAL MATCH (r)-[:INCLUDES]->(f:PropertyFinding)
+RETURN r.id, r.method, r.rendition, r.model, r.state, r.started_at, count(f) AS findings
+ORDER BY r.started_at DESC;
+
+// The 5 chunks nearest to a chunk's embedding, across all Documents
+MATCH (:Document {doi: '10.1039/d3mh02090h'})-[:HAS_CHUNK]->(q:DocumentChunk {rendition: 'ocr', index: 0})
+CALL db.index.vector.queryNodes('document_chunk_embedding', 5, q.embedding) YIELD node, score
+MATCH (d:Document)-[:HAS_CHUNK]->(node)
+RETURN d.doi, node.rendition, node.page, score, left(node.text, 120) AS text;
+```
 
 ## OCR
 
@@ -301,7 +493,7 @@ works:
   References is cut). Each page goes to the chat model with the Property's few-shot
   prompt; the values from all pages are merged.
 - **`retrieval`**: the Rendition is cut into page-bound chunks (1200 characters,
-  150 overlap), embedded and stored in Neo4j. For each Property, its retrieval queries
+  150 overlap), embedded and stored in Neo4j (see [Neo4j schema](#neo4j-schema)). For each Property, its retrieval queries
   pick the 8 most similar chunks *of that Document and Rendition*. These go to the model
   in reading order, with their page numbers, in one call with the same prompt.
 
@@ -400,8 +592,8 @@ With the API, the same is `POST /analysis/trial` with
 From `darc-el-backend/`, with the stack running. `--llm-base-url`, `--embed-base-url`
 and `--ocr-base-url` point to the host ports of the model containers. Without them, the
 URLs come from `config/llm_models.yaml`, whose host names only resolve inside compose.
-Findings, runs and chunks go to Neo4j at `bolt://localhost:7687`, with the credentials
-read from `.env`; `--no-store` keeps everything in memory.
+Findings, runs and chunks go to Neo4j at `bolt://localhost:7687` (see
+[Neo4j schema](#neo4j-schema)), with the credentials read from `.env`; `--no-store` keeps everything in memory.
 
 ```bash
 # which Ground Truth Documents have which Rendition
@@ -479,17 +671,6 @@ scope" and the pipeline's Benchmark stage is `skipped` with that message:
 | `value_recall` | Distinct Ground Truth values per Document and quantity that some found value matches. |
 | `unverified_rate` | Share of evidence quotes not found in the text. |
 | `missing` | Documents x Property without a Finding (the analysis failed); they are not counted as "not reported". |
-
-### Stored in Neo4j
-
-```
-(Document {doi})-[:HAS_CHUNK]->(DocumentChunk {rendition, page, embedding})
-(Document {doi})-[:HAS_FINDING]->(PropertyFinding {key})<-[:INCLUDES]-(AnalysisRun {id})
-```
-
-`Document.doi`, `PropertyFinding.key` and `AnalysisRun.id` are unique. When the backend
-first connects to a database, it tags chunks without a rendition as `upload` and gives
-older Documents their DOI. Deleting a Document also deletes its Findings.
 
 ### Code map
 

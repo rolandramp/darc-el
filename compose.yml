@@ -21,7 +21,7 @@ services:
       # backend runs, and the SDK drops traces, when the profile is not started.
       - LANGFUSE_BASE_URL=http://langfuse-web:3000
     volumes:
-      # The PDFs in EXTRACTION_SOURCE_ROOT are the Documents (docs/adr/0002):
+      # The PDFs in EXTRACTION_SOURCE_ROOT are the Documents:
       # POST /upload adds to it and DELETE /documents removes from it, so it is
       # writable. Text Extraction writes Markdown under EXTRACTION_OUTPUT_ROOT.
       - ./data:/app/data
