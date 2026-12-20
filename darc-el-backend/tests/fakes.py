@@ -372,17 +372,35 @@ class InMemoryPromptSetRepository:
     def save(
         self, prop: Any, text: str, *, base_version: int | None = None, note: str | None = None
     ) -> Any:
-        from analysis.prompt_sets import SaveResult, check_base_version, new_version, prepare_save
+        from analysis.prompt_sets import prepare_save
 
         text, prompt_set = prepare_save(prop, text)
         self.ensure_seeded()
         with self._lock:
-            versions = self.versions.setdefault(prop, [])
-            previous = versions[-1] if versions else None
-            check_base_version(prop, previous.number if previous else None, base_version)
-            if previous is not None and previous.text == text:
-                return SaveResult(version=previous, created=False, previous=previous)
-            number = previous.number + 1 if previous else 1
-            version = new_version(prop, number, text, prompt_set, note)
-            versions.append(version)
-            return SaveResult(version=version, created=True, previous=previous)
+            return self._write(prop, text, prompt_set, note, base_version)
+
+    def save_many(self, texts: Any, *, note: str | None = None) -> list[Any]:
+        from analysis.prompt_sets import prepare_saves
+
+        prepared = prepare_saves(texts)
+        self.ensure_seeded()
+        with self._lock:
+            return [
+                self._write(prop, text, prompt_set, note, None)
+                for prop, (text, prompt_set) in prepared.items()
+            ]
+
+    def _write(
+        self, prop: Any, text: str, prompt_set: Any, note: str | None, base_version: int | None
+    ) -> Any:
+        from analysis.prompt_sets import SaveResult, check_base_version, new_version
+
+        versions = self.versions.setdefault(prop, [])
+        previous = versions[-1] if versions else None
+        check_base_version(prop, previous.number if previous else None, base_version)
+        if previous is not None and previous.text == text:
+            return SaveResult(version=previous, created=False, previous=previous)
+        number = previous.number + 1 if previous else 1
+        version = new_version(prop, number, text, prompt_set, note)
+        versions.append(version)
+        return SaveResult(version=version, created=True, previous=previous)

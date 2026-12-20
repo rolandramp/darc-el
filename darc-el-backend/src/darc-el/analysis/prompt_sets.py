@@ -7,7 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Protocol
@@ -182,6 +182,13 @@ class PromptSetRepository(Protocol):
         nothing is written then. Text equal to the latest is a no-op (`created=False`)."""
         ...
 
+    def save_many(
+        self, texts: Mapping[Property, str], *, note: str | None = None
+    ) -> list[SaveResult]:
+        """Save each text as with save (without a base_version check), all or nothing: one
+        invalid text is a ValueError and nothing is written. Results in the order given."""
+        ...
+
 
 def normalize_text(text: str) -> str:
     """The text as stored: `\\n` newlines, ending in a newline."""
@@ -193,6 +200,11 @@ def prepare_save(prop: Property, text: str) -> tuple[str, PromptSet]:
     """Normalize and validate text for a save; ValueError when it is invalid."""
     text = normalize_text(text)
     return text, parse_prompt_set(text, prop)
+
+
+def prepare_saves(texts: Mapping[Property, str]) -> dict[Property, tuple[str, PromptSet]]:
+    """prepare_save for each text; ValueError before anything is written if one is invalid."""
+    return {prop: prepare_save(prop, text) for prop, text in texts.items()}
 
 
 def check_base_version(prop: Property, latest: int | None, base_version: int | None) -> None:

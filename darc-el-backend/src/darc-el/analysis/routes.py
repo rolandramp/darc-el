@@ -6,7 +6,8 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import TYPE_CHECKING, Annotated, Any
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile
+from fastapi.responses import JSONResponse
 from infra.background_operations import OperationBusy
 from infra.errors import NotConfigured, NotFound, upstream
 from infra.neo4j import Neo4jConnection
@@ -17,6 +18,16 @@ from vocabulary import Property
 from .export import findings_to_csv
 from .models import AnalysisRun, AnalysisRunRequest
 from .operation import KIND, run_payload, start
+from .prompt_archive import (
+    MAX_FILE_BYTES,
+    MAX_ZIP_BYTES,
+    ArchiveInvalid,
+    UploadTooLarge,
+    decode_upload,
+    file_name,
+    read_zip,
+    write_zip,
+)
 from .prompt_sets import PromptSetRepository, PromptSetVersion, SaveResult
 from .prompt_store import Neo4jPromptSetRepository
 from .store import AnalysisStore
@@ -139,6 +150,88 @@ def _version_detail(version: PromptSetVersion) -> dict[str, Any]:
     return _version_metadata(version) | {
         "text": version.text,
         "prompt_set": version.prompt_set.model_dump(mode="json"),
+    }
+
+
+# The literal zip routes come before /prompt-sets/{prop}: {prop} is a Property, and would
+# answer `download.zip` with 422.
+
+
+@router.get(
+    "/prompt-sets/download.zip",
+    summary="Download every Prompt Set as a zip",
+    description=(
+        "A zip holding `<property>.yaml`, the stored text of the latest version, for every "
+        "Property that has a Prompt Set; no manifest."
+    ),
+    response_class=Response,
+    responses={
+        200: {"content": {"application/zip": {}}},
+        503: {"description": "Neo4j cannot be reached."},
+    },
+)
+def download_prompt_sets_zip(repository: Repository) -> Response:
+    return Response(
+        content=write_zip(repository.list_latest()),
+        media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="prompt-sets.zip"'},
+    )
+
+
+async def _read_upload(file: UploadFile, limit: int) -> bytes:
+    # One byte over the cap is enough to know the upload is too large.
+    return await file.read(limit + 1)
+
+
+def _too_large(exc: UploadTooLarge) -> HTTPException:
+    return HTTPException(status_code=413, detail=str(exc))
+
+
+@router.post(
+    "/prompt-sets/upload.zip",
+    summary="Upload Prompt Sets as a zip",
+    description=(
+        "Imports a zip of `<property>.yaml` files at its root, any subset of the Properties. "
+        "Every entry is checked first; an unknown or repeated name, a file whose `property` is "
+        "not its name, or an invalid Prompt Set rejects the whole zip and nothing is saved. "
+        "Then all are saved in one transaction: each changed file becomes the next version of "
+        "its Property, with the note; an unchanged one creates nothing (`created: false`). "
+        "A `version` key in a file is ignored."
+    ),
+    response_description="`results`: per Property, in Property order, the version that is now "
+    "the latest and whether it was created.",
+    responses={
+        400: {
+            "description": "Not a zip, an empty zip, or bad entries: `detail` says why and "
+            "`errors` lists every bad entry as `{file, error}`."
+        },
+        413: {"description": "The zip is over 5 MiB, packed or unpacked, or an entry over 1 MiB."},
+        503: {"description": "Neo4j cannot be reached."},
+    },
+)
+async def upload_prompt_sets_zip(
+    repository: Repository,
+    file: Annotated[UploadFile, File(description="The zip.")],
+    note: Annotated[str | None, Form(description="Why; stored on every version created.")] = None,
+) -> Any:
+    try:
+        texts = read_zip(await _read_upload(file, MAX_ZIP_BYTES))
+    except UploadTooLarge as exc:
+        raise _too_large(exc) from exc
+    except ArchiveInvalid as exc:
+        errors = [{"file": name, "error": error} for name, error in exc.errors.items()]
+        return JSONResponse({"detail": str(exc), "errors": errors}, status_code=400)
+    results = await run_in_threadpool(repository.save_many, texts, note=note or None)
+    return {
+        "results": [
+            {
+                "property": result.version.property.value,
+                "number": result.version.number,
+                "tag": result.version.tag,
+                "created": result.created,
+            }
+            for result in results
+        ]
     }
 
 
@@ -273,6 +366,68 @@ def restore_prompt_set_version(
     return _saved(
         repository.save(prop, restored.text, base_version=payload.base_version, note=note)
     )
+
+
+@router.get(
+    "/prompt-sets/{prop}/download",
+    summary="Download a Prompt Set",
+    description=(
+        "The YAML text of the latest Prompt Set Version, or of version `version`, byte for "
+        "byte as stored, as the attachment `<property>.yaml`."
+    ),
+    response_class=Response,
+    responses={
+        200: {"content": {"text/yaml": {}}},
+        404: {"description": "The Property has no Prompt Set, or no such version."},
+        503: {"description": "Neo4j cannot be reached."},
+    },
+)
+def download_prompt_set(
+    prop: Property, repository: Repository, version: int | None = None
+) -> Response:
+    stored = repository.latest(prop) if version is None else repository.get(prop, version)
+    return Response(
+        content=stored.text.encode("utf-8"),
+        media_type="text/yaml; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{file_name(prop)}"'},
+    )
+
+
+@router.post(
+    "/prompt-sets/{prop}/upload",
+    summary="Upload a Prompt Set",
+    description=(
+        "Saves an uploaded `<property>.yaml` (UTF-8; a byte order mark is dropped) as the next "
+        "Prompt Set Version, as PUT /prompt-sets/{prop} does with its text. Its `property` must "
+        "be this Property; a `version` key is ignored. It overwrites the latest version unless "
+        "`base_version` is given. A file equal to the latest creates nothing."
+    ),
+    response_description="As for saving: the version, `created` and `previous_tag`.",
+    responses={
+        400: {"description": "Not UTF-8, or not a valid Prompt Set for this Property."},
+        409: {"description": "A version newer than `base_version` was saved since."},
+        413: {"description": "The file is over 1 MiB."},
+        503: {"description": "Neo4j cannot be reached."},
+    },
+)
+async def upload_prompt_set(
+    prop: Property,
+    repository: Repository,
+    file: Annotated[UploadFile, File(description="The `<property>.yaml` file.")],
+    note: Annotated[str | None, Form(description="Why the Prompt Set changed.")] = None,
+    base_version: Annotated[
+        int | None,
+        Form(ge=0, description="When given, refused (409) unless the latest is this version."),
+    ] = None,
+) -> dict[str, Any]:
+    try:
+        text = decode_upload(await _read_upload(file, MAX_FILE_BYTES))
+    except UploadTooLarge as exc:
+        raise _too_large(exc) from exc
+    result = await run_in_threadpool(
+        repository.save, prop, text, base_version=base_version, note=note or None
+    )
+    return _saved(result)
 
 
 # -- Analysis Runs ------------------------------------------------------------------------------

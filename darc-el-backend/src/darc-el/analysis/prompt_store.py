@@ -14,7 +14,7 @@ again for a Property that has a version.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -24,6 +24,7 @@ from infra.neo4j import Neo4jConnection
 from vocabulary import Property
 
 from .prompt_sets import (
+    PromptSet,
     PromptSetVersion,
     SaveResult,
     check_base_version,
@@ -31,6 +32,7 @@ from .prompt_sets import (
     not_found,
     parse_prompt_set,
     prepare_save,
+    prepare_saves,
     read_seed,
 )
 
@@ -222,15 +224,42 @@ class Neo4jPromptSetRepository:
         self.ensure_seeded()
 
         def write(tx: Any) -> SaveResult:
-            record = tx.run(_LOCK_AND_READ_LATEST, property=prop.value).single()
-            previous = node_to_version(record["latest"]) if record["latest"] else None
-            check_base_version(prop, previous.number if previous else None, base_version)
-            if previous is not None and previous.text == text:
-                return SaveResult(version=previous, created=False, previous=previous)
-            number = previous.number + 1 if previous else 1
-            version = new_version(prop, number, text, prompt_set, note)
-            tx.run(_CREATE_VERSION, node=version_to_node(version)).consume()
-            return SaveResult(version=version, created=True, previous=previous)
+            return _write_version(tx, prop, text, prompt_set, note, base_version)
 
         with self._reachable(), self._session() as session:
             return session.execute_write(write)
+
+    def save_many(
+        self, texts: Mapping[Property, str], *, note: str | None = None
+    ) -> list[SaveResult]:
+        prepared = prepare_saves(texts)
+        self.ensure_seeded()
+
+        def write(tx: Any) -> list[SaveResult]:
+            return [
+                _write_version(tx, prop, text, prompt_set, note, None)
+                for prop, (text, prompt_set) in prepared.items()
+            ]
+
+        with self._reachable(), self._session() as session:
+            return session.execute_write(write)
+
+
+def _write_version(
+    tx: Any,
+    prop: Property,
+    text: str,
+    prompt_set: PromptSet,
+    note: str | None,
+    base_version: int | None,
+) -> SaveResult:
+    """In tx: lock the Property, then store text as its next version unless it is the latest."""
+    record = tx.run(_LOCK_AND_READ_LATEST, property=prop.value).single()
+    previous = node_to_version(record["latest"]) if record["latest"] else None
+    check_base_version(prop, previous.number if previous else None, base_version)
+    if previous is not None and previous.text == text:
+        return SaveResult(version=previous, created=False, previous=previous)
+    number = previous.number + 1 if previous else 1
+    version = new_version(prop, number, text, prompt_set, note)
+    tx.run(_CREATE_VERSION, node=version_to_node(version)).consume()
+    return SaveResult(version=version, created=True, previous=previous)
