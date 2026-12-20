@@ -20,6 +20,15 @@ services:
       # URL is the langfuse-web service, whatever .env says. No depends_on: the
       # backend runs, and the SDK drops traces, when the profile is not started.
       - LANGFUSE_BASE_URL=http://langfuse-web:3000
+      # GET /services/health probes (container ports on the compose network).
+      # The UI still has its own copy until it calls this endpoint (issue 06).
+      - NEO4J_HEALTH_URL=http://darc-el-neo4j-kg:7474/
+      - EMBED_HEALTH_URL=http://darc-el-embed-backend:8080/health
+      - LLM_HEALTH_URL=http://darc-el-llama-cpp-backend:8080/health
+      - OCR_HEALTH_URL=http://darc-el-ocr-backend:8080/health
+      - OLLAMA_HEALTH_URL=http://darc-el-ollama-backend:11434/
+      - STRATA_HEALTH_URL=http://darc-el-strata-backend:8080/health
+      - LANGFUSE_HEALTH_URL=http://langfuse-web:3000/api/public/health
     volumes:
       # The PDFs in EXTRACTION_SOURCE_ROOT are the Documents:
       # POST /upload adds to it and DELETE /documents removes from it, so it is
