@@ -184,7 +184,7 @@ services:
       # First start downloads ~750 MB of weights into the volume.
       start_period: 600s
   darc-el-llama-cpp-backend:
-    profiles: ["gpu"]
+    profiles: ["llamaccp"]
     build:
       context: dockerimage/llama-cpp
       dockerfile: Dockerfile

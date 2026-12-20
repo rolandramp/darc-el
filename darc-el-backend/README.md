@@ -118,12 +118,11 @@ Each chat and OCR model declares its **Model Parameters** under `parameters:`: `
 The code has no defaults for them, so a registry whose chat or OCR model lacks one is refused,
 naming the model and the missing keys; an embedding model takes none. A model without a role
 is usable for chat only if it declares chat parameters. With `--llm-base-url` or
-`--ocr-base-url` the parameters still come from the registry entry of the model recorded
-(ADR 0006).
+`--ocr-base-url` the parameters still come from the registry entry of the model recorded.
 An Analysis Run can override the chat `temperature`, `max_tokens`, `top_p` and
 `reasoning_effort` (`POST /analysis/runs`, same bounds); `POST /pipeline` takes the same four
 and passes them to every run it starts. For `temperature`, `top_p` and `reasoning_effort` a
-missing field is no override and a field given as `null` is "not sent" (ADR 0007). The
+missing field is no override and a field given as `null` is "not sent". The
 effective values are stored on the run and on each Finding; runs and Findings stored before
 they were recorded (`max_tokens` null) show them as not recorded (`?`).
 A Text Extraction can override the OCR `temperature`, `max_tokens` and `request_timeout`

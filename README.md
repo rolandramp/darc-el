@@ -174,7 +174,7 @@ ground_truth.xlsx]
 - **Models run on premises.** Ministral 3B (chat, llama.cpp), nomic-embed-text-v1.5
   (embeddings) and OvisOCR3 (OCR); the chat model is a run parameter.
 
-Quick start, with the stack running (`docker compose --profile gpu up -d`, plus the
+Quick start, with the stack running (`docker compose --profile llamacpp up -d`, plus the
 `ocr` profile when PDFs still need OCR):
 
 ```bash
@@ -236,10 +236,10 @@ If you want to rebuild before starting:
 docker compose up --build
 ```
 
-To start up everthing with GPU:
+To start up everthing with Llama.cpp:
 
 ```bash
-docker compose --profile gpu up -d
+docker compose --profile llamaccp up -d
 ```
 
 To start the OCR service (OvisOCR3, separate profile so it does not compete with
@@ -268,7 +268,7 @@ docker compose --profile ollama up -d darc-el-ollama-backend
 ### Strata chat server
 
 [Strata](https://github.com/Niko1221/Strata) serves a local chat model from a prebuilt image
-(profile `strata`, port 1236). It **replaces** the `gpu` profile: it sizes its context to fill the
+(profile `strata`, port 1236). It **replaces** the `llamaccp` profile: it sizes its context to fill the
 card, so never run it next to `darc-el-llama-cpp-backend` (or OCR) on an 8 GB GPU.
 
 ```bash
