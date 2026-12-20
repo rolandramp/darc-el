@@ -52,6 +52,15 @@ models:
       use_json_schema: true
       top_p: 0.95
       reasoning_effort: low
+  inkling-2-mini-sq-10:
+    provider: strata
+    role: chat
+    parameters:
+      temperature: 0.0
+      max_tokens: 8192
+      use_json_schema: true
+      top_p: null
+      reasoning_effort: low
   nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0:
     provider: llama_cpp_embed
     role: embedding
@@ -83,7 +92,7 @@ models:
       use_json_schema: true
       top_p: null
       reasoning_effort: null
-  z-ai/glm-5.3:free:
+  z-ai/glm-5.3:
     provider: openrouter
     role: chat
     parameters:
