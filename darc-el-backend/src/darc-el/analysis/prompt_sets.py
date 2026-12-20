@@ -7,7 +7,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import os
 from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
@@ -16,7 +15,7 @@ from typing import Any, Protocol
 import yaml
 from infra.doi import normalize_doi
 from infra.errors import Conflict, NotFound
-from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from vocabulary import Property
 
 from .models import ANSWER_FORMAT, PropertyAnswer
@@ -51,23 +50,13 @@ class PromptSet(BaseModel):
         default_factory=list, description="Search texts for the Retrieval Method."
     )
 
-    # The `version` key of files written before versions were numbered by the store; kept
-    # only for the leftover file-based Prompt Set routes (version_tag, see below).
-    _file_version: int = PrivateAttr(default=1)
-
-    @model_validator(mode="wrap")
+    @model_validator(mode="before")
     @classmethod
-    def _drop_version_key(cls, data: Any, handler: Any) -> "PromptSet":
+    def _drop_version_key(cls, data: Any) -> Any:
         """Old files still carry a hand-set `version`; it is accepted and ignored."""
-        file_version = 1
         if isinstance(data, dict) and "version" in data:
-            data = dict(data)
-            raw = data.pop("version")
-            if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
-                file_version = raw
-        prompt_set = handler(data)
-        prompt_set._file_version = file_version
-        return prompt_set
+            data = {key: value for key, value in data.items() if key != "version"}
+        return data
 
     @model_validator(mode="after")
     def _examples_fit(self) -> "PromptSet":
@@ -92,11 +81,6 @@ class PromptSet(BaseModel):
         content = self.model_dump(mode="json") | {"answer_format": ANSWER_FORMAT}
         canonical = json.dumps(content, sort_keys=True, ensure_ascii=False)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
-
-    def version_tag(self) -> str:
-        """Leftover tag of the file-based Prompt Set routes; everything else uses
-        PromptSetVersion.tag."""
-        return f"v{self._file_version}+{self.fingerprint()}"
 
     def excluded_dois(self) -> set[str]:
         return {example.source_doi for example in self.examples if example.source_doi}
@@ -266,78 +250,3 @@ def _seed_number(text: str) -> int:
     """The hand-set `version` key of a seed file, so numbering visibly carries on; default 1."""
     raw = yaml.safe_load(text).get("version")
     return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1 else 1
-
-
-# -- leftover file API ---------------------------------------------------------------------------
-# Only the file-based Prompt Set routes (analysis/routes.py) still use what follows, with
-# PromptSet.version_tag and _file_version; delete it all once those routes read the repository.
-
-PROMPTS_DIR_ENV = "PROMPTS_DIR"
-DEFAULT_PROMPTS_DIR = "/app/config/prompts"
-
-
-def resolve_prompts_dir() -> Path:
-    return Path(os.getenv(PROMPTS_DIR_ENV, "").strip() or DEFAULT_PROMPTS_DIR)
-
-
-def text_revision(text: str) -> str:
-    """Hash of a Prompt Set file's exact text, comments included."""
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
-
-
-class PromptSetFile(BaseModel):
-    """A Prompt Set file as stored: its text, and the Prompt Set if the text is valid."""
-
-    property: Property
-    text: str
-    revision: str
-    prompt_set: PromptSet | None = None
-    error: str | None = None
-
-    @property
-    def version_tag(self) -> str | None:
-        return self.prompt_set.version_tag() if self.prompt_set else None
-
-
-def read_prompt_set_file(directory: str | Path, prop: Property) -> PromptSetFile:
-    """Read one Prompt Set file. An invalid file is still returned, with its error,
-    so it can be viewed and fixed; a missing file raises FileNotFoundError."""
-    path = prompt_set_path(directory, prop)
-    text = path.read_text(encoding="utf-8")
-    try:
-        prompt_set, error = parse_prompt_set(text, prop), None
-    except ValueError as exc:
-        prompt_set, error = None, str(exc)
-    return PromptSetFile(
-        property=prop, text=text, revision=text_revision(text), prompt_set=prompt_set, error=error
-    )
-
-
-def save_prompt_set_file(
-    directory: str | Path, prop: Property, text: str, base_revision: str
-) -> tuple[PromptSetFile, PromptSetFile]:
-    """Replace one Prompt Set file with text, kept as written (comments included).
-
-    Refuses with PromptSetConflict when the file is no longer at base_revision, and with
-    ValueError when text is not a valid Prompt Set for prop; nothing is written then.
-    Returns the file before and after.
-    """
-    text = text.replace("\r\n", "\n").replace("\r", "\n")
-    if not text.endswith("\n"):
-        text += "\n"
-    previous = read_prompt_set_file(directory, prop)
-    if previous.revision != base_revision:
-        raise PromptSetConflict(
-            f"{prop.value}.yaml changed since it was opened "
-            f"(revision {previous.revision}, not {base_revision}); reload it and edit again"
-        )
-    prompt_set = parse_prompt_set(text, prop)
-    path = prompt_set_path(directory, prop)
-    temporary = path.with_name(f".{path.name}.tmp")
-    with temporary.open("w", encoding="utf-8", newline="") as handle:
-        handle.write(text)
-    os.replace(temporary, path)
-    saved = PromptSetFile(
-        property=prop, text=text, revision=text_revision(text), prompt_set=prompt_set
-    )
-    return previous, saved
