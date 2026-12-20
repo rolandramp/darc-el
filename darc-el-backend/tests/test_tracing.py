@@ -340,6 +340,72 @@ class TracingEnvFromDotenvTest(unittest.TestCase):
             self.assertFalse(tracing.tracing_enabled())
 
 
+LINK_ENV = {"LANGFUSE_UI_URL": "http://localhost:3000", "LANGFUSE_PROJECT_ID": "proj-1"}
+
+
+class LangfuseLinksTest(unittest.TestCase):
+    def links_with(self, env):
+        with without_langfuse_env(), patch.dict(os.environ, env):
+            return tracing.session_url("abc123"), tracing.trace_url("t1")
+
+    def test_both_links_point_into_the_project(self):
+        self.assertEqual(
+            self.links_with(LINK_ENV),
+            (
+                "http://localhost:3000/project/proj-1/sessions/abc123",
+                "http://localhost:3000/project/proj-1/traces/t1",
+            ),
+        )
+
+    def test_the_ui_url_falls_back_to_the_base_url(self):
+        env = {"LANGFUSE_BASE_URL": "http://langfuse.host:3000", "LANGFUSE_PROJECT_ID": "proj-1"}
+        self.assertEqual(
+            self.links_with(env),
+            (
+                "http://langfuse.host:3000/project/proj-1/sessions/abc123",
+                "http://langfuse.host:3000/project/proj-1/traces/t1",
+            ),
+        )
+
+    def test_no_link_without_a_ui_url_or_base_url(self):
+        self.assertEqual(self.links_with({"LANGFUSE_PROJECT_ID": "proj-1"}), (None, None))
+
+    def test_no_link_without_a_project_id(self):
+        env = {"LANGFUSE_UI_URL": "http://localhost:3000", "LANGFUSE_BASE_URL": "http://b:3000"}
+        self.assertEqual(self.links_with(env), (None, None))
+
+    def test_links_ignore_the_tracing_keys(self):
+        self.assertEqual(self.links_with(LINK_ENV), self.links_with({**ENV, **LINK_ENV}))
+        self.assertIsNotNone(self.links_with(LINK_ENV)[0])
+
+    def test_a_trailing_slash_is_ignored_and_ids_are_url_encoded(self):
+        env = {**LINK_ENV, "LANGFUSE_UI_URL": "http://localhost:3000/"}
+        with without_langfuse_env(), patch.dict(os.environ, env):
+            self.assertEqual(
+                tracing.session_url("run 1/a?b"),
+                "http://localhost:3000/project/proj-1/sessions/run%201%2Fa%3Fb",
+            )
+            self.assertEqual(
+                tracing.trace_url("t#1"), "http://localhost:3000/project/proj-1/traces/t%231"
+            )
+
+    def test_the_link_variables_come_from_dotenv_too(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        dotenv = Path(temp.name) / ".env"
+        dotenv.write_text(
+            "LANGFUSE_UI_URL=http://ui-from-file:3000\nLANGFUSE_PROJECT_ID=proj-file\n",
+            encoding="utf-8",
+        )
+        with without_langfuse_env():
+            tracing.load_tracing_env(dotenv)
+            self.assertEqual(
+                tracing.session_url("abc123"),
+                "http://ui-from-file:3000/project/proj-file/sessions/abc123",
+            )
+            self.assertFalse(tracing.tracing_enabled())
+
+
 class TracingActiveTest(EnabledTracingTestCase):
     def test_tracing_starts_before_and_stops_after_even_when_the_body_fails(self):
         with self.assertRaises(KeyError), tracing.tracing_active():

@@ -15,6 +15,7 @@ from contextlib import ExitStack, contextmanager
 from enum import Enum
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 logger = logging.getLogger(__name__)
 
@@ -223,14 +224,41 @@ def _flatten_metadata(metadata: Mapping[str, Any], prefix: str = "") -> dict[str
     return flat
 
 
+LINK_ENV_VARS = ("LANGFUSE_UI_URL", "LANGFUSE_PROJECT_ID")
+
+
+def session_url(session_id: str) -> str | None:
+    """The Langfuse page of a Session, or None when the links aren't configured."""
+    return _project_url("sessions", session_id)
+
+
+def trace_url(trace_id: str) -> str | None:
+    """The Langfuse page of a Trace, or None when the links aren't configured."""
+    return _project_url("traces", trace_id)
+
+
+def _project_url(kind: str, item_id: str) -> str | None:
+    # Links need only a browser URL and the project id, not the tracing keys: a run traced
+    # earlier stays linkable after tracing is turned off. LANGFUSE_UI_URL falls back to
+    # LANGFUSE_BASE_URL, which inside compose a browser can't open, so compose sets it.
+    ui_url = (
+        os.environ.get("LANGFUSE_UI_URL", "").strip()
+        or os.environ.get("LANGFUSE_BASE_URL", "").strip()
+    ).rstrip("/")
+    project_id = os.environ.get("LANGFUSE_PROJECT_ID", "").strip()
+    if not ui_url or not project_id:
+        return None
+    return f"{ui_url}/project/{quote(project_id, safe='')}/{kind}/{quote(item_id, safe='')}"
+
+
 def load_tracing_env(dotenv_path: Path) -> None:
-    """Take the three LANGFUSE_* variables from a .env file, for the CLIs, which don't load
-    .env as the server does. Any other variable in it, and any of the three already set (even
-    empty), is left alone."""
+    """Take the three LANGFUSE_* tracing variables and the two link variables from a .env file,
+    for the CLIs, which don't load .env as the server does. Any other variable in it, and any
+    of these already set (even empty), is left alone."""
     from dotenv import dotenv_values
 
     values = dotenv_values(dotenv_path) if dotenv_path.is_file() else {}
-    for name in ENV_VARS:
+    for name in (*ENV_VARS, *LINK_ENV_VARS):
         value = values.get(name)
         if value is not None and name not in os.environ:
             os.environ[name] = value
