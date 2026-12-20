@@ -13,7 +13,9 @@ skills-lock.json
 extracted/
 docs/
 GLOSSARY.md
+CLAUDE.md
 # API keys entered on the UI's Models page (see config/llm_models.yaml).
 config/llm_secrets.yaml
 config/.llm_secrets.yaml.tmp
 config/.llm_models.yaml.tmp
+darc-el-backend/uv.lock
