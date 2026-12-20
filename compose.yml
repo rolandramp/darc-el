@@ -261,9 +261,13 @@ services:
       # Empty means Strata picks the family and model that fit the card.
       - FAMILY=${STRATA_FAMILY:-}
       - MODEL=${STRATA_MODEL:-}
+      # The saved launch in /data is named after the preset (empty: "docker"). Use one
+      # preset per model: a launch saved for another model makes the start stop (code 6).
+      - PRESET=${STRATA_PRESET:-}
       # Empty means Strata sizes these to the card. On an 8 GB card its own pick
       # (128k context, fp32 KV, vision) leaves no VRAM for the experts' buffers, so
-      # set them in .env: e.g. 32k / 1 / int8 / off.
+      # set them in .env: e.g. 32k / 1 / int8 / off. KV formats differ per family:
+      # Inkling-2-Mini takes fp16, fp8, k8v8 or k8v4 (not int8).
       - CONTEXT=${STRATA_CONTEXT:-}
       - PARALLEL=${STRATA_PARALLEL:-}
       - KV=${STRATA_KV:-}
