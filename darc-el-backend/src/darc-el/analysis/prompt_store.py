@@ -19,7 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from infra.errors import ServiceUnavailable
+from infra.errors import ServiceUnavailable, Unavailable
 from infra.neo4j import Neo4jConnection
 from vocabulary import Property
 
@@ -100,7 +100,8 @@ SET v = $node
 
 
 class Neo4jPromptSetRepository:
-    """The PromptSetRepository on Neo4j. Neo4j out of reach → ServiceUnavailable (503).
+    """The PromptSetRepository on Neo4j. Neo4j out of reach → ServiceUnavailable (503), any
+    other Neo4j failure → Unavailable (502).
 
     seed_dir is the folder of `<property>.yaml` seed files; None turns seeding off.
     """
@@ -131,13 +132,18 @@ class Neo4jPromptSetRepository:
 
     @contextmanager
     def _reachable(self) -> Iterator[None]:
+        """Neo4j out of reach → ServiceUnavailable (503); any other failure of the driver or
+        the database → Unavailable (502). The block's own errors (an invalid text, a
+        conflict) pass through."""
+        from neo4j.exceptions import DatabaseUnavailable, DriverError, Neo4jError, SessionExpired
         from neo4j.exceptions import ServiceUnavailable as Neo4jUnavailable
-        from neo4j.exceptions import SessionExpired
 
         try:
             yield
-        except (Neo4jUnavailable, SessionExpired) as exc:
+        except (Neo4jUnavailable, SessionExpired, DatabaseUnavailable) as exc:
             raise ServiceUnavailable(f"Neo4j cannot be reached: {exc}") from exc
+        except (DriverError, Neo4jError) as exc:
+            raise Unavailable(f"Neo4j failed: {exc}") from exc
 
     def _read(self, query: str, **params: Any) -> list[dict[str, Any]]:
         self.ensure_seeded()

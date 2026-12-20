@@ -8,6 +8,7 @@ import zipfile
 from unittest.mock import patch
 
 import yaml
+from analysis.prompt_store import Neo4jPromptSetRepository
 from analysis.routes import prompt_set_repository
 from fastapi.testclient import TestClient
 from infra.errors import ServiceUnavailable
@@ -462,6 +463,30 @@ class UnreachableRepository:
         return call
 
 
+class FailingConnection:
+    """A Neo4j connection whose driver opens sessions that fail with `error`."""
+
+    uri = "bolt://failing:7687"
+
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+    def create_driver(self):
+        error = self.error
+
+        class Driver:
+            def session(self):
+                raise error
+
+            def close(self):
+                pass
+
+        return Driver()
+
+    def ensure_schema(self, session):
+        pass
+
+
 EVERY_ENDPOINT = (
     ("GET", "/prompt-sets", None),
     ("GET", "/prompt-sets/stability", None),
@@ -497,6 +522,33 @@ class Neo4jDownTest(unittest.TestCase):
                 files = {"file": upload} if upload else None
                 response = http.request(method, path, files=files)
                 self.assertEqual(response.status_code, 503, response.text)
+
+    def neo4j_failing_with(self, error: Exception) -> TestClient:
+        """The routes on the Neo4j repository, over a driver whose every session fails."""
+        repository = Neo4jPromptSetRepository(FailingConnection(error), seed_dir=None)
+        main.app.dependency_overrides[prompt_set_repository] = lambda: repository
+        self.addCleanup(main.app.dependency_overrides.pop, prompt_set_repository, None)
+        return TestClient(main.app)
+
+    def test_a_neo4j_database_that_is_not_available_answers_503(self):
+        from neo4j.exceptions import DatabaseUnavailable
+
+        http = self.neo4j_failing_with(DatabaseUnavailable("database is starting"))
+        for method, path, body in EVERY_ENDPOINT:
+            with self.subTest(method=method, path=path):
+                response = http.request(method, path, json=body)
+                self.assertEqual(response.status_code, 503, response.text)
+
+    def test_any_other_neo4j_failure_answers_502_naming_neo4j(self):
+        from neo4j.exceptions import AuthError, ConfigurationError
+
+        for error in (AuthError("wrong password"), ConfigurationError("bad settings")):
+            http = self.neo4j_failing_with(error)
+            for method, path, body in EVERY_ENDPOINT:
+                with self.subTest(error=type(error).__name__, method=method, path=path):
+                    response = http.request(method, path, json=body)
+                    self.assertEqual(response.status_code, 502, response.text)
+                    self.assertIn("Neo4j", response.json()["detail"])
 
     def test_the_server_answers_503_while_its_neo4j_is_down(self):
         main.initialize_app_state(main.app, main.load_llm_registry_config(str(LLM_CONFIG_PATH)))
