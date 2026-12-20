@@ -1,9 +1,11 @@
+import os
 import time
 import unittest
 from unittest.mock import patch
 
 from analysis import AnalysisRunRequest, Neo4jPromptSetRepository
 from fastapi.testclient import TestClient
+from infra import tracing
 from infra.neo4j import Neo4jConnection
 from vocabulary import Property
 from workspace import MemoryStorage, Workspace
@@ -13,8 +15,10 @@ import main
 from tests.fakes import BrokenStorage, FakeModels, InMemoryPromptSetRepository, cli_workspace
 from tests.paths import REPO_ROOT
 from tests.test_analysis_run_service import GROUND_TRUTH, RunFixture
+from tests.test_tracing import without_langfuse_env
 
 LLM_CONFIG_PATH = REPO_ROOT / "config" / "llm_models.yaml"
+LINKS = {"LANGFUSE_UI_URL": "http://localhost:3000", "LANGFUSE_PROJECT_ID": "darc-el"}
 
 
 class AnalysisRouteTest(RunFixture):
@@ -138,6 +142,44 @@ class AnalysisRouteTest(RunFixture):
         main.app.state.operations.status("extraction")["state"] = "running"
         self.assertEqual(self.http.delete(f"/analysis/runs/{run.id}").status_code, 409)
         self.assertIsNotNone(self.store.get_run(run.id))
+
+    def links_on(self):
+        for env in (without_langfuse_env(), patch.dict(os.environ, LINKS)):
+            env.start()
+            self.addCleanup(env.stop)
+
+    def test_a_traced_run_links_to_its_langfuse_session(self):
+        self.links_on()
+        run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+        session = f"http://localhost:3000/project/darc-el/sessions/{run.id}"
+        for traced, expected in ((True, session), (False, None), (None, None)):
+            with self.subTest(traced=traced):
+                self.store.save_run(run.model_copy(update={"traced": traced}))
+                listed = self.http.get("/analysis/runs").json()["runs"][0]
+                detail = self.http.get(f"/analysis/runs/{run.id}").json()
+                self.assertEqual(listed["langfuse_session_url"], expected)
+                self.assertEqual(detail["langfuse_session_url"], expected)
+
+    def test_a_traced_run_has_no_link_without_the_link_variables(self):
+        with without_langfuse_env():
+            run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+            self.store.save_run(run.model_copy(update={"traced": True}))
+            detail = self.http.get(f"/analysis/runs/{run.id}").json()
+        self.assertIsNone(detail["langfuse_session_url"])
+
+    def test_the_status_of_a_started_traced_run_has_its_link(self):
+        self.links_on()
+        with (
+            patch.object(tracing, "tracing_active_now", return_value=True),
+            self.http,
+        ):
+            response = self.http.post("/analysis/runs", json={"properties": ["overpotential"]})
+            started = response.json()["run"]
+            status = self.http.get("/analysis/status").json()
+            self.wait_until_done()
+        session = f"http://localhost:3000/project/darc-el/sessions/{started['id']}"
+        self.assertEqual(started["langfuse_session_url"], session)
+        self.assertEqual(status["langfuse_session_url"], session)
 
     def test_store_failure_is_502(self):
         main.app.state.workspace = lambda: self.workspace(BrokenStorage())

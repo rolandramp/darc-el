@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
 from analysis import (
@@ -20,6 +21,7 @@ from analysis import (
 )
 from corpus import RenditionStore
 from ground_truth import parse_ground_truth_rows
+from infra import tracing
 from vocabulary import AnalysisMethod, Property, Rendition
 
 from tests.fakes import (
@@ -315,6 +317,26 @@ class AnalysisRunServiceTest(RunFixture):
         self.assertEqual(run.state, "cancelled")
         self.assertEqual(len(run.outcomes), 1)
 
+    def test_a_run_records_whether_it_is_traced(self):
+        for active in (True, False):
+            with self.subTest(active=active):
+                with patch.object(tracing, "tracing_active_now", return_value=active):
+                    run = self.service().run(
+                        AnalysisRunRequest(properties=[Property.OVERPOTENTIAL])
+                    )
+                self.assertIs(run.traced, active)
+                self.assertIs(self.store.get_run(run.id).traced, active)
+
+    def test_a_running_run_is_already_stored_with_its_traced_flag(self):
+        stored = []
+        with patch.object(tracing, "tracing_active_now", return_value=True):
+            self.service().run(
+                AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]),
+                on_progress=lambda current, outcome: stored.append(self.store.get_run(current.id)),
+            )
+        self.assertEqual(stored[0].state, "running")
+        self.assertIs(stored[0].traced, True)
+
 
 # A registry entry that sends every nullable parameter, so "no override" and "not sent" differ.
 SENDING_EVERYTHING = {
@@ -474,6 +496,16 @@ class ExportAndNodesTest(RunFixture):
         run = node_to_run(old_run)
         self.assertEqual(run.prompt_numbers, {})
         self.assertEqual(run.prompt_versions, {Property.OVERPOTENTIAL: "v3+0123456789ab"})
+
+    def test_runs_stored_before_the_traced_flag_load_it_as_unknown(self):
+        old_run = run_to_node(self.run_.model_copy(update={"traced": True}))
+        del old_run["traced"]
+        self.assertIsNone(node_to_run(old_run).traced)
+
+    def test_the_traced_flag_round_trips_through_nodes(self):
+        for traced in (True, False, None):
+            run = self.run_.model_copy(update={"traced": traced})
+            self.assertIs(node_to_run(run_to_node(run)).traced, traced)
 
     def test_records_stored_before_top_p_and_effort_load_them_as_null(self):
         old_run = run_to_node(self.run_)

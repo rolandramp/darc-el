@@ -340,6 +340,13 @@ class AnalysisRun(BaseModel):
     message: str = ""
     started_at: str
     finished_at: str | None = None
+    traced: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the run's model calls were traced in Langfuse: set when the run is "
+            "planned; None for runs stored before it was recorded."
+        ),
+    )
     outcomes: list[FindingOutcome] = Field(default_factory=list)
 
     @property

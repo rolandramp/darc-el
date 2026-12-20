@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import Any, Protocol
 
+from infra import tracing
 from infra.background_operations import Launch, OperationInterface
 from infra.errors import upstream
 
@@ -30,10 +31,17 @@ class AnalysisWorkspace(Protocol):
 
 
 def run_payload(run: AnalysisRun, with_outcomes: bool = True) -> dict[str, Any]:
-    """A run as the HTTP interface shows it: its fields and its summary."""
+    """A run as the HTTP interface shows it: its fields, its summary and, when it was traced
+    and the links are configured, its Langfuse Session link."""
     payload = run.model_dump(mode="json", exclude=None if with_outcomes else {"outcomes"})
     payload["summary"] = run.summary()
+    payload["langfuse_session_url"] = session_link(run)
     return payload
+
+
+def session_link(run: AnalysisRun) -> str | None:
+    """The run's Langfuse Session page: None unless it was traced and the links are configured."""
+    return tracing.session_url(run.id) if run.traced else None
 
 
 def start(
@@ -82,6 +90,7 @@ def start(
                 "total": run.total,
                 "recent": [],
                 "summary": None,
+                "langfuse_session_url": session_link(run),
             },
             message="Analysis Run started.",
             reply={"status": "started", "run": run_payload(run)},

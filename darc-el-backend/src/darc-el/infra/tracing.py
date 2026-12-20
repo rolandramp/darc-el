@@ -33,6 +33,12 @@ def tracing_enabled() -> bool:
     return all(os.environ.get(name, "").strip() for name in ENV_VARS)
 
 
+def tracing_active_now() -> bool:
+    """True when calls made now are traced: tracing is on and Langfuse's client could be set
+    up, so `openai_client(..., traced=True)` gives the traced client."""
+    return tracing_enabled() and _traced_client_class() is not None
+
+
 def openai_client(base_url: str, api_key: str, *, traced: bool) -> Any:
     """An OpenAI client for base_url: Langfuse's drop-in client when traced and tracing is on,
     plain `openai.OpenAI` otherwise (and when the SDK can't be set up)."""

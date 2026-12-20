@@ -143,6 +143,7 @@ class AnalysisRunService:
             scope=scope,
             started_at=_now_iso(),
             message="Run planned.",
+            traced=tracing.tracing_active_now(),
         )
         return run, prompt_sets, asker
 

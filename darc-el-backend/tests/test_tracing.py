@@ -142,6 +142,9 @@ class DisabledTracingTest(DisabledTracingTestCase):
         self.assertIs(type(client), openai.OpenAI)
         self.assertEqual(str(client.base_url), "http://local:8080/v1/")
 
+    def test_tracing_is_not_active_now_and_langfuse_is_never_loaded(self):
+        self.assertFalse(tracing.tracing_active_now())
+
     def test_start_and_stop_do_nothing(self):
         with self.assertNoLogs("infra.tracing"):
             tracing.start_tracing()
@@ -173,6 +176,9 @@ class EnabledTracingTest(EnabledTracingTestCase):
         self.assertIsInstance(client, TracedOpenAI)
         self.assertEqual((str(client.base_url), client.api_key), ("http://local:8080/v1/", "key"))
 
+    def test_tracing_is_active_now(self):
+        self.assertTrue(tracing.tracing_active_now())
+
     def test_an_untraced_client_is_plain_openai(self):
         client = tracing.openai_client("http://local:8080/v1", "key", traced=False)
         self.assertIs(type(client), openai.OpenAI)
@@ -203,6 +209,10 @@ class BrokenSdkTest(EnabledTracingTestCase):
         with self.assertLogs("infra.tracing", "WARNING"):
             client = tracing.openai_client("http://a/v1", "key", traced=True)
         self.assertIs(type(client), openai.OpenAI)
+
+    def test_tracing_is_not_active_now(self):
+        with self.assertLogs("infra.tracing", "WARNING"):
+            self.assertFalse(tracing.tracing_active_now())
 
     def test_start_and_stop_still_do_not_raise(self):
         with self.assertLogs("infra.tracing", "WARNING") as logs:

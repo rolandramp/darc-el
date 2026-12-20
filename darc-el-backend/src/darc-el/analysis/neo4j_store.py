@@ -75,6 +75,7 @@ def run_to_node(run: AnalysisRun) -> dict[str, Any]:
         "message": data["message"],
         "started_at": data["started_at"],
         "finished_at": data["finished_at"],
+        "traced": data["traced"],
         "prompt_versions_json": json.dumps(data["prompt_versions"]),
         "prompt_numbers_json": json.dumps(data["prompt_numbers"]),
         "outcomes_json": json.dumps(data["outcomes"], ensure_ascii=False),
@@ -101,6 +102,7 @@ def node_to_run(node: dict[str, Any]) -> AnalysisRun:
             "message",
             "started_at",
             "finished_at",
+            "traced",
         )
     }
     data["settings"] = data["settings"] or ""  # runs stored before Phase 3
