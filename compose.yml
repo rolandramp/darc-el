@@ -227,7 +227,12 @@ services:
     # with `docker compose --profile strata up -d darc-el-strata-backend`.
     # Every request but GET /health needs `Authorization: Bearer $STRATA_API_KEY`.
     profiles: ["strata"]
-    image: ${STRATA_IMAGE:-ghcr.io/niko1221/strata:0.2.20-cuda13}
+    build:
+      # Thin wrapper around the upstream image; the version is pinned in its Dockerfile.
+      context: ./dockerimage/strata
+      dockerfile: Dockerfile
+      args:
+        STRATA_VARIANT: cuda13
     container_name: darc-el-strata-llm
     restart: unless-stopped
     ports:
