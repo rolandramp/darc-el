@@ -39,12 +39,16 @@ def _workspace(request: Request) -> AbstractContextManager[Any]:
     description=(
         "Runs one Prompt Set on one Document's Markdown Rendition and returns the Property "
         "Finding next to the Ground Truth, with the answer for every page. Nothing is stored. "
-        "It uses the latest version of the Property's Prompt Set; use it to tailor them."
+        "It uses the version of the Property's Prompt Set named by `version`, or the latest "
+        "when that is empty; use it to tailor them."
     ),
     response_description="Finding, expected Ground Truth values and per-page answers.",
     responses={
         400: {"description": "Invalid Prompt Set."},
-        404: {"description": "No Markdown Rendition of that kind, or no Prompt Set."},
+        404: {
+            "description": "No Markdown Rendition of that kind, no Prompt Set, "
+            "or no version with that number."
+        },
         502: {
             "description": "The chat model could not be reached or gave no usable answer, "
             "or the retrieval method is not configured."

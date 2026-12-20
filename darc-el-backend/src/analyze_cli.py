@@ -106,6 +106,12 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(trial)
     trial.add_argument("--doi", required=True)
     trial.add_argument("--property", required=True, choices=[p.value for p in Property])
+    trial.add_argument(
+        "--version",
+        type=int,
+        default=None,
+        help="Prompt Set version number to try (default: the latest)",
+    )
     _add_model_options(trial)
     _add_storage_options(trial)
     trial.add_argument("--json", action="store_true", help="Print the full result as JSON")
@@ -292,6 +298,7 @@ def cmd_trial(args: argparse.Namespace, workspace) -> int:
         rendition=Rendition(args.rendition),
         method=AnalysisMethod(args.method),
         model=args.model,
+        version=args.version,
     )
 
     def on_page(outcome) -> None:
@@ -300,7 +307,7 @@ def cmd_trial(args: argparse.Namespace, workspace) -> int:
 
     try:
         result = service.run(request, on_page=on_page)
-    except (FileNotFoundError, ValueError) as exc:
+    except (FileNotFoundError, ValueError, LookupError) as exc:  # LookupError: no such version
         print(exc, file=sys.stderr)
         return 2
     except Exception as exc:  # model server unreachable, no usable answer, ...

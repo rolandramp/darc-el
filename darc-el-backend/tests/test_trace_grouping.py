@@ -156,6 +156,20 @@ class PromptTrialGroupingTest(TrialFixture):
         self.assertEqual(len(scope.calls), len(self.client.calls))
         self.assertEqual(len(scope.calls), 3)  # pages 1-3; the back matter is cut
 
+    def test_a_trial_traces_the_version_it_used(self):
+        chosen = self.save_marked("CHOSEN")
+        self.save_marked("LATER")
+        traces = recording_traces(self, self.client)
+
+        self.service().run(
+            PromptTrialRequest(
+                doi="10.1039/D3MH02090H", property=Property.OVERPOTENTIAL, version=chosen.number
+            )
+        )
+
+        (scope,) = traces.scopes
+        self.assertEqual(scope.metadata["prompt_versions"], {"overpotential": chosen.tag})
+
 
 class TextExtractionGroupingTest(unittest.TestCase):
     def setUp(self):

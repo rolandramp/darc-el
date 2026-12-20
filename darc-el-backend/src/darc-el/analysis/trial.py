@@ -30,6 +30,9 @@ class PromptTrialRequest(BaseModel):
     rendition: Rendition = Rendition.OCR
     method: AnalysisMethod = AnalysisMethod.PROMPTED
     model: str | None = Field(default=None, description="Chat model; empty = the default model.")
+    version: int | None = Field(
+        default=None, ge=1, description="Prompt Set version number; empty = the latest version."
+    )
 
 
 class PromptTrialResult(BaseModel):
@@ -38,7 +41,7 @@ class PromptTrialResult(BaseModel):
     method: AnalysisMethod
     rendition: Rendition
     model: str
-    prompt_version: str
+    prompt_version: str = Field(description="Tag of the Prompt Set version used, e.g. v3+1a2b….")
     finding: PropertyFinding
     expected: ExpectedFinding | None = Field(
         default=None, description="None when the Document is not in the Ground Truth."
@@ -78,7 +81,10 @@ class PromptTrialService:
     ) -> PromptTrialResult:
         self.methods.check(request.method)
         doi = normalize_doi(request.doi)
-        version = self.prompt_sets.latest(request.property)
+        if request.version is None:
+            version = self.prompt_sets.latest(request.property)
+        else:
+            version = self.prompt_sets.get(request.property, request.version)
         prompt_set = version.prompt_set
         if doi not in self.store.available(request.rendition):
             raise FileNotFoundError(f"no {request.rendition.value} Rendition for {doi}")
