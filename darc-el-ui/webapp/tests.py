@@ -1386,7 +1386,7 @@ REGISTRY = {
     "default_model": "local-chat",
     "default_embedding_model": "local-embed",
     "providers": {
-        "local": {"base_url": "http://local:8080", "profile": "gpu"},
+        "local": {"base_url": "http://local:8080", "profile": "llamacpp"},
         "cloud": {"base_url": "https://cloud/v1", "api_key": "${CLOUD_KEY}", "requires_key": True},
     },
     "models": {
@@ -1413,7 +1413,7 @@ LLM_STATUS = {
             "state": "available",
             "detail": "",
             "base_url": "http://local:8080/v1",
-            "profile": "gpu",
+            "profile": "llamacpp",
             "models": ["local-chat", "local-embed"],
             "listed_models": ["local-chat", "fresh-model"],
         },
