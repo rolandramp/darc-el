@@ -951,37 +951,43 @@ class ServiceHealthTest(SimpleTestCase):
             response = self.client.get(reverse("monitor"))
         for check in health.configured_checks():
             self.assertContains(response, check.name)
-        self.assertContains(response, "7 / 8 up")
+        self.assertContains(response, "8 / 9 up")
         self.assertContains(response, "unreachable")
 
 
 class VersionDisplayTest(SimpleTestCase):
     transport = ServiceHealthTest.transport
 
-    def test_monitor_shows_ui_and_backend_versions(self):
+    def monitor_page(self, handler):
+        self.transport(handler)
+        with patch.object(views.httpx, "Client", health.httpx.Client):
+            return self.client.get(reverse("monitor"))
+
+    def test_ui_row_is_up_with_ui_version(self):
+        response = self.monitor_page(lambda request: httpx.Response(200, json={"status": "ok"}))
+        ui = next(s for s in response.context["services"] if s.name == health.ui_health().name)
+        self.assertEqual((ui.state, ui.badge, ui.version), ("up", "status-ok", settings.UI_VERSION))
+        self.assertRegex(settings.UI_VERSION, r"^\d+\.\d+\.\d+")
+        self.assertContains(response, "9 / 9 up")
+
+    def test_versions_appear_only_in_the_service_table(self):
         def handler(request):
-            if request.url.path == "/llm/status":
-                return httpx.Response(200, json={"providers": {}, "models": {}})
             if request.url.path == "/health" and request.url.port == 8000:
                 return httpx.Response(200, json={"status": "ok", "version": "9.8.7"})
             return httpx.Response(200, json={"status": "ok"})
 
-        self.transport(handler)
-        with patch.object(views.httpx, "Client", health.httpx.Client):
-            response = self.client.get(reverse("monitor"))
-        self.assertContains(response, "UI version")
-        self.assertContains(response, settings.UI_VERSION)
-        self.assertRegex(settings.UI_VERSION, r"^\d+\.\d+\.\d+")
-        self.assertContains(response, "9.8.7", count=2)  # header and service table
+        response = self.monitor_page(handler)
+        self.assertNotContains(response, "UI version")
+        self.assertNotContains(response, "Backend version")
+        self.assertContains(response, "9.8.7", count=1)
+        self.assertContains(response, settings.UI_VERSION, count=1)
 
-    def test_backend_version_unavailable_when_backend_down(self):
+    def test_ui_row_stays_up_when_every_probe_fails(self):
         def handler(request):
             raise httpx.ConnectError("refused", request=request)
 
-        self.transport(handler)
-        with patch.object(views.httpx, "Client", health.httpx.Client):
-            response = self.client.get(reverse("monitor"))
-        self.assertContains(response, "unavailable")
+        response = self.monitor_page(handler)
+        self.assertContains(response, "1 / 9 up")
 
 
 PROMPT_SET = {

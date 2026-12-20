@@ -6,17 +6,6 @@
 <h1>DARC-EL UI</h1>
 <p>Backend target: {{ backend_base_url }}</p>
 
-<div class="kv-list kv-inline">
-    <div class="kv-item">
-        <span class="kv-key">UI version</span>
-        <span class="kv-value">{{ ui_version }}</span>
-    </div>
-    <div class="kv-item">
-        <span class="kv-key">Backend version</span>
-        <span class="kv-value">{{ backend_version|default:"unavailable" }}</span>
-    </div>
-</div>
-
 <section class="grid">
     <article class="card span-all">
         <div class="title-row">
@@ -44,7 +33,7 @@
                             </td>
                             <td><span class="status-badge {{ service.badge }}">{{ service.state }}</span></td>
                             <td>{{ service.version|default:"-" }}</td>
-                            <td class="wrap">{{ service.url }}</td>
+                            <td class="wrap">{{ service.url|default:"-" }}</td>
                             <td class="wrap">{{ service.detail }}</td>
                         </tr>
                     {% endfor %}

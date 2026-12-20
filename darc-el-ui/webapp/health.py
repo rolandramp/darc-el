@@ -1,6 +1,6 @@
-"""Health probes for every service in the DARC-EL compose stack.
+"""Health of every service in the DARC-EL compose stack, this UI included.
 
-The UI probes each service directly instead of asking the backend, so the
+The UI probes each other service directly instead of asking the backend, so the
 Monitor page still reports Neo4j and the model servers when the backend is down.
 """
 
@@ -36,7 +36,7 @@ class ServiceCheck:
 @dataclass(frozen=True)
 class ServiceHealth:
     name: str
-    url: str
+    url: str | None  # None: not probed over HTTP (the UI's own row)
     profile: str | None
     state: str  # up | loading | down | not running | unreachable
     detail: str
@@ -66,6 +66,18 @@ def configured_checks() -> list[ServiceCheck]:
         ServiceCheck("Chat LLM (Strata)", urls["strata"], profile="strata", version=None),
         ServiceCheck("Langfuse (tracing)", urls["langfuse"], profile="langfuse"),
     ]
+
+
+def ui_health() -> ServiceHealth:
+    """This UI's own row: always up, since it is the one rendering the page; nothing to probe."""
+    return ServiceHealth(
+        name="DARC-EL UI",
+        url=None,
+        profile=None,
+        state="up",
+        detail="Serving this page",
+        version=settings.UI_VERSION,
+    )
 
 
 def _error_message(response: httpx.Response) -> str:
