@@ -3,7 +3,7 @@
 # tags the commit with the version and pushes the tag to origin.
 set -euo pipefail
 
-RELEASE_VERSION=0.6.0
+RELEASE_VERSION=0.7.0
 
 cd "$(dirname "$0")"
 
