@@ -9,6 +9,7 @@ from analysis import (
     InMemoryAnalysisStore,
     Neo4jAnalysisStore,
     Neo4jPromptSetRepository,
+    migrate_traces,
 )
 from analysis.prompt_store import reset_seeded
 from indexing import Neo4jChunkStore, RenditionChunk
@@ -17,6 +18,7 @@ from vocabulary import Property, Rendition
 
 from tests.paths import REPO_ROOT
 from tests.test_analysis_run_service import A, B, RunFixture, save_stricter
+from tests.test_trace_migration import FakeLookup, trace
 
 NEO4J_TEST_URI = os.getenv("NEO4J_TEST_URI")
 
@@ -44,6 +46,39 @@ class StoreContract:
         self.assertEqual(self.store.delete_run(first.id), 2)
         self.assertEqual(self.store.list_runs(), [])
         self.assertTrue(all(self.store.get_finding(f.key) is None for f in kept))
+
+    def test_a_finding_gets_a_trace_id_only_when_it_has_none(self):
+        run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+        finding = self.store.run_findings(run.id)[0]
+
+        self.assertTrue(self.store.set_finding_trace_id(finding.key, "t1"))
+        self.assertFalse(self.store.set_finding_trace_id(finding.key, "t2"))
+        self.assertFalse(self.store.set_finding_trace_id("no such key", "t3"))
+
+        stored = self.store.get_finding(finding.key)
+        self.assertEqual(stored.trace_id, "t1")
+        self.assertEqual(
+            stored.model_dump(exclude={"trace_id"}), finding.model_dump(exclude={"trace_id"})
+        )
+        self.assertEqual(len(self.store.run_findings(run.id)), 2)
+
+    def test_the_trace_migration_marks_runs_and_links_their_findings(self):
+        traced = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+        untraced = self.service().run(AnalysisRunRequest(properties=[Property.STABILITY]))
+        for run in (traced, untraced):
+            self.store.save_run(run.model_copy(update={"traced": None}))
+        lookup = FakeLookup({traced.id: [trace("ta", A), trace("tb", B)]})
+
+        summary = migrate_traces(self.store, lookup)
+
+        self.assertEqual((summary.traced, summary.untraced, summary.findings_linked), (1, 1, 2))
+        self.assertIs(self.store.get_run(traced.id).traced, True)
+        self.assertIs(self.store.get_run(untraced.id).traced, False)
+        self.assertEqual(self.store.get_run(traced.id).outcomes, traced.outcomes)
+        self.assertEqual(
+            {f.doi: f.trace_id for f in self.store.run_findings(traced.id)}, {A: "ta", B: "tb"}
+        )
+        self.assertEqual(migrate_traces(self.store, lookup, recheck=True).findings_linked, 0)
 
     def test_deleting_an_unknown_run_removes_nothing(self):
         run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))

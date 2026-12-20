@@ -11,6 +11,7 @@ Examples (from darc-el-backend/, with the gpu compose profile up):
     python src/analyze_cli.py benchmark --latest
     python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \\
         --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
+    python src/analyze_cli.py migrate-traces
 """
 
 from __future__ import annotations
@@ -175,6 +176,23 @@ def build_parser() -> argparse.ArgumentParser:
     )
     benchmark.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
+    migrate = commands.add_parser(
+        "migrate-traces",
+        help="One-off: record which stored Analysis Runs were traced in Langfuse and link "
+        "their Findings to the Traces that produced them",
+    )
+    _add_common(migrate)
+    migrate.add_argument(
+        "--recheck",
+        action="store_true",
+        help="Also check the runs already marked untraced (their Traces may have arrived late)",
+    )
+    migrate.add_argument(
+        "--neo4j-uri",
+        default="bolt://localhost:7687",
+        help="Neo4j holding the runs (user/password from NEO4J_USER/NEO4J_PASS or .env)",
+    )
+
     pipeline = commands.add_parser(
         "pipeline",
         help="Everything: PDFs -> Markdown -> Chunks -> Analysis Runs -> Benchmark "
@@ -227,7 +245,7 @@ def workspace_from_args(args: argparse.Namespace):
     from workspace import LlmModels, MemoryStorage, Neo4jStorage, Workspace
 
     ground_truth = Path(args.ground_truth)
-    if args.command != "index" and not ground_truth.exists():
+    if args.command not in ("index", "migrate-traces") and not ground_truth.exists():
         print(f"(no Ground Truth at {ground_truth}: results are not compared)", file=sys.stderr)
     config_path = getattr(args, "llm_config_path", str(REPO_ROOT / "config" / "llm_models.yaml"))
 
@@ -437,6 +455,22 @@ def cmd_benchmark(args: argparse.Namespace, workspace) -> int:
     return 0
 
 
+def cmd_migrate_traces(args: argparse.Namespace, workspace) -> int:
+    from analysis import migrate_traces
+    from infra import tracing
+
+    try:
+        summary = migrate_traces(workspace.analysis_store(), tracing, recheck=args.recheck)
+    except tracing.TracingUnavailable as exc:
+        print(f"{exc}: nothing was changed", file=sys.stderr)
+        return 1
+    print(
+        f"{summary.checked} Analysis Runs checked: {summary.traced} traced, "
+        f"{summary.untraced} untraced; {summary.findings_linked} Findings linked"
+    )
+    return 0
+
+
 def describe_pipeline_event(event: dict) -> str | None:
     """One line for each item, stage and run the pipeline announces."""
     kind = event["kind"]
@@ -532,6 +566,7 @@ def main(argv: list[str] | None = None) -> int:
         "index": cmd_index,
         "benchmark": cmd_benchmark,
         "pipeline": cmd_pipeline,
+        "migrate-traces": cmd_migrate_traces,
     }
     from infra.tracing import load_tracing_env, tracing_active
 

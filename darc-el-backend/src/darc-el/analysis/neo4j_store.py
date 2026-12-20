@@ -206,6 +206,23 @@ class Neo4jAnalysisStore:
                 ).consume()
             )
 
+    def set_finding_trace_id(self, key: str, trace_id: str) -> bool:
+        # A targeted write: save_finding replaces the whole node, this sets one property.
+        with self._session() as session:
+            changed = session.execute_write(
+                lambda tx: tx.run(
+                    """
+                    MATCH (f:PropertyFinding {key: $key})
+                    WHERE f.trace_id IS NULL
+                    SET f.trace_id = $trace_id
+                    RETURN count(f) AS changed
+                    """,
+                    key=key,
+                    trace_id=trace_id,
+                ).single()["changed"]
+            )
+        return changed > 0
+
     def list_runs(self) -> list[AnalysisRun]:
         with self._session() as session:
             rows = session.execute_read(

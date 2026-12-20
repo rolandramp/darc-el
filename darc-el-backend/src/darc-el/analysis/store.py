@@ -19,6 +19,10 @@ class AnalysisStore(Protocol):
     def include_finding(self, run_id: str, key: str) -> None:
         """Include an already stored Finding in the run."""
 
+    def set_finding_trace_id(self, key: str, trace_id: str) -> bool:
+        """Give the stored Finding with this key its Trace id, unless it has one already.
+        True when the Finding changed; nothing else about it does."""
+
     def list_runs(self) -> list[AnalysisRun]:
         """All runs, newest first."""
 
@@ -56,6 +60,13 @@ class InMemoryAnalysisStore:
         keys = self.included.setdefault(run_id, [])
         if key not in keys:
             keys.append(key)
+
+    def set_finding_trace_id(self, key: str, trace_id: str) -> bool:
+        finding = self.findings.get(key)
+        if finding is None or finding.trace_id is not None:
+            return False
+        self.findings[key] = finding.model_copy(update={"trace_id": trace_id})
+        return True
 
     def list_runs(self) -> list[AnalysisRun]:
         return sorted(self.runs.values(), key=lambda run: run.started_at, reverse=True)

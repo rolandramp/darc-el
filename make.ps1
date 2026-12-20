@@ -46,6 +46,9 @@ $Python    = Get-Setting $Python    'PYTHON'     'python'
 
 $LangfuseServices = @('langfuse-web', 'langfuse-worker', 'langfuse-postgres',
     'langfuse-clickhouse', 'langfuse-redis', 'langfuse-minio')
+# The Analysis store is the compose Neo4j; Langfuse comes from the container's environment.
+$MigrateTraces = @('exec', $Service, 'python', 'src/analyze_cli.py', 'migrate-traces',
+    '--neo4j-uri', 'bolt://darc-el-neo4j-kg:7687')
 $LintPaths = @('darc-el-backend/src', 'darc-el-backend/tests', 'darc-el-ui', 'scripts')
 
 # Paths in the Makefile are relative to the repo root, so run from there.
@@ -103,6 +106,8 @@ Available targets:
   .\make.ps1 langfuse-up   - Start the Langfuse profile (http://localhost:3000)
   .\make.ps1 langfuse-logs - Follow langfuse-web and langfuse-worker logs
   .\make.ps1 langfuse-down - Stop and remove the Langfuse containers (data volumes are kept)
+  .\make.ps1 migrate-traces - One-off, in the running ${Service}: mark old Analysis Runs traced or not, link their Findings to Langfuse Traces
+  .\make.ps1 migrate-traces-recheck - migrate-traces, also checking the runs already marked untraced
   .\make.ps1 lint          - Run static analysis with Ruff
   .\make.ps1 lint-fix      - Run Ruff with auto-fixes
   .\make.ps1 format-check  - Ruff format --check on the Python files changed since master
@@ -187,6 +192,8 @@ $targets = [ordered]@{
     'langfuse-up'   = { Invoke-Compose @('--profile', 'langfuse', 'up', 'langfuse-web', 'langfuse-worker') }
     'langfuse-logs' = { Invoke-Compose @('logs', '-f', 'langfuse-web', 'langfuse-worker') }
     'langfuse-down' = { Invoke-Compose (@('--profile', 'langfuse', 'rm', '--stop', '--force') + $LangfuseServices) }
+    'migrate-traces' = { Invoke-Compose $MigrateTraces }
+    'migrate-traces-recheck' = { Invoke-Compose ($MigrateTraces + @('--recheck')) }
     'lint'          = { Invoke-Native $Python @('scripts/check.py', 'lint') }
     'lint-fix'      = { Invoke-Native 'uv' (@('run', '--project', 'darc-el-backend', 'ruff', 'check', '--fix') + $LintPaths) }
     'format-check'  = { Invoke-Native $Python @('scripts/check.py', 'format') }
