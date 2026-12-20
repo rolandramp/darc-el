@@ -320,7 +320,7 @@ class AnalysisRunServiceTest(RunFixture):
     def test_a_run_records_whether_it_is_traced(self):
         for active in (True, False):
             with self.subTest(active=active):
-                with patch.object(tracing, "tracing_active_now", return_value=active):
+                with patch.object(tracing, "calls_are_traced", return_value=active):
                     run = self.service().run(
                         AnalysisRunRequest(properties=[Property.OVERPOTENTIAL])
                     )
@@ -329,7 +329,7 @@ class AnalysisRunServiceTest(RunFixture):
 
     def test_a_running_run_is_already_stored_with_its_traced_flag(self):
         stored = []
-        with patch.object(tracing, "tracing_active_now", return_value=True):
+        with patch.object(tracing, "calls_are_traced", return_value=True):
             self.service().run(
                 AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]),
                 on_progress=lambda current, outcome: stored.append(self.store.get_run(current.id)),

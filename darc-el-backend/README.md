@@ -773,9 +773,12 @@ python src/analyze_cli.py migrate-traces [--recheck] [--neo4j-uri bolt://localho
 For each run it lists the `analysis` Traces in the Session whose id is the run id. A run with
 none is marked untraced (`traced: false`). Langfuse ingests with a delay, so a run checked too
 early can be checked again with `--recheck`. Otherwise the run is marked traced and every
-Finding it `analysed` gets the Trace of its Document (by the Trace's `doi` metadata; with
-several, the latest, and the others are logged). An existing `trace_id` is never replaced, and
-runs go newest first, so an overwritten Finding keeps the Trace of the run that wrote it. It
+Finding it produced gets the Trace of its Document (by the Trace's `doi` metadata; with
+several, the latest, and the others are logged; with Traces but none carrying a `doi`, that is
+logged and nothing is linked). A Finding holds the answer of the newest run that `analysed` it
+(created or overwrote it; a run that `reused` it did not produce it), so only that run's Trace
+is linked: when that run is untraced, or has no Trace for the Document, the Finding keeps no
+`trace_id` rather than an older run's. An existing `trace_id` is never replaced. It
 prints the runs checked, traced and untraced and the Findings linked, and running it again
 changes nothing. Langfuse is asked about every run before anything is written: with the keys
 missing or Langfuse unreachable, it exits 1 and changes nothing.

@@ -48,6 +48,11 @@ class RunCancelled(Exception):
     pass
 
 
+# An Analysis Run's Trace of one Document: its name, and the metadata key holding the DOI.
+TRACE_NAME = "analysis"
+TRACE_DOI_KEY = "doi"
+
+
 def trace_metadata(
     doi: str,
     method: AnalysisMethod,
@@ -64,7 +69,7 @@ def trace_metadata(
     """What a Trace of one Document's chat calls records: the Document, the Analysis Method,
     the model and its effective Model Parameters (None: not sent), and the Prompt Set versions."""
     return {
-        "doi": doi,
+        TRACE_DOI_KEY: doi,
         "method": method.value,
         "rendition": rendition.value,
         "model": model,
@@ -143,7 +148,7 @@ class AnalysisRunService:
             scope=scope,
             started_at=_now_iso(),
             message="Run planned.",
-            traced=tracing.tracing_active_now(),
+            traced=tracing.calls_are_traced(),
         )
         return run, prompt_sets, asker
 
@@ -183,7 +188,7 @@ class AnalysisRunService:
                 # One Trace per Document, in the run's Session. This runs in the operation's
                 # worker thread, so the Trace holds every call the method makes for it.
                 with tracing.trace_scope(
-                    "analysis",
+                    TRACE_NAME,
                     session_id=run.id,
                     metadata=self._trace_metadata(run, asker, doi),
                     tags=[run.method.value, run.model],

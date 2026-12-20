@@ -123,7 +123,12 @@ def fake_sdk(langfuse_class: type = FakeLangfuse) -> dict[str, types.ModuleType]
 class TracingTestCase(unittest.TestCase):
     def setUp(self):
         # Each test starts with no Langfuse client set up.
-        for name in ("_langfuse", "_setup_failed", "_scope_failure_logged"):
+        for name in (
+            "_langfuse",
+            "_setup_failed",
+            "_scope_failure_logged",
+            "_openai_failure_logged",
+        ):
             patcher = patch.object(tracing, name, None if name == "_langfuse" else False)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -157,8 +162,8 @@ class DisabledTracingTest(DisabledTracingTestCase):
         self.assertIs(type(client), openai.OpenAI)
         self.assertEqual(str(client.base_url), "http://local:8080/v1/")
 
-    def test_tracing_is_not_active_now_and_langfuse_is_never_loaded(self):
-        self.assertFalse(tracing.tracing_active_now())
+    def test_calls_are_not_traced_and_langfuse_is_never_loaded(self):
+        self.assertFalse(tracing.calls_are_traced())
 
     def test_start_and_stop_do_nothing(self):
         with self.assertNoLogs("infra.tracing"):
@@ -193,8 +198,8 @@ class EnabledTracingTest(EnabledTracingTestCase):
         self.assertIsInstance(client, TracedOpenAI)
         self.assertEqual((str(client.base_url), client.api_key), ("http://local:8080/v1/", "key"))
 
-    def test_tracing_is_active_now(self):
-        self.assertTrue(tracing.tracing_active_now())
+    def test_calls_are_traced(self):
+        self.assertTrue(tracing.calls_are_traced())
 
     def test_an_untraced_client_is_plain_openai(self):
         client = tracing.openai_client("http://local:8080/v1", "key", traced=False)
@@ -214,6 +219,24 @@ class EnabledTracingTest(EnabledTracingTestCase):
         self.assertTrue(export(FakeSpan("generation")))
 
 
+class MissingOpenAiIntegrationTest(EnabledTracingTestCase):
+    """The Langfuse client is set up, but its OpenAI client can't be loaded."""
+
+    def setUp(self):
+        super().setUp()
+        modules = patch.dict(sys.modules, {"langfuse.openai": None})
+        modules.start()
+        self.addCleanup(modules.stop)
+
+    def test_calls_are_not_traced(self):
+        with self.assertLogs("infra.tracing", "WARNING") as logs:
+            self.assertFalse(tracing.calls_are_traced())
+            self.assertFalse(tracing.calls_are_traced())
+        self.assertEqual(len(logs.records), 1)
+        with tracing.trace_scope("analysis") as trace_id:
+            self.assertIsNone(trace_id)  # a Trace no call could reach is never opened
+
+
 class BrokenLangfuse(FakeLangfuse):
     def __init__(self, **kwargs):
         raise RuntimeError("cannot set up")
@@ -227,9 +250,9 @@ class BrokenSdkTest(EnabledTracingTestCase):
             client = tracing.openai_client("http://a/v1", "key", traced=True)
         self.assertIs(type(client), openai.OpenAI)
 
-    def test_tracing_is_not_active_now(self):
+    def test_calls_are_not_traced(self):
         with self.assertLogs("infra.tracing", "WARNING"):
-            self.assertFalse(tracing.tracing_active_now())
+            self.assertFalse(tracing.calls_are_traced())
 
     def test_start_and_stop_still_do_not_raise(self):
         with self.assertLogs("infra.tracing", "WARNING") as logs:
@@ -445,7 +468,10 @@ def observation(trace_id, doi, minute=0, name="analysis"):
 
 class DisabledTraceLookupTest(DisabledTracingTestCase):
     def test_langfuse_cannot_be_asked_without_the_keys(self):
-        for ask in (tracing.check_reachable, lambda: tracing.session_traces("run1")):
+        for ask in (
+            tracing.check_reachable,
+            lambda: tracing.session_traces("run1", "analysis", "doi"),
+        ):
             with self.subTest(ask=ask), self.assertRaises(tracing.TracingUnavailable) as caught:
                 ask()
             self.assertIn("LANGFUSE_PUBLIC_KEY", str(caught.exception))
@@ -459,7 +485,7 @@ class BrokenSdkTraceLookupTest(EnabledTracingTestCase):
             with self.assertRaises(tracing.TracingUnavailable):
                 tracing.check_reachable()
         with self.assertRaises(tracing.TracingUnavailable):
-            tracing.session_traces("run1")
+            tracing.session_traces("run1", "analysis", "doi")
 
 
 class TraceLookupTest(EnabledTracingTestCase):
@@ -475,14 +501,14 @@ class TraceLookupTest(EnabledTracingTestCase):
                     tracing.check_reachable()
                 self.assertIn(ENV["LANGFUSE_BASE_URL"], str(caught.exception))
 
-    def test_the_traces_of_a_session_are_its_analysis_root_observations_over_every_page(self):
+    def test_the_traces_of_a_session_are_its_named_root_observations_over_every_page(self):
         FakeLangfuse.observation_pages = [
             [observation("t1", "10.1/a", minute=1), observation("t2", "10.1/b", minute=2)],
             [],  # a page can be empty before the end
             [observation("t3", None, minute=3), observation("t1", "10.1/a", minute=1)],
         ]
 
-        traces = tracing.session_traces("run1")
+        traces = tracing.session_traces("run1", "analysis", "doi")
 
         def at(minute):
             return datetime(2026, 1, 1, 12, minute, tzinfo=timezone.utc)
@@ -490,9 +516,9 @@ class TraceLookupTest(EnabledTracingTestCase):
         self.assertEqual(
             traces,
             [
-                tracing.TraceRef(id="t1", name="analysis", timestamp=at(1), doi="10.1/a"),
-                tracing.TraceRef(id="t2", name="analysis", timestamp=at(2), doi="10.1/b"),
-                tracing.TraceRef(id="t3", name="analysis", timestamp=at(3), doi=None),
+                tracing.TraceRef("t1", "analysis", at(1), metadata_value="10.1/a"),
+                tracing.TraceRef("t2", "analysis", at(2), metadata_value="10.1/b"),
+                tracing.TraceRef("t3", "analysis", at(3), metadata_value=None),
             ],
         )
         query = FakeLangfuse.instances[0].query
@@ -506,7 +532,7 @@ class TraceLookupTest(EnabledTracingTestCase):
         FakeLangfuse.observation_pages = [[observation("t1", "10.1/a")]]
         FakeLangfuse.observations_error = ConnectionError("reset")
         with self.assertRaises(tracing.TracingUnavailable):
-            tracing.session_traces("run1")
+            tracing.session_traces("run1", "analysis", "doi")
 
 
 class TracingActiveTest(EnabledTracingTestCase):

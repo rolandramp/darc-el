@@ -18,6 +18,7 @@ from workspace import MemoryStorage
 import analyze_cli
 from tests.fakes import cli_workspace
 from tests.test_analysis_run_service import A, B, RunFixture
+from tests.test_tracing import without_langfuse_env
 
 
 def at(minute: int) -> datetime:
@@ -25,7 +26,7 @@ def at(minute: int) -> datetime:
 
 
 def trace(trace_id: str, doi: str, minute: int = 0) -> TraceRef:
-    return TraceRef(id=trace_id, name="analysis", timestamp=at(minute), doi=doi)
+    return TraceRef(id=trace_id, name="analysis", timestamp=at(minute), metadata_value=doi)
 
 
 class FakeLookup:
@@ -40,7 +41,9 @@ class FakeLookup:
         if not self.reachable:
             raise TracingUnavailable("Langfuse at http://langfuse.invalid is unreachable")
 
-    def session_traces(self, session_id: str) -> list[TraceRef]:
+    def session_traces(self, session_id: str, name: str, metadata_key: str) -> list[TraceRef]:
+        if (name, metadata_key) != ("analysis", "doi"):
+            raise AssertionError(f"asked for {name} Traces by {metadata_key}")
         if not self.reachable:
             raise TracingUnavailable("Langfuse at http://langfuse.invalid is unreachable")
         self.asked.append(session_id)
@@ -122,6 +125,65 @@ class TraceMigrationTest(MigrationFixture):
 
         self.assertEqual(self.trace_ids(second.id)[(A, Property.OVERPOTENTIAL)], "t2")
 
+    def overwriting_runs(self, *traced: bool | None):
+        """Runs of one Property, each overwriting the Findings of the one before, stored as
+        legacy runs (`traced` None) unless `traced` says otherwise: oldest first."""
+        request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL])
+        runs = []
+        for minute, state in enumerate(traced):
+            run = self.service().run(request.model_copy(update={"overwrite": bool(runs)}))
+            self.store.save_run(
+                run.model_copy(update={"traced": state, "started_at": at(minute).isoformat()})
+            )
+            runs.append(self.store.get_run(run.id))
+        return runs
+
+    def test_a_finding_overwritten_by_a_run_without_traces_gets_no_trace(self):
+        older, newer = self.overwriting_runs(None, None)
+        lookup = FakeLookup({older.id: [trace("t1a", A), trace("t1b", B)]})
+
+        summary = migrate_traces(self.store, lookup)
+
+        self.assertEqual(set(self.trace_ids(newer.id).values()), {None})
+        self.assertEqual(summary.findings_linked, 0)
+        self.assertIs(self.store.get_run(newer.id).traced, False)
+
+    def test_a_finding_overwritten_by_a_run_marked_untraced_gets_no_trace(self):
+        older, newer = self.overwriting_runs(None, False)
+        lookup = FakeLookup({older.id: [trace("t1a", A), trace("t1b", B)]})
+
+        summary = migrate_traces(self.store, lookup)
+
+        self.assertEqual(set(self.trace_ids(newer.id).values()), {None})
+        self.assertEqual(summary.findings_linked, 0)
+
+    def test_a_finding_overwritten_by_a_traced_run_without_its_documents_trace_gets_none(self):
+        older, newer = self.overwriting_runs(None, None)
+        lookup = FakeLookup(
+            {older.id: [trace("t1a", A), trace("t1b", B)], newer.id: [trace("t2b", B)]}
+        )
+
+        summary = migrate_traces(self.store, lookup)
+
+        self.assertEqual(
+            self.trace_ids(newer.id),
+            {(A, Property.OVERPOTENTIAL): None, (B, Property.OVERPOTENTIAL): "t2b"},
+        )
+        self.assertEqual(summary.findings_linked, 1)
+
+    def test_a_run_whose_traces_carry_no_doi_is_traced_and_logged(self):
+        run = self.legacy_run(Property.OVERPOTENTIAL)
+        nameless = TraceRef(id="t", name="analysis", timestamp=at(0), metadata_value=None)
+
+        with self.assertLogs("analysis.trace_migration", "WARNING") as logs:
+            summary = migrate_traces(self.store, FakeLookup({run.id: [nameless]}))
+
+        self.assertIs(self.store.get_run(run.id).traced, True)
+        self.assertEqual(summary.findings_linked, 0)
+        self.assertEqual(len(logs.records), 1)
+        self.assertIn(run.id, logs.output[0])
+        self.assertIn("doi", logs.output[0])
+
     def test_a_finding_that_has_a_trace_id_keeps_it(self):
         run = self.legacy_run(Property.OVERPOTENTIAL)
         key = next(f.key for f in self.store.run_findings(run.id) if f.doi == A)
@@ -158,10 +220,10 @@ class TraceMigrationTest(MigrationFixture):
         self.assertEqual(self.snapshot(), before)
 
         class FailsOnTheSecondSession(FakeLookup):
-            def session_traces(self, session_id):
+            def session_traces(self, session_id, name, metadata_key):
                 if self.asked:
                     raise TracingUnavailable("Langfuse stopped answering")
-                return super().session_traces(session_id)
+                return super().session_traces(session_id, name, metadata_key)
 
         lookup = FailsOnTheSecondSession({traced.id: [trace("t", A)]})
         with self.assertRaises(TracingUnavailable):
@@ -227,6 +289,28 @@ class MigrateTracesCliTest(MigrationFixture):
         self.assertIn("unreachable", err)
         self.assertIn("nothing was changed", err)
         self.assertIsNone(self.store.get_run(run.id).traced)
+
+    def test_exits_non_zero_and_changes_nothing_when_langfuse_is_not_configured(self):
+        run = self.legacy_run(Property.OVERPOTENTIAL)
+        before = self.store.get_run(run.id)
+        out, err = io.StringIO(), io.StringIO()
+
+        # The real tracing module, with no LANGFUSE_* variable and no .env to load them from.
+        with (
+            cli_workspace(storage=MemoryStorage(self.store)),
+            without_langfuse_env(),
+            patch.object(tracing, "load_tracing_env", lambda path: None),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            code = analyze_cli.main(["migrate-traces"])
+
+        self.assertEqual(code, 1)
+        self.assertIn("LANGFUSE_PUBLIC_KEY", err.getvalue())
+        self.assertIn("nothing was changed", err.getvalue())
+        self.assertEqual(out.getvalue(), "")
+        self.assertEqual(self.store.get_run(run.id), before)
+        self.assertEqual({f.trace_id for f in self.store.run_findings(run.id)}, {None})
 
 
 if __name__ == "__main__":

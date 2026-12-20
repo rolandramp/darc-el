@@ -28,6 +28,7 @@ _lock = threading.Lock()
 _langfuse: Any | None = None
 _setup_failed = False
 _scope_failure_logged = False
+_openai_failure_logged = False
 
 
 def tracing_enabled() -> bool:
@@ -35,10 +36,18 @@ def tracing_enabled() -> bool:
     return all(os.environ.get(name, "").strip() for name in ENV_VARS)
 
 
-def tracing_active_now() -> bool:
-    """True when calls made now are traced: tracing is on and Langfuse's client could be set
-    up, so `openai_client(..., traced=True)` gives the traced client."""
-    return tracing_enabled() and _traced_client_class() is not None
+def calls_are_traced() -> bool:
+    """True when chat calls made now would land in a Langfuse Trace: tracing is enabled, the
+    Langfuse client that `trace_scope` opens Traces with is set up, and
+    `openai_client(..., traced=True)` gives Langfuse's traced client. `trace_scope` opens a
+    Trace only when this is true, so a Trace id and a run recorded as traced go together.
+
+    Unlike `tracing_enabled()`, which looks only at the LANGFUSE_* variables, this sets the
+    client up (once) and checks that it worked. `tracing_active()` is something else again: the
+    context manager that starts and stops tracing around a command."""
+    return (
+        tracing_enabled() and _langfuse_client() is not None and _traced_client_class() is not None
+    )
 
 
 def openai_client(base_url: str, api_key: str, *, traced: bool) -> Any:
@@ -63,7 +72,12 @@ def _traced_client_class() -> Any | None:
 
         return OpenAI
     except Exception:
-        logger.warning("Langfuse's OpenAI client could not be loaded: calls go untraced")
+        global _openai_failure_logged
+        with _lock:
+            first = not _openai_failure_logged
+            _openai_failure_logged = True
+        if first:
+            logger.warning("Langfuse's OpenAI client could not be loaded: calls go untraced")
         return None
 
 
@@ -153,11 +167,11 @@ def trace_scope(
     Trace's id, or None when no Trace was opened.
 
     The Trace is always a new one, never nested under a span already current. Open it in the
-    thread that makes the calls: the Trace follows the thread's context. With
-    tracing off it does nothing. A failure to open or close the Trace is logged once and never
-    reaches the caller; an error raised by the block is passed on unchanged.
+    thread that makes the calls: the Trace follows the thread's context. With tracing off, or
+    when calls aren't traced (see `calls_are_traced`), it does nothing. A failure to open or
+    close the Trace is logged once and never reaches the caller; an error raised by the block is passed on unchanged.
     """
-    client = _langfuse_client() if tracing_enabled() else None
+    client = _langfuse_client() if calls_are_traced() else None
     if client is None:
         yield None
         return
@@ -271,12 +285,13 @@ class TracingUnavailable(RuntimeError):
 
 @dataclass(frozen=True)
 class TraceRef:
-    """One Trace of a Session, as Langfuse lists it."""
+    """One Trace of a Session, as Langfuse lists it, with the value its metadata holds under
+    the key the caller asked for (None when it holds none)."""
 
     id: str
     name: str
     timestamp: datetime
-    doi: str | None
+    metadata_value: str | None
 
 
 def check_reachable() -> None:
@@ -290,29 +305,31 @@ def check_reachable() -> None:
         raise _unavailable()
 
 
-def session_traces(session_id: str) -> list[TraceRef]:
-    """The Traces of a Session, every page of them, each with the `doi` of its metadata.
-    Raises TracingUnavailable when Langfuse can't be asked."""
+def session_traces(session_id: str, name: str, metadata_key: str) -> list[TraceRef]:
+    """The Traces named `name` of a Session, every page of them, each with the value of its
+    metadata under `metadata_key`. Raises TracingUnavailable when Langfuse can't be asked."""
     client = _reachable_client()
     # A Trace is read through its root observation, which carries the Trace's metadata.
     traces: dict[str, TraceRef] = {}
     try:
         for page in client.iter_observation_pages(
             session_id=session_id,
-            name="analysis",
+            name=name,
             is_root_observation=True,
             fields="core,basic,metadata",
             limit=1000,
         ):
             for row in page.data:
-                doi = (row.metadata or {}).get("doi")
+                value = (row.metadata or {}).get(metadata_key)
                 traces.setdefault(  # rows are not deduplicated
                     row.trace_id,
                     TraceRef(
                         id=row.trace_id,
                         name=row.name,
                         timestamp=row.start_time,
-                        doi=doi if isinstance(doi, str) and doi != "null" else None,
+                        metadata_value=(
+                            value if isinstance(value, str) and value != "null" else None
+                        ),
                     ),
                 )
     except Exception as error:

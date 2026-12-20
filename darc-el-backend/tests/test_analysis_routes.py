@@ -176,7 +176,7 @@ class AnalysisRouteTest(RunFixture):
     def test_the_status_of_a_started_traced_run_has_its_link(self):
         self.links_on()
         with (
-            patch.object(tracing, "tracing_active_now", return_value=True),
+            patch.object(tracing, "calls_are_traced", return_value=True),
             self.http,
         ):
             response = self.http.post("/analysis/runs", json={"properties": ["overpotential"]})
