@@ -6,7 +6,7 @@ import httpx
 from django.conf import settings
 from django.shortcuts import render
 
-from webapp.health import check_all, ui_health
+from webapp.health import service_health, ui_health
 
 
 def _fetch_json(client: httpx.Client, endpoint: str) -> tuple[dict[str, Any] | None, str | None]:
@@ -35,7 +35,7 @@ def home(request):
 
 
 def monitor(request):
-    services = [ui_health(), *check_all()]
+    services = [ui_health(), *service_health()]
     # /llm/status probes every Provider (5 s timeout each, in parallel).
     with httpx.Client(timeout=15.0) as client:
         llm_payload, llm_error = _fetch_json(client, "/llm/status")

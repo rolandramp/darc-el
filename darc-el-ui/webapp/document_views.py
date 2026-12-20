@@ -24,7 +24,7 @@ from django.http import HttpResponse
 from django.shortcuts import redirect, render
 
 from webapp.analysis_views import _call, _error_detail, _url
-from webapp.health import ServiceHealth, check_all, configured_checks
+from webapp.health import ServiceHealth, service_health
 from webapp.model_parameters import OCR_OVERRIDES, override_fields, overrides
 from webapp.readiness import EXTRACTION_BADGES, INDEXING_BADGES, INDEXING_LABELS
 
@@ -55,12 +55,21 @@ def _doi_path(doi: str) -> str:
 # -- services the actions need -------------------------------------------
 
 
+# The services the actions need, by Service Health row name.
+NEEDED_SERVICES = {
+    "OCR Server (llama.cpp)": "ocr",
+    "Embedding Server (llama.cpp)": "embed",
+    "Neo4j Knowledge Graph": "neo4j",
+}
+
+
 def _service_health() -> dict[str, ServiceHealth]:
-    """Health of the services that Text Extraction (OCR) and Indexing need, by settings key."""
-    urls = settings.SERVICE_HEALTH_URLS
-    wanted = {urls["ocr"]: "ocr", urls["embed"]: "embed", urls["neo4j"]: "neo4j"}
-    checks = [check for check in configured_checks() if check.url in wanted]
-    return {wanted[result.url]: result for result in check_all(checks)}
+    """Health of the services that Text Extraction (OCR) and Indexing need, as the backend reports it."""
+    return {
+        NEEDED_SERVICES[service.name]: service
+        for service in service_health()
+        if service.name in NEEDED_SERVICES
+    }
 
 
 def _unavailable(health: dict[str, ServiceHealth], key: str) -> str | None:

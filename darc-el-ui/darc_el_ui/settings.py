@@ -87,17 +87,5 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 BACKEND_BASE_URL = os.getenv("BACKEND_BASE_URL", "http://localhost:8000").rstrip("/")
 
-# Health endpoints probed by the Monitor page. Defaults use the host ports that
-# docker-compose publishes; the UI container overrides them with service names.
-SERVICE_HEALTH_URLS = {
-    "backend": os.getenv("BACKEND_HEALTH_URL", f"{BACKEND_BASE_URL}/health"),
-    "neo4j": os.getenv("NEO4J_HEALTH_URL", "http://localhost:7474/"),
-    "embed": os.getenv("EMBED_HEALTH_URL", "http://localhost:8201/health"),
-    "llm": os.getenv("LLM_HEALTH_URL", "http://localhost:1235/health"),
-    "ocr": os.getenv("OCR_HEALTH_URL", "http://localhost:8200/health"),
-    "ollama": os.getenv("OLLAMA_HEALTH_URL", "http://localhost:6543/"),
-    "strata": os.getenv("STRATA_HEALTH_URL", "http://localhost:1236/health"),
-    "langfuse": os.getenv("LANGFUSE_HEALTH_URL", "http://localhost:3000/api/public/health"),
-}
 # Opened by the browser, so it stays the host URL even inside compose.
 LANGFUSE_UI_URL = os.getenv("LANGFUSE_UI_URL", "http://localhost:3000")

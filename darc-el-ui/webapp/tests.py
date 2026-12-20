@@ -8,7 +8,7 @@ from django.http import QueryDict
 from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
 
-from webapp import analysis_views, document_views, health, views
+from webapp import analysis_views, document_views, health
 
 RUN = {
     "id": "run1",
@@ -725,273 +725,177 @@ class PipelinePayloadTest(SimpleTestCase):
         json.dumps(payload)
 
 
-class ServiceHealthTest(SimpleTestCase):
-    def transport(self, handler):
-        real_client = httpx.Client
+def fake_backend(handler):
+    """Every httpx.Client the UI opens answers through handler."""
+    real_client = httpx.Client
 
-        def client(timeout=None):
-            return real_client(transport=httpx.MockTransport(handler), timeout=timeout)
+    def client(timeout=None):
+        return real_client(transport=httpx.MockTransport(handler), timeout=timeout)
 
-        target = patch.object(health.httpx, "Client", client)
-        target.start()
-        self.addCleanup(target.stop)
+    return patch.object(httpx, "Client", client)
 
-    def langfuse_check(self):
-        return self.check_named("Langfuse (tracing)")
 
-    def test_classifies_each_service(self):
-        checks = [
-            health.ServiceCheck("Up", "http://up/health"),
-            health.ServiceCheck("Loading", "http://loading/health", profile="gpu"),
-            health.ServiceCheck("Down", "http://down/health"),
-            health.ServiceCheck("Gone", "http://gone/health"),
-            health.ServiceCheck("Optional", "http://optional/health", profile="ocr"),
-        ]
+def backend_row(name, state="up", profile=None, detail="HTTP 200", version=None, url="http://svc/health"):
+    return {"name": name, "url": url, "profile": profile, "state": state, "detail": detail, "version": version}
 
-        def handler(request):
-            host = request.url.host
-            if host == "up":
-                return httpx.Response(200, json={"status": "ok"})
-            if host == "loading":
-                return httpx.Response(503, json={"error": {"code": 503, "message": "Loading model"}})
-            if host == "down":
-                return httpx.Response(500, text="boom")
-            raise httpx.ConnectError("refused", request=request)
 
-        self.transport(handler)
-        results = {r.name: r for r in health.check_all(checks)}
-        self.assertEqual(results["Up"].state, "up")
-        self.assertEqual(results["Up"].badge, "status-ok")
-        self.assertEqual(results["Loading"].state, "loading")
-        self.assertEqual(results["Loading"].detail, "Loading model")
-        self.assertEqual(results["Down"].state, "down")
-        self.assertIn("boom", results["Down"].detail)
-        self.assertEqual(results["Gone"].state, "unreachable")
-        self.assertEqual(results["Gone"].badge, "status-fail")
-        self.assertEqual(results["Optional"].state, "not running")
-        self.assertIn("--profile ocr", results["Optional"].detail)
+def backend_answers(services=None, llm_status=None, fail=None):
+    """A backend whose /services/health and /llm/status answer with these payloads; fail,
+    given, answers /services/health instead. Any other request is the UI probing itself."""
+    if services is None:
+        services = [backend_row(name, profile=profile) for name, profile in health.BACKEND_SERVICES]
 
-    def test_langfuse_is_an_optional_service(self):
-        langfuse = self.langfuse_check()
-        self.assertEqual(langfuse.name, "Langfuse (tracing)")
-        self.assertEqual(langfuse.url, settings.SERVICE_HEALTH_URLS["langfuse"])
-        self.assertEqual(langfuse.profile, "langfuse")
+    def handler(request):
+        if request.url.path == "/services/health":
+            if fail is not None:
+                return fail(request)
+            return httpx.Response(200, json={"services": services})
+        if request.url.path == "/llm/status":
+            return httpx.Response(200, json=llm_status or {"providers": {}, "models": {}})
+        raise AssertionError(f"UI probed {request.url} itself")
 
-    def test_healthy_langfuse_is_up_with_its_version(self):
-        self.transport(lambda request: httpx.Response(200, json={"status": "OK", "version": "3.2.1"}))
-        [result] = health.check_all([self.langfuse_check()])
-        self.assertEqual(result.state, "up")
-        self.assertEqual(result.version, "3.2.1")
+    return handler
 
-    def check_named(self, name):
-        return next(c for c in health.configured_checks() if c.name == name)
 
-    def test_stopped_chat_llm_names_the_llamacpp_compose_profile(self):
-        def refuse(request):
-            raise httpx.ConnectError("refused", request=request)
+BACKEND_SERVICES = [
+    backend_row("Backend API", detail="Serving this request", version="9.8.7", url=None),
+    backend_row("Neo4j Knowledge Graph", version="5.26.0"),
+    backend_row("Embedding Server (llama.cpp)", state="unreachable", detail="refused"),
+    backend_row("Chat LLM (llama.cpp)", state="loading", profile="llamacpp", detail="Loading model"),
+    backend_row("OCR Server (llama.cpp)", profile="ocr", version="b6123"),
+    backend_row("Ollama", state="not running", profile="ollama", detail="Optional; start with --profile ollama"),
+    backend_row("Chat LLM (Strata)", profile="strata"),
+    backend_row("Langfuse (tracing)", profile="langfuse", version="3.2.1"),
+]
 
-        self.transport(refuse)
-        [result] = health.check_all([self.check_named("Chat LLM (llama.cpp)")])
-        self.assertEqual(result.state, "not running")
-        self.assertEqual(result.detail, "Optional; start with --profile llamacpp")
 
-    def test_neo4j_reports_its_version_from_the_discovery_document(self):
-        self.transport(
-            lambda request: httpx.Response(200, json={"neo4j_version": "5.26.0", "neo4j_edition": "community"})
+class MonitorServiceHealthTest(SimpleTestCase):
+    """The Monitor page shows what the backend's GET /services/health returns."""
+
+    def monitor_page(self, services=BACKEND_SERVICES, fail=None):
+        with fake_backend(backend_answers(services, fail=fail)):
+            return self.client.get(reverse("monitor"))
+
+    def test_shows_the_backends_rows_and_the_ui_row(self):
+        response = self.monitor_page()
+        services = response.context["services"]
+        self.assertEqual(
+            [s.name for s in services],
+            ["DARC-EL UI", *[row["name"] for row in BACKEND_SERVICES]],
         )
-        [result] = health.check_all([self.check_named("Neo4j Knowledge Graph")])
-        self.assertEqual(result.state, "up")
-        self.assertEqual(result.version, "5.26.0")
+        rows = {s.name: s for s in services}
+        self.assertEqual(rows["Neo4j Knowledge Graph"].version, "5.26.0")
+        self.assertEqual(rows["Chat LLM (llama.cpp)"].badge, "status-warn")
+        self.assertEqual(rows["Embedding Server (llama.cpp)"].badge, "status-fail")
+        self.assertContains(response, "profile: llamacpp")
+        self.assertContains(response, "Optional; start with --profile ollama")
+        # UI, Backend API, Neo4j, OCR, Strata, Langfuse
+        self.assertContains(response, "6 / 9 up")
 
-    def test_llamacpp_servers_report_build_info_from_props(self):
-        names = ["Embedding Server (llama.cpp)", "Chat LLM (llama.cpp)", "OCR Server (llama.cpp)"]
-        checks = [self.check_named(name) for name in names]
-        builds = {
-            str(httpx.URL(check.url).copy_with(path="/props")): f"b6123-{i}" for i, check in enumerate(checks)
-        }
-
-        def handler(request):
-            if str(request.url) in builds:
-                return httpx.Response(200, json={"build_info": builds[str(request.url)]})
-            return httpx.Response(200, json={"status": "ok"})
-
-        self.transport(handler)
-        results = health.check_all(checks)
-        self.assertEqual([r.state for r in results], ["up"] * 3)
-        self.assertEqual([r.version for r in results], ["b6123-0", "b6123-1", "b6123-2"])
-
-    def test_ollama_reports_its_version_from_api_version(self):
-        def handler(request):
-            if request.url.path == "/api/version":
-                return httpx.Response(200, json={"version": "0.12.3"})
-            return httpx.Response(200, text="Ollama is running")
-
-        self.transport(handler)
-        [result] = health.check_all([self.check_named("Ollama")])
-        self.assertEqual(result.state, "up")
-        self.assertEqual(result.version, "0.12.3")
-
-    def test_ollama_version_url_resolves_against_a_base_url_without_slash(self):
-        def handler(request):
-            if str(request.url) == "http://ollama:11434/api/version":
-                return httpx.Response(200, json={"version": "0.12.3"})
-            return httpx.Response(200, text="Ollama is running")
-
-        self.transport(handler)
-        with override_settings(
-            SERVICE_HEALTH_URLS={**settings.SERVICE_HEALTH_URLS, "ollama": "http://ollama:11434"}
-        ):
-            [result] = health.check_all([self.check_named("Ollama")])
-        self.assertEqual(result.version, "0.12.3")
-
-    def test_failing_props_request_leaves_llamacpp_up_without_version(self):
-        def handler(request):
-            if request.url.path == "/props":
-                return httpx.Response(500, text="boom")
-            return httpx.Response(200, json={"status": "ok"})
-
-        self.transport(handler)
-        [result] = health.check_all([self.check_named("Embedding Server (llama.cpp)")])
-        self.assertEqual(result.state, "up")
-        self.assertEqual(result.detail, "HTTP 200")
-        self.assertIsNone(result.version)
-
-    def test_failing_version_request_leaves_service_up_without_version(self):
-        failures = {
-            "connection error": None,
-            "non-2xx": httpx.Response(404, text="not found"),
-            "bad json": httpx.Response(200, text="<html>"),
-            "missing field": httpx.Response(200, json={"other": "x"}),
-        }
-        current = {}
-
-        def handler(request):
-            if request.url.path == "/api/version":
-                if current["response"] is None:
-                    raise httpx.ConnectError("refused", request=request)
-                return current["response"]
-            return httpx.Response(200, text="Ollama is running")
-
-        self.transport(handler)
-        for label, version_response in failures.items():
-            with self.subTest(label):
-                current["response"] = version_response
-                [result] = health.check_all([self.check_named("Ollama")])
-                self.assertEqual(result.state, "up")
-                self.assertEqual(result.detail, "HTTP 200")
-                self.assertIsNone(result.version)
-
-    def test_no_version_request_unless_service_is_up(self):
-        def loading(request):
-            return httpx.Response(503, json={"error": {"code": 503, "message": "Loading model"}})
-
-        def down(request):
-            return httpx.Response(500, text="boom")
-
+    def test_backend_unreachable_leaves_the_other_services_unknown(self):
         def refused(request):
-            raise httpx.ConnectError("refused", request=request)
+            raise httpx.ConnectError("Connection refused", request=request)
 
         def timeout(request):
-            raise httpx.ReadTimeout("slow", request=request)
+            raise httpx.ReadTimeout("timed out", request=request)
 
-        cases = [
-            ("loading", loading, "Chat LLM (llama.cpp)"),
-            ("down", down, "Ollama"),
-            ("not running", refused, "Ollama"),
-            ("unreachable", refused, "Embedding Server (llama.cpp)"),
-            ("unreachable", timeout, "OCR Server (llama.cpp)"),
-        ]
-        current = {}
-        paths = []
+        failures = {
+            "connection error": (refused, "Connection refused"),
+            "timeout": (timeout, "timed out"),
+            "non-2xx": (lambda request: httpx.Response(502, text="bad gateway"), "502"),
+            "bad json": (lambda request: httpx.Response(200, text="<html>"), None),
+            "wrong shape": (lambda request: httpx.Response(200, json={"rows": []}), None),
+        }
+        for label, (fail, error) in failures.items():
+            with self.subTest(label):
+                response = self.monitor_page(fail=fail)
+                rows = {s.name: s for s in response.context["services"]}
+                self.assertEqual(len(rows), 9)
+                self.assertEqual(rows["DARC-EL UI"].state, "up")
+                backend = rows["Backend API"]
+                self.assertEqual(backend.state, "unreachable")
+                self.assertEqual(backend.badge, "status-fail")
+                self.assertTrue(backend.detail)
+                if error:
+                    self.assertIn(error, backend.detail)
+                others = [s for s in rows.values() if s.name not in ("DARC-EL UI", "Backend API")]
+                self.assertEqual(len(others), 7)
+                for other in others:
+                    self.assertEqual(
+                        (other.state, other.detail, other.version, other.badge),
+                        ("unknown", "Backend unreachable", None, "status-warn"),
+                    )
+                self.assertEqual(rows["Ollama"].profile, "ollama")
+                self.assertContains(response, "1 / 9 up")
 
-        def handler(request):
-            paths.append(request.url.path)
-            return current["respond"](request)
 
-        self.transport(handler)
-        for state, respond, name in cases:
-            with self.subTest(state=state, service=name):
-                current["respond"] = respond
-                paths.clear()
-                [result] = health.check_all([self.check_named(name)])
-                self.assertEqual(result.state, state)
-                self.assertIsNone(result.version)
-                self.assertEqual(len(paths), 1)
+class DocumentServiceHealthTest(SimpleTestCase):
+    """The Documents page blocks its actions on the backend's Service Health rows."""
 
-    def test_strata_reports_no_version(self):
-        self.transport(lambda request: httpx.Response(200, json={"status": "ok", "version": "1.0"}))
-        [result] = health.check_all([self.check_named("Chat LLM (Strata)")])
-        self.assertEqual(result.state, "up")
-        self.assertIsNone(result.version)
+    def service_health(self, fail=None):
+        with fake_backend(backend_answers(BACKEND_SERVICES, fail=fail)):
+            return document_views._service_health()
 
-    def test_langfuse_without_its_profile_is_not_running(self):
+    def test_takes_ocr_embedding_and_neo4j_rows_by_name(self):
+        result = self.service_health()
+        self.assertEqual(
+            {key: service.name for key, service in result.items()},
+            {
+                "ocr": "OCR Server (llama.cpp)",
+                "embed": "Embedding Server (llama.cpp)",
+                "neo4j": "Neo4j Knowledge Graph",
+            },
+        )
+        self.assertIsNone(document_views._unavailable(result, "ocr"))
+        self.assertEqual(
+            document_views._unavailable(result, "embed"),
+            "Embedding Server (llama.cpp) is unreachable: refused",
+        )
+
+    def test_backend_unreachable_blocks_extraction_and_indexing(self):
         def refused(request):
             raise httpx.ConnectError("refused", request=request)
 
-        self.transport(refused)
-        [result] = health.check_all([self.langfuse_check()])
-        self.assertEqual(result.state, "not running")
-        self.assertEqual(result.badge, "status-warn")
-        self.assertIn("--profile langfuse", result.detail)
+        result = self.service_health(fail=refused)
+        for key in ("ocr", "embed", "neo4j"):
+            self.assertIn("is unknown: Backend unreachable", document_views._unavailable(result, key))
+
+
+class MonitorPageTest(SimpleTestCase):
+    def monitor_page(self, handler):
+        with fake_backend(handler):
+            return self.client.get(reverse("monitor"))
 
     def test_monitor_page_links_to_langfuse_ui(self):
-        self.transport(lambda request: httpx.Response(200, json={"status": "ok"}))
-        with (
-            override_settings(LANGFUSE_UI_URL="http://langfuse.example:3000"),
-            patch.object(views.httpx, "Client", health.httpx.Client),
-        ):
-            response = self.client.get(reverse("monitor"))
+        with override_settings(LANGFUSE_UI_URL="http://langfuse.example:3000"):
+            response = self.monitor_page(backend_answers())
         self.assertContains(
             response,
             '<a href="http://langfuse.example:3000" target="_blank" rel="noopener">Open Langfuse</a>',
             html=True,
         )
 
-    def test_monitor_page_lists_all_services(self):
-        def handler(request):
-            if request.url.path == "/llm/status":
-                return httpx.Response(200, json={"providers": {}, "models": {}})
-            if request.url.port == 8201:
-                raise httpx.ConnectError("refused", request=request)
-            return httpx.Response(200, json={"status": "ok"})
-
-        self.transport(handler)
-        with patch.object(views.httpx, "Client", health.httpx.Client):
-            response = self.client.get(reverse("monitor"))
-        for check in health.configured_checks():
-            self.assertContains(response, check.name)
-        self.assertContains(response, "8 / 9 up")
-        self.assertContains(response, "unreachable")
-
 
 class VersionDisplayTest(SimpleTestCase):
-    transport = ServiceHealthTest.transport
-
-    def monitor_page(self, handler):
-        self.transport(handler)
-        with patch.object(views.httpx, "Client", health.httpx.Client):
-            return self.client.get(reverse("monitor"))
+    monitor_page = MonitorPageTest.monitor_page
 
     def test_ui_row_is_up_with_ui_version(self):
-        response = self.monitor_page(lambda request: httpx.Response(200, json={"status": "ok"}))
+        response = self.monitor_page(backend_answers())
         ui = next(s for s in response.context["services"] if s.name == health.ui_health().name)
         self.assertEqual((ui.state, ui.badge, ui.version), ("up", "status-ok", settings.UI_VERSION))
         self.assertRegex(settings.UI_VERSION, r"^\d+\.\d+\.\d+")
         self.assertContains(response, "9 / 9 up")
 
     def test_versions_appear_only_in_the_service_table(self):
-        def handler(request):
-            if request.url.path == "/health" and request.url.port == 8000:
-                return httpx.Response(200, json={"status": "ok", "version": "9.8.7"})
-            return httpx.Response(200, json={"status": "ok"})
-
-        response = self.monitor_page(handler)
+        services = [backend_row(name, profile=profile) for name, profile in health.BACKEND_SERVICES]
+        services[0] = backend_row("Backend API", version="9.8.7", url=None)
+        response = self.monitor_page(backend_answers(services))
         self.assertNotContains(response, "UI version")
         self.assertNotContains(response, "Backend version")
         self.assertContains(response, "9.8.7", count=1)
         self.assertContains(response, settings.UI_VERSION, count=1)
 
-    def test_ui_row_stays_up_when_every_probe_fails(self):
+    def test_ui_row_stays_up_when_the_backend_is_unreachable(self):
         def handler(request):
             raise httpx.ConnectError("refused", request=request)
 
@@ -1850,17 +1754,10 @@ class ModelsPageTest(SimpleTestCase):
 
 
 class MonitorModelRegistryTest(SimpleTestCase):
-    transport = ServiceHealthTest.transport
+    monitor_page = MonitorPageTest.monitor_page
 
     def test_monitor_shows_provider_status_and_links_to_models(self):
-        def handler(request):
-            if request.url.path == "/llm/status":
-                return httpx.Response(200, json=LLM_STATUS)
-            return httpx.Response(200, json={"status": "ok"})
-
-        self.transport(handler)
-        with patch.object(views.httpx, "Client", health.httpx.Client):
-            response = self.client.get(reverse("monitor"))
+        response = self.monitor_page(backend_answers(llm_status=LLM_STATUS))
         self.assertContains(response, "not configured")
         self.assertContains(response, "set CLOUD_KEY")
         self.assertContains(response, reverse("models"))

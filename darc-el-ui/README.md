@@ -35,10 +35,10 @@ docker compose up -d --build --force-recreate darc-el-ui
 
 ## UI Environment Variables
 
-- `BACKEND_BASE_URL`: Base URL for the backend API consumed by the UI.
+- `BACKEND_BASE_URL`: Base URL for the backend API consumed by the UI, Service Health included.
 - `DJANGO_DEBUG`: Enables debug mode when set to `true` (default in compose).
 - `DJANGO_ALLOWED_HOSTS`: Comma-separated allowed hosts (defaults to `*` in local settings).
-- `BACKEND_HEALTH_URL`, `NEO4J_HEALTH_URL`, `EMBED_HEALTH_URL`, `LLM_HEALTH_URL`, `OCR_HEALTH_URL`, `OLLAMA_HEALTH_URL`: Endpoints the Monitor page probes. They default to the host ports compose publishes (`localhost:8000`, `7474`, `8201`, `1235`, `8200`, `6543`); `docker-compose.yml` sets them to the service names for the UI container.
+- The Monitor page shows the backend's `GET /services/health`; the `*_HEALTH_URL` variables it probes are set on the backend, not the UI.
 
 ## Service Access
 
