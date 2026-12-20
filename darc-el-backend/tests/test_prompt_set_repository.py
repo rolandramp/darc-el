@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import yaml
-from analysis.prompt_sets import PromptSetConflict
+from analysis.prompt_sets import SEED_NOTE, PromptSetConflict
 from analysis.prompt_store import Neo4jPromptSetRepository, reset_seeded
 from infra.errors import NotFound, ServiceUnavailable
 from infra.neo4j import Neo4jConnection
@@ -25,7 +25,6 @@ STABILITY = Property.STABILITY
 
 # The seed files the image ships (COPY config).
 CONFIG_PROMPTS = Path(__file__).resolve().parents[2] / "config" / "prompts"
-SEED_NOTE = "seeded from config/prompts"
 
 
 def text(**overrides) -> str:

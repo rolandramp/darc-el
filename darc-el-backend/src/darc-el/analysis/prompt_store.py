@@ -25,14 +25,13 @@ from vocabulary import Property
 
 from .prompt_sets import (
     PromptSet,
+    PromptSetNotFound,
     PromptSetVersion,
     SaveResult,
     check_base_version,
     new_version,
-    not_found,
     parse_prompt_set,
     prepare_save,
-    prepare_saves,
     read_seed,
 )
 
@@ -196,7 +195,7 @@ class Neo4jPromptSetRepository:
             property=prop.value,
         )
         if not rows:
-            raise not_found(prop)
+            raise PromptSetNotFound(prop)
         return node_to_version(rows[0]["v"])
 
     def history(self, prop: Property) -> list[PromptSetVersion]:
@@ -215,7 +214,7 @@ class Neo4jPromptSetRepository:
             number=number,
         )
         if not rows:
-            raise not_found(prop, number)
+            raise PromptSetNotFound(prop, number)
         return node_to_version(rows[0]["v"])
 
     def save(
@@ -238,7 +237,8 @@ class Neo4jPromptSetRepository:
     def save_many(
         self, texts: Mapping[Property, str], *, note: str | None = None
     ) -> list[SaveResult]:
-        prepared = prepare_saves(texts)
+        # Every text is checked before anything is written.
+        prepared = {prop: prepare_save(prop, text) for prop, text in texts.items()}
         self.ensure_seeded()
 
         def write(tx: Any) -> list[SaveResult]:

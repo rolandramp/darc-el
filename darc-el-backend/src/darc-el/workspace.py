@@ -23,6 +23,7 @@ from analysis import (
     PropertyAsker,
     excluded_dois,
 )
+from analysis.prompt_store import SEED_DIR
 from benchmark import BenchmarkService
 from corpus import (
     EXTRACTION_OUTPUT_ROOT_ENV,
@@ -172,13 +173,14 @@ class Storage(Protocol):
 class Neo4jStorage:
     """Neo4j. `connection` builds the connection from the Workspace's DOI overrides; it
     raises ValueError without a password. `prompt_seed_dir` is the folder the Prompt Set
-    repository seeds a Property without a version from (default: the image's config/prompts)."""
+    repository seeds a Property without a version from (default: the image's config/prompts,
+    `analysis.prompt_store.SEED_DIR`)."""
 
     def __init__(
         self,
         connection: Callable[[dict[str, str]], Neo4jConnection] | None = None,
         *,
-        prompt_seed_dir: Path | None = None,
+        prompt_seed_dir: Path = SEED_DIR,
     ) -> None:
         self._connection = connection
         self._prompt_seed_dir = prompt_seed_dir
@@ -206,10 +208,10 @@ class Neo4jStorage:
 
     def prompt_set_repository(self, doi_overrides: Mapping[str, str]) -> PromptSetRepository:
         from analysis import Neo4jPromptSetRepository
-        from analysis.prompt_store import SEED_DIR
 
-        seed_dir = self._prompt_seed_dir if self._prompt_seed_dir is not None else SEED_DIR
-        return Neo4jPromptSetRepository(self._connect(doi_overrides), seed_dir=seed_dir)
+        return Neo4jPromptSetRepository(
+            self._connect(doi_overrides), seed_dir=self._prompt_seed_dir
+        )
 
 
 class MemoryStorage:
@@ -246,8 +248,9 @@ _UNSET: Any = object()
 
 
 class Workspace:
-    """`prompt_sets` is the Prompt Set repository to use; None (the default) builds one from
-    `storage` on first use, which the Workspace then also closes."""
+    """`prompt_sets` is a Prompt Set repository to borrow: the Workspace uses it and leaves it
+    open. None (the default) builds one from `storage` on first use, which the Workspace owns
+    and closes."""
 
     def __init__(
         self,
@@ -262,7 +265,7 @@ class Workspace:
     ) -> None:
         self.source_root = Path(source_root)
         self.extracted_root = Path(extracted_root)
-        self.prompt_sets_source = prompt_sets
+        self.borrowed_prompt_sets = prompt_sets
         self.ground_truth_source = ground_truth
         self.doi_overrides_source = doi_overrides
         self.models = models
@@ -272,7 +275,7 @@ class Workspace:
         self._renditions = None
         self._analysis_store = None
         self._chunk_store = None
-        self._prompt_sets = None
+        self._owned_prompt_sets = None
 
     @classmethod
     def from_env(cls, llm_client_service: Any) -> Workspace:
@@ -298,7 +301,7 @@ class Workspace:
             "doi_overrides": self.doi_overrides_source,
             "models": self.models,
             "storage": self.storage,
-            "prompt_sets": self.prompt_sets_source,
+            "prompt_sets": self.borrowed_prompt_sets,
         }
         return Workspace(**(inputs | changes))
 
@@ -397,11 +400,11 @@ class Workspace:
         return self._chunk_store
 
     def prompt_set_repository(self) -> PromptSetRepository:
-        if self.prompt_sets_source is not None:
-            return self.prompt_sets_source
-        if self._prompt_sets is None:
-            self._prompt_sets = self.storage.prompt_set_repository(self.doi_overrides)
-        return self._prompt_sets
+        if self.borrowed_prompt_sets is not None:
+            return self.borrowed_prompt_sets
+        if self._owned_prompt_sets is None:
+            self._owned_prompt_sets = self.storage.prompt_set_repository(self.doi_overrides)
+        return self._owned_prompt_sets
 
     # -- Analysis
 
@@ -470,8 +473,9 @@ class Workspace:
     # -- lifetime
 
     def close(self) -> None:
-        """Close the stores this Workspace opened. Safe to call more than once."""
-        for name in ("_analysis_store", "_chunk_store", "_prompt_sets"):
+        """Close the stores this Workspace opened, not a borrowed Prompt Set repository. Safe to
+        call more than once."""
+        for name in ("_analysis_store", "_chunk_store", "_owned_prompt_sets"):
             store = getattr(self, name)
             setattr(self, name, None)
             close = getattr(store, "close", None)

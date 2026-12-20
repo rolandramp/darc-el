@@ -349,11 +349,11 @@ class InMemoryPromptSetRepository:
         return [self.versions[prop][-1] for prop in Property if self.versions.get(prop)]
 
     def latest(self, prop: Any) -> Any:
-        from analysis.prompt_sets import not_found
+        from analysis.prompt_sets import PromptSetNotFound
 
         self.ensure_seeded()
         if not self.versions.get(prop):
-            raise not_found(prop)
+            raise PromptSetNotFound(prop)
         return self.versions[prop][-1]
 
     def history(self, prop: Any) -> list[Any]:
@@ -361,13 +361,13 @@ class InMemoryPromptSetRepository:
         return list(reversed(self.versions.get(prop, [])))
 
     def get(self, prop: Any, number: int) -> Any:
-        from analysis.prompt_sets import not_found
+        from analysis.prompt_sets import PromptSetNotFound
 
         self.ensure_seeded()
         for version in self.versions.get(prop, []):
             if version.number == number:
                 return version
-        raise not_found(prop, number)
+        raise PromptSetNotFound(prop, number)
 
     def save(
         self, prop: Any, text: str, *, base_version: int | None = None, note: str | None = None
@@ -380,9 +380,9 @@ class InMemoryPromptSetRepository:
             return self._write(prop, text, prompt_set, note, base_version)
 
     def save_many(self, texts: Any, *, note: str | None = None) -> list[Any]:
-        from analysis.prompt_sets import prepare_saves
+        from analysis.prompt_sets import prepare_save
 
-        prepared = prepare_saves(texts)
+        prepared = {prop: prepare_save(prop, text) for prop, text in texts.items()}
         self.ensure_seeded()
         with self._lock:
             return [

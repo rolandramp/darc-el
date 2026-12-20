@@ -118,7 +118,13 @@ class PromptSetConflict(Conflict):
 
 
 class PromptSetNotFound(NotFound):
-    """The Property has no Prompt Set, or no version with that number."""
+    """The Property has no Prompt Set, or, given a number, no version with that number."""
+
+    def __init__(self, prop: Property, number: int | None = None) -> None:
+        if number is None:
+            super().__init__(f"no Prompt Set for {prop.value}")
+        else:
+            super().__init__(f"no version {number} of the {prop.value} Prompt Set")
 
 
 # -- versions -------------------------------------------------------------------------------------
@@ -202,11 +208,6 @@ def prepare_save(prop: Property, text: str) -> tuple[str, PromptSet]:
     return text, parse_prompt_set(text, prop)
 
 
-def prepare_saves(texts: Mapping[Property, str]) -> dict[Property, tuple[str, PromptSet]]:
-    """prepare_save for each text; ValueError before anything is written if one is invalid."""
-    return {prop: prepare_save(prop, text) for prop, text in texts.items()}
-
-
 def check_base_version(prop: Property, latest: int | None, base_version: int | None) -> None:
     """Refuse a save based on a version that is no longer the latest."""
     if base_version is not None and base_version != (latest or 0):
@@ -230,12 +231,6 @@ def new_version(
         note=note,
         prompt_set=prompt_set,
     )
-
-
-def not_found(prop: Property, number: int | None = None) -> PromptSetNotFound:
-    if number is None:
-        return PromptSetNotFound(f"no Prompt Set for {prop.value}")
-    return PromptSetNotFound(f"no version {number} of the {prop.value} Prompt Set")
 
 
 # -- seeding ------------------------------------------------------------------------------------
