@@ -489,8 +489,9 @@ def describe_pipeline_event(event: dict) -> str | None:
         line += f"{outcome['status']:7} {outcome['doi']} {outcome['chunk_count']} chunks"
     else:  # analysis: one Finding
         line += f"{outcome['status']:8} {outcome['doi']} {outcome['property']}"
-    if kind != "indexing" and outcome.get("duration_s"):
-        line += f" ({outcome['duration_s']:.0f}s)"
+    # Under a second there is nothing to show: "(0s)" would come and go with the machine's speed.
+    if kind != "indexing" and (seconds := round(outcome.get("duration_s") or 0)):
+        line += f" ({seconds}s)"
     return line + (f"  {outcome['error']}" if outcome.get("error") else "")
 
 
