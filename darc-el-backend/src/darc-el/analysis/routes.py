@@ -15,7 +15,7 @@ from vocabulary import Property
 
 from .export import findings_to_csv
 from .models import AnalysisRun, AnalysisRunRequest
-from .operation import KIND, run_payload, start
+from .operation import KIND, finding_payload, run_payload, start
 from .prompt_archive import (
     MAX_FILE_BYTES,
     MAX_ZIP_BYTES,
@@ -480,7 +480,7 @@ def get_analysis_run_findings(request: Request, run_id: str) -> dict[str, Any]:
         run, findings = _run_with_findings(workspace.analysis_store(), run_id)
     return {
         "run": run_payload(run, with_outcomes=False),
-        "findings": [finding.model_dump(mode="json") for finding in findings],
+        "findings": [finding_payload(finding) for finding in findings],
         "count": len(findings),
     }
 

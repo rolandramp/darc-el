@@ -11,6 +11,7 @@ import sys
 import tempfile
 import types
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -69,8 +70,10 @@ class FakeLangfuse:
     def start_as_current_observation(self, *, name, as_type="span"):
         self.calls.append(f"open {as_type} {name}")
         self.parents.append(trace.get_current_span().get_span_context())
+        # The SDK's observation carries the id of the Trace it belongs to.
+        observation = types.SimpleNamespace(trace_id=f"trace{len(self.parents)}")
         try:
-            yield
+            yield observation
         except BaseException as error:
             self.calls.append(f"close {name} after {type(error).__name__}")
             raise
@@ -80,6 +83,18 @@ class FakeLangfuse:
         self.calls.append("shutdown")
         if self.shutdown_error is not None:
             raise self.shutdown_error
+
+    # Pages of observations `iter_observation_pages` yields, and an error it raises after them.
+    observation_pages: list[list[types.SimpleNamespace]] = []
+    observations_error: Exception | None = None
+
+    def iter_observation_pages(self, **query):
+        self.calls.append("iter_observation_pages")
+        self.query = query
+        for page in self.observation_pages:
+            yield types.SimpleNamespace(data=page)
+        if self.observations_error is not None:
+            raise self.observations_error
 
 
 PROPAGATED: list[dict] = []
@@ -108,7 +123,12 @@ def fake_sdk(langfuse_class: type = FakeLangfuse) -> dict[str, types.ModuleType]
 class TracingTestCase(unittest.TestCase):
     def setUp(self):
         # Each test starts with no Langfuse client set up.
-        for name in ("_langfuse", "_setup_failed", "_scope_failure_logged"):
+        for name in (
+            "_langfuse",
+            "_setup_failed",
+            "_scope_failure_logged",
+            "_openai_failure_logged",
+        ):
             patcher = patch.object(tracing, name, None if name == "_langfuse" else False)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -142,6 +162,9 @@ class DisabledTracingTest(DisabledTracingTestCase):
         self.assertIs(type(client), openai.OpenAI)
         self.assertEqual(str(client.base_url), "http://local:8080/v1/")
 
+    def test_calls_are_not_traced_and_langfuse_is_never_loaded(self):
+        self.assertFalse(tracing.calls_are_traced())
+
     def test_start_and_stop_do_nothing(self):
         with self.assertNoLogs("infra.tracing"):
             tracing.start_tracing()
@@ -159,6 +182,8 @@ class EnabledTracingTestCase(TracingTestCase):
         FakeLangfuse.instances = []
         FakeLangfuse.auth_result = True
         FakeLangfuse.shutdown_error = None
+        FakeLangfuse.observation_pages = []
+        FakeLangfuse.observations_error = None
         modules = patch.dict(sys.modules, fake_sdk(self.langfuse_class))
         modules.start()
         self.addCleanup(modules.stop)
@@ -172,6 +197,9 @@ class EnabledTracingTest(EnabledTracingTestCase):
         client = tracing.openai_client("http://local:8080/v1", "key", traced=True)
         self.assertIsInstance(client, TracedOpenAI)
         self.assertEqual((str(client.base_url), client.api_key), ("http://local:8080/v1/", "key"))
+
+    def test_calls_are_traced(self):
+        self.assertTrue(tracing.calls_are_traced())
 
     def test_an_untraced_client_is_plain_openai(self):
         client = tracing.openai_client("http://local:8080/v1", "key", traced=False)
@@ -191,6 +219,24 @@ class EnabledTracingTest(EnabledTracingTestCase):
         self.assertTrue(export(FakeSpan("generation")))
 
 
+class MissingOpenAiIntegrationTest(EnabledTracingTestCase):
+    """The Langfuse client is set up, but its OpenAI client can't be loaded."""
+
+    def setUp(self):
+        super().setUp()
+        modules = patch.dict(sys.modules, {"langfuse.openai": None})
+        modules.start()
+        self.addCleanup(modules.stop)
+
+    def test_calls_are_not_traced(self):
+        with self.assertLogs("infra.tracing", "WARNING") as logs:
+            self.assertFalse(tracing.calls_are_traced())
+            self.assertFalse(tracing.calls_are_traced())
+        self.assertEqual(len(logs.records), 1)
+        with tracing.trace_scope("analysis") as trace_id:
+            self.assertIsNone(trace_id)  # a Trace no call could reach is never opened
+
+
 class BrokenLangfuse(FakeLangfuse):
     def __init__(self, **kwargs):
         raise RuntimeError("cannot set up")
@@ -203,6 +249,10 @@ class BrokenSdkTest(EnabledTracingTestCase):
         with self.assertLogs("infra.tracing", "WARNING"):
             client = tracing.openai_client("http://a/v1", "key", traced=True)
         self.assertIs(type(client), openai.OpenAI)
+
+    def test_calls_are_not_traced(self):
+        with self.assertLogs("infra.tracing", "WARNING"):
+            self.assertFalse(tracing.calls_are_traced())
 
     def test_start_and_stop_still_do_not_raise(self):
         with self.assertLogs("infra.tracing", "WARNING") as logs:
@@ -340,6 +390,151 @@ class TracingEnvFromDotenvTest(unittest.TestCase):
             self.assertFalse(tracing.tracing_enabled())
 
 
+LINK_ENV = {"LANGFUSE_UI_URL": "http://localhost:3000", "LANGFUSE_PROJECT_ID": "proj-1"}
+
+
+class LangfuseLinksTest(unittest.TestCase):
+    def links_with(self, env):
+        with without_langfuse_env(), patch.dict(os.environ, env):
+            return tracing.session_url("abc123"), tracing.trace_url("t1")
+
+    def test_both_links_point_into_the_project(self):
+        self.assertEqual(
+            self.links_with(LINK_ENV),
+            (
+                "http://localhost:3000/project/proj-1/sessions/abc123",
+                "http://localhost:3000/project/proj-1/traces/t1",
+            ),
+        )
+
+    def test_the_ui_url_falls_back_to_the_base_url(self):
+        env = {"LANGFUSE_BASE_URL": "http://langfuse.host:3000", "LANGFUSE_PROJECT_ID": "proj-1"}
+        self.assertEqual(
+            self.links_with(env),
+            (
+                "http://langfuse.host:3000/project/proj-1/sessions/abc123",
+                "http://langfuse.host:3000/project/proj-1/traces/t1",
+            ),
+        )
+
+    def test_no_link_without_a_ui_url_or_base_url(self):
+        self.assertEqual(self.links_with({"LANGFUSE_PROJECT_ID": "proj-1"}), (None, None))
+
+    def test_no_link_without_a_project_id(self):
+        env = {"LANGFUSE_UI_URL": "http://localhost:3000", "LANGFUSE_BASE_URL": "http://b:3000"}
+        self.assertEqual(self.links_with(env), (None, None))
+
+    def test_links_ignore_the_tracing_keys(self):
+        self.assertEqual(self.links_with(LINK_ENV), self.links_with({**ENV, **LINK_ENV}))
+        self.assertIsNotNone(self.links_with(LINK_ENV)[0])
+
+    def test_a_trailing_slash_is_ignored_and_ids_are_url_encoded(self):
+        env = {**LINK_ENV, "LANGFUSE_UI_URL": "http://localhost:3000/"}
+        with without_langfuse_env(), patch.dict(os.environ, env):
+            self.assertEqual(
+                tracing.session_url("run 1/a?b"),
+                "http://localhost:3000/project/proj-1/sessions/run%201%2Fa%3Fb",
+            )
+            self.assertEqual(
+                tracing.trace_url("t#1"), "http://localhost:3000/project/proj-1/traces/t%231"
+            )
+
+    def test_the_link_variables_come_from_dotenv_too(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        dotenv = Path(temp.name) / ".env"
+        dotenv.write_text(
+            "LANGFUSE_UI_URL=http://ui-from-file:3000\nLANGFUSE_PROJECT_ID=proj-file\n",
+            encoding="utf-8",
+        )
+        with without_langfuse_env():
+            tracing.load_tracing_env(dotenv)
+            self.assertEqual(
+                tracing.session_url("abc123"),
+                "http://ui-from-file:3000/project/proj-file/sessions/abc123",
+            )
+            self.assertFalse(tracing.tracing_enabled())
+
+
+def observation(trace_id, doi, minute=0, name="analysis"):
+    """A root observation as Langfuse lists it: the Trace's metadata is on it."""
+    return types.SimpleNamespace(
+        trace_id=trace_id,
+        name=name,
+        start_time=datetime(2026, 1, 1, 12, minute, tzinfo=timezone.utc),
+        metadata=None if doi is None else {"doi": doi, "run_id": "run1"},
+    )
+
+
+class DisabledTraceLookupTest(DisabledTracingTestCase):
+    def test_langfuse_cannot_be_asked_without_the_keys(self):
+        for ask in (
+            tracing.check_reachable,
+            lambda: tracing.session_traces("run1", "analysis", "doi"),
+        ):
+            with self.subTest(ask=ask), self.assertRaises(tracing.TracingUnavailable) as caught:
+                ask()
+            self.assertIn("LANGFUSE_PUBLIC_KEY", str(caught.exception))
+
+
+class BrokenSdkTraceLookupTest(EnabledTracingTestCase):
+    langfuse_class = BrokenLangfuse
+
+    def test_langfuse_cannot_be_asked_when_its_client_cannot_be_set_up(self):
+        with self.assertLogs("infra.tracing", "WARNING"):
+            with self.assertRaises(tracing.TracingUnavailable):
+                tracing.check_reachable()
+        with self.assertRaises(tracing.TracingUnavailable):
+            tracing.session_traces("run1", "analysis", "doi")
+
+
+class TraceLookupTest(EnabledTracingTestCase):
+    def test_langfuse_is_reachable_when_it_accepts_the_keys(self):
+        tracing.check_reachable()
+        self.assertEqual(FakeLangfuse.instances[0].calls, ["auth_check"])
+
+    def test_langfuse_is_unavailable_when_it_refuses_the_keys_or_does_not_answer(self):
+        for result in (False, ConnectionError("refused")):
+            with self.subTest(result=result):
+                FakeLangfuse.auth_result = result
+                with self.assertRaises(tracing.TracingUnavailable) as caught:
+                    tracing.check_reachable()
+                self.assertIn(ENV["LANGFUSE_BASE_URL"], str(caught.exception))
+
+    def test_the_traces_of_a_session_are_its_named_root_observations_over_every_page(self):
+        FakeLangfuse.observation_pages = [
+            [observation("t1", "10.1/a", minute=1), observation("t2", "10.1/b", minute=2)],
+            [],  # a page can be empty before the end
+            [observation("t3", None, minute=3), observation("t1", "10.1/a", minute=1)],
+        ]
+
+        traces = tracing.session_traces("run1", "analysis", "doi")
+
+        def at(minute):
+            return datetime(2026, 1, 1, 12, minute, tzinfo=timezone.utc)
+
+        self.assertEqual(
+            traces,
+            [
+                tracing.TraceRef("t1", "analysis", at(1), metadata_value="10.1/a"),
+                tracing.TraceRef("t2", "analysis", at(2), metadata_value="10.1/b"),
+                tracing.TraceRef("t3", "analysis", at(3), metadata_value=None),
+            ],
+        )
+        query = FakeLangfuse.instances[0].query
+        self.assertEqual(
+            {name: query.get(name) for name in ("session_id", "name", "is_root_observation")},
+            {"session_id": "run1", "name": "analysis", "is_root_observation": True},
+        )
+        self.assertIn("metadata", query["fields"])
+
+    def test_a_failure_while_listing_is_unavailable(self):
+        FakeLangfuse.observation_pages = [[observation("t1", "10.1/a")]]
+        FakeLangfuse.observations_error = ConnectionError("reset")
+        with self.assertRaises(tracing.TracingUnavailable):
+            tracing.session_traces("run1", "analysis", "doi")
+
+
 class TracingActiveTest(EnabledTracingTestCase):
     def test_tracing_starts_before_and_stops_after_even_when_the_body_fails(self):
         with self.assertRaises(KeyError), tracing.tracing_active():
@@ -360,8 +555,28 @@ class DisabledTraceScopeTest(DisabledTracingTestCase):
         with self.assertRaises(KeyError), tracing.trace_scope("analysis"):
             raise KeyError("work failed")
 
+    def test_a_scope_yields_no_trace_id(self):
+        with tracing.trace_scope("analysis", session_id="run1") as trace_id:
+            self.assertIsNone(trace_id)
+
 
 class TraceScopeTest(EnabledTracingTestCase):
+    def test_a_scope_yields_the_id_of_the_trace_it_opened(self):
+        ids = []
+        for doi in ("a", "b"):
+            with tracing.trace_scope("analysis", metadata={"doi": doi}) as trace_id:
+                ids.append(trace_id)
+        self.assertEqual(ids, ["trace1", "trace2"])
+
+    def test_a_scope_that_failed_to_open_yields_no_trace_id(self):
+        def broken(**_):
+            raise RuntimeError("bad attribute")
+
+        sys.modules["langfuse"].propagate_attributes = broken
+        with self.assertLogs("infra.tracing", "WARNING"):
+            with tracing.trace_scope("analysis") as trace_id:
+                self.assertIsNone(trace_id)
+
     def test_a_scope_is_one_root_observation_carrying_the_trace_attributes(self):
         with tracing.trace_scope(
             "analysis",
@@ -449,8 +664,8 @@ class TraceScopeTest(EnabledTracingTestCase):
 
     def test_without_a_langfuse_client_a_scope_does_nothing(self):
         with patch.object(tracing, "_setup_failed", True):
-            with tracing.trace_scope("analysis"):
-                pass
+            with tracing.trace_scope("analysis") as trace_id:
+                self.assertIsNone(trace_id)
         self.assertEqual(FakeLangfuse.instances, [])
 
 

@@ -139,8 +139,8 @@ class PipelineOperationTest(PipelineFixture):
 
 
 CLI_OUTPUT = """\
-  [1/2] written ocr:10.1039_D3MH02090H.pdf (0s)
-  [2/2] written ocr:10.1002_adfm.202204086.pdf (0s)
+  [1/2] written ocr:10.1039_D3MH02090H.pdf
+  [2/2] written ocr:10.1002_adfm.202204086.pdf
 == extraction: completed. 2 written, 0 already there, 0 failed.
   [1/2] indexed 10.1039/d3mh02090h 2 chunks
   [2/2] indexed 10.1002/adfm.202204086 1 chunks
@@ -191,6 +191,20 @@ class PipelineCliOutputTest(PipelineFixture):
         self.assertRegex(
             rest, r"\n\npipeline [0-9a-f]{12}: completed\. Report: .*pipeline_[0-9a-f]{12}\.json\n$"
         )
+
+    def test_an_item_shows_its_time_from_one_second_up(self):
+        for duration, suffix in ((None, ""), (0.0, ""), (0.001, ""), (0.4, ""), (12.3, " (12s)")):
+            with self.subTest(duration=duration):
+                outcome = {"status": "written", "method": "ocr", "source": "a.pdf"}
+                line = analyze_cli.describe_pipeline_event(
+                    {
+                        "kind": "extraction",
+                        "done": 1,
+                        "total": 1,
+                        "outcome": {**outcome, "duration_s": duration},
+                    }
+                )
+                self.assertEqual(line, "  [1/1] written ocr:a.pdf" + suffix)
 
 
 if __name__ == "__main__":

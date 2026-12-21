@@ -20,6 +20,10 @@ services:
       # URL is the langfuse-web service, whatever .env says. No depends_on: the
       # backend runs, and the SDK drops traces, when the profile is not started.
       - LANGFUSE_BASE_URL=http://langfuse-web:3000
+      # Langfuse links on the Analysis page: a URL a browser can open (the base
+      # URL above can't be), and the init project the traces go to.
+      - LANGFUSE_UI_URL=${LANGFUSE_UI_URL:-http://localhost:3000}
+      - LANGFUSE_PROJECT_ID=${LANGFUSE_INIT_PROJECT_ID}
       # GET /services/health probes (container ports on the compose network).
       - NEO4J_HEALTH_URL=http://darc-el-neo4j-kg:7474/
       - EMBED_HEALTH_URL=http://darc-el-embed-backend:8080/health

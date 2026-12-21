@@ -225,6 +225,13 @@ class StoredFinding(PropertyFinding):
     pages_failed: int = 0
     duration_s: float = 0.0
     created_at: str = ""
+    trace_id: str | None = Field(
+        default=None,
+        description=(
+            "The Langfuse Trace whose calls produced this Finding; None when untraced, or for "
+            "Findings stored before Trace ids were."
+        ),
+    )
 
 
 # Which Documents a run was asked to cover: the whole Corpus, the Ground Truth
@@ -340,6 +347,13 @@ class AnalysisRun(BaseModel):
     message: str = ""
     started_at: str
     finished_at: str | None = None
+    traced: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the run's model calls were traced in Langfuse: set when the run is "
+            "planned; None for runs stored before it was recorded."
+        ),
+    )
     outcomes: list[FindingOutcome] = Field(default_factory=list)
 
     @property

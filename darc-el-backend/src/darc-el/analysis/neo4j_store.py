@@ -37,6 +37,7 @@ _FINDING_SCALARS = (
     "pages_failed",
     "duration_s",
     "created_at",
+    "trace_id",  # absent on Findings stored before Trace ids: reads as None
 )
 
 
@@ -75,6 +76,7 @@ def run_to_node(run: AnalysisRun) -> dict[str, Any]:
         "message": data["message"],
         "started_at": data["started_at"],
         "finished_at": data["finished_at"],
+        "traced": data["traced"],
         "prompt_versions_json": json.dumps(data["prompt_versions"]),
         "prompt_numbers_json": json.dumps(data["prompt_numbers"]),
         "outcomes_json": json.dumps(data["outcomes"], ensure_ascii=False),
@@ -101,6 +103,7 @@ def node_to_run(node: dict[str, Any]) -> AnalysisRun:
             "message",
             "started_at",
             "finished_at",
+            "traced",
         )
     }
     data["settings"] = data["settings"] or ""  # runs stored before Phase 3
@@ -202,6 +205,23 @@ class Neo4jAnalysisStore:
                     key=key,
                 ).consume()
             )
+
+    def set_finding_trace_id(self, key: str, trace_id: str) -> bool:
+        # A targeted write: save_finding replaces the whole node, this sets one property.
+        with self._session() as session:
+            changed = session.execute_write(
+                lambda tx: tx.run(
+                    """
+                    MATCH (f:PropertyFinding {key: $key})
+                    WHERE f.trace_id IS NULL
+                    SET f.trace_id = $trace_id
+                    RETURN count(f) AS changed
+                    """,
+                    key=key,
+                    trace_id=trace_id,
+                ).single()["changed"]
+            )
+        return changed > 0
 
     def list_runs(self) -> list[AnalysisRun]:
         with self._session() as session:

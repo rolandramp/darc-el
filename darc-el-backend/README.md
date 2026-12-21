@@ -100,6 +100,9 @@ Property Analysis (see [Property Analysis](#property-analysis)):
   stored): the one numbered `version`, or the latest when `version` is left out.
 - `POST /analysis/runs`, `GET /analysis/status`, `POST /analysis/runs/cancel` run an Analysis Run in the background.
 - `GET /analysis/runs`, `GET /analysis/runs/{id}`, `GET /analysis/runs/{id}/findings`, `GET /analysis/runs/{id}/findings.csv` read stored runs and Property Findings.
+  Every run (also in `GET /analysis/status`) carries `langfuse_session_url` and every Finding in
+  `findings` carries `langfuse_trace_url`, `null` without a link (see
+  [Langfuse links](#langfuse-links-and-migrate-traces)).
 - `DELETE /analysis/runs/{id}` deletes a run and the Property Findings no other run includes.
 - `POST /renditions/index`, `GET /renditions/index/status` cut, embed and store Rendition Chunks for the Retrieval Method, in the background.
 - `POST /benchmark` scores runs against the Ground Truth.
@@ -333,6 +336,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `pages_asked`, `pages_failed` | int | Model calls made, and how many of them failed. |
 | `duration_s` | float | Time spent on this Finding. |
 | `created_at` | string (ISO time) | When the Finding was stored. |
+| `trace_id` | string | The Langfuse Trace whose calls produced the Finding. A reused Finding keeps it; an overwritten one gets the new Trace. Null when untraced, and absent on Findings stored before it until `migrate-traces` sets it. |
 
 **`AnalysisRun`** (model: `AnalysisRun` in [`src/darc-el/analysis/models.py`](src/darc-el/analysis/models.py))
 
@@ -346,6 +350,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `state` | string | `running`, `completed`, `failed` or `cancelled`. |
 | `message` | string | Summary or error message. |
 | `started_at`, `finished_at` | string (ISO time) | Start and end. `finished_at` is null while running. |
+| `traced` | bool | Whether the run's model calls were traced in Langfuse, set when it starts. Null for older runs until `migrate-traces` checks them. |
 | `prompt_versions_json` | string (JSON) | Object mapping each Property to its Prompt Set Version tag (`v{number}+{fingerprint}`). |
 | `outcomes_json` | string (JSON) | List of `FindingOutcome`: DOI, Property, status (`analysed`, `reused`, `failed`), Finding key, reported, verified, error, duration. |
 
@@ -739,6 +744,45 @@ second request gets 409 while any of them is running. The retrieval method needs
 embedding container and Neo4j. Without them, a request for it gets 400 and only
 `prompted` is available.
 
+### Langfuse links and `migrate-traces`
+
+The backend builds the Analysis page's Langfuse links; the UI only renders them. A run links to
+`{LANGFUSE_UI_URL}/project/{LANGFUSE_PROJECT_ID}/sessions/{run_id}` when its `traced` is true,
+and a Finding to `.../traces/{trace_id}` when it has a `trace_id`. Both need the two variables:
+
+| Variable | Meaning |
+| --- | --- |
+| `LANGFUSE_UI_URL` | Langfuse as a browser opens it. Defaults to `LANGFUSE_BASE_URL`, which inside compose (`http://langfuse-web:3000`) a browser can't open, so compose sets it (default `http://localhost:3000`). |
+| `LANGFUSE_PROJECT_ID` | The Langfuse project. Compose sets it from `LANGFUSE_INIT_PROJECT_ID`; outside compose it comes from the environment or `.env`. |
+
+The tracing keys don't matter for the links: a run traced earlier stays linkable after tracing
+is turned off.
+
+Runs and Findings stored before these links have no `traced` or `trace_id`. The one-off
+`migrate-traces` command fills them in from Langfuse.
+`make migrate-traces` (`.\make.ps1 migrate-traces`) runs it with `docker compose exec` in the running backend container, so the
+backend must run this code (`make recreate`) and Langfuse must be up (`make langfuse-up`):
+
+```bash
+make migrate-traces            # the runs whose traced is null
+make migrate-traces-recheck    # also the runs already marked untraced
+# or from darc-el-backend/ on the host, with the LANGFUSE_* keys in the environment or .env:
+python src/analyze_cli.py migrate-traces [--recheck] [--neo4j-uri bolt://localhost:7687]
+```
+
+For each run it lists the `analysis` Traces in the Session whose id is the run id. A run with
+none is marked untraced (`traced: false`). Langfuse ingests with a delay, so a run checked too
+early can be checked again with `--recheck`. Otherwise the run is marked traced and every
+Finding it produced gets the Trace of its Document (by the Trace's `doi` metadata; with
+several, the latest, and the others are logged; with Traces but none carrying a `doi`, that is
+logged and nothing is linked). A Finding holds the answer of the newest run that `analysed` it
+(created or overwrote it; a run that `reused` it did not produce it), so only that run's Trace
+is linked: when that run is untraced, or has no Trace for the Document, the Finding keeps no
+`trace_id` rather than an older run's. An existing `trace_id` is never replaced. It
+prints the runs checked, traced and untraced and the Findings linked, and running it again
+changes nothing. Langfuse is asked about every run before anything is written: with the keys
+missing or Langfuse unreachable, it exits 1 and changes nothing.
+
 ### Benchmark metrics
 
 Per run x Property, over the Documents that are in the run and in the Ground Truth,
@@ -781,11 +825,11 @@ From the repository root (`.\make.ps1 <target>` on Windows takes the same target
 
 | Target | What it runs |
 |---|---|
-| `make check` | All of the below, stopping at the first failure. Run it before pushing. |
+| `make check` | All of the below; every step runs, and the failed ones are listed at the end. Run it before pushing. |
 | `make lint` / `make lint-fix` | Ruff lint on the backend, the UI and `scripts/` |
-| `make format-check` | `ruff format --check` on the Python files changed since `master` (`CHECK_BASE` picks another ref) |
+| `make format-check` | `ruff format --check` on the Python files changed since `main` (`CHECK_BASE` picks another ref) |
 | `make test` | The backend (`pytest`), UI (`manage.py test webapp`) and `scripts/tests` suites |
-| `make hooks` | Once per clone: a pre-commit hook running Ruff lint and format on the staged files |
+| `make hooks` | Once per clone: a pre-commit hook running Ruff lint and format on the staged files, and a commit-msg hook refusing Claude attribution lines |
 | `make test-neo4j` | The backend suite against a fresh throwaway Neo4j, deleted afterwards |
 
 All of them are `scripts/check.py` and `scripts/test_stack.py`.

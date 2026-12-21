@@ -48,6 +48,11 @@ class RunCancelled(Exception):
     pass
 
 
+# An Analysis Run's Trace of one Document: its name, and the metadata key holding the DOI.
+TRACE_NAME = "analysis"
+TRACE_DOI_KEY = "doi"
+
+
 def trace_metadata(
     doi: str,
     method: AnalysisMethod,
@@ -64,7 +69,7 @@ def trace_metadata(
     """What a Trace of one Document's chat calls records: the Document, the Analysis Method,
     the model and its effective Model Parameters (None: not sent), and the Prompt Set versions."""
     return {
-        "doi": doi,
+        TRACE_DOI_KEY: doi,
         "method": method.value,
         "rendition": rendition.value,
         "model": model,
@@ -143,6 +148,7 @@ class AnalysisRunService:
             scope=scope,
             started_at=_now_iso(),
             message="Run planned.",
+            traced=tracing.calls_are_traced(),
         )
         return run, prompt_sets, asker
 
@@ -182,15 +188,17 @@ class AnalysisRunService:
                 # One Trace per Document, in the run's Session. This runs in the operation's
                 # worker thread, so the Trace holds every call the method makes for it.
                 with tracing.trace_scope(
-                    "analysis",
+                    TRACE_NAME,
                     session_id=run.id,
                     metadata=self._trace_metadata(run, asker, doi),
                     tags=[run.method.value, run.model],
-                ):
+                ) as trace_id:
                     for prop in run.properties:
                         if should_stop():
                             raise RunCancelled
-                        outcome = self._one(run, method, doi, prompt_sets[prop], overwrite)
+                        outcome = self._one(
+                            run, method, doi, prompt_sets[prop], overwrite, trace_id
+                        )
                         run.outcomes.append(outcome)
                         self.store.save_run(run)
                         if on_progress:
@@ -236,7 +244,10 @@ class AnalysisRunService:
         doi: str,
         prompt_set: PromptSet,
         overwrite: bool,
+        trace_id: str | None = None,
     ) -> FindingOutcome:
+        """One Document x Property. A Finding it creates records `trace_id`, the Trace it was
+        made in; a reused one keeps the Trace that produced it."""
         prop = prompt_set.property
         max_tokens = run.max_tokens
         if not parameters_recorded(max_tokens):
@@ -295,6 +306,7 @@ class AnalysisRunService:
             pages_failed=result.failed_calls,
             duration_s=duration,
             created_at=_now_iso(),
+            trace_id=trace_id,
         )
         self.store.save_finding(run.id, stored)
         return FindingOutcome(

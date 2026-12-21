@@ -4,7 +4,7 @@ UI_SERVICE ?= darc-el-ui
 PYTHON ?= python
 LANGFUSE_SERVICES = langfuse-web langfuse-worker langfuse-postgres langfuse-clickhouse langfuse-redis langfuse-minio
 
-.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix format-check test check hooks neo4j-test-up test-neo4j test-stack-up test-stack-down clean
+.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell langfuse-env langfuse-up langfuse-logs langfuse-down migrate-traces migrate-traces-recheck lint lint-fix format-check test check hooks neo4j-test-up test-neo4j test-stack-up test-stack-down clean
 
 help:
 	@echo "Available targets:"
@@ -39,12 +39,14 @@ help:
 	@echo "  make langfuse-up   - Start the Langfuse profile (http://localhost:3000)"
 	@echo "  make langfuse-logs - Follow langfuse-web and langfuse-worker logs"
 	@echo "  make langfuse-down - Stop and remove the Langfuse containers (data volumes are kept)"
+	@echo "  make migrate-traces - One-off, in the running $(SERVICE): mark old Analysis Runs traced or not, link their Findings to Langfuse Traces"
+	@echo "  make migrate-traces-recheck - migrate-traces, also checking the runs already marked untraced"
 	@echo "  make lint          - Run static analysis with Ruff"
 	@echo "  make lint-fix      - Run Ruff with auto-fixes"
-	@echo "  make format-check  - Ruff format --check on the Python files changed since master"
+	@echo "  make format-check  - Ruff format --check on the Python files changed since main"
 	@echo "  make test          - Run the backend, UI and scripts test suites"
 	@echo "  make check         - lint + format-check + test: run before pushing"
-	@echo "  make hooks         - Install the pre-commit hook (Ruff on staged files)"
+	@echo "  make hooks         - Install the git hooks (Ruff on staged files, no Claude attribution)"
 	@echo "  make neo4j-test-up - Start a throwaway Neo4j (compose project darc-el-test) for tests"
 	@echo "  make test-neo4j    - Backend tests against a fresh throwaway Neo4j, deleted afterwards"
 	@echo "  make test-stack-up - Throwaway Neo4j + backend + UI (:18000, :18081) for checks by hand"
@@ -140,6 +142,15 @@ langfuse-logs:
 
 langfuse-down:
 	$(COMPOSE) --profile langfuse rm --stop --force $(LANGFUSE_SERVICES)
+
+# The Analysis store is the compose Neo4j; Langfuse comes from the container's environment.
+MIGRATE_TRACES = $(COMPOSE) exec $(SERVICE) python src/analyze_cli.py migrate-traces --neo4j-uri bolt://darc-el-neo4j-kg:7687
+
+migrate-traces:
+	$(MIGRATE_TRACES)
+
+migrate-traces-recheck:
+	$(MIGRATE_TRACES) --recheck
 
 lint:
 	$(PYTHON) scripts/check.py lint

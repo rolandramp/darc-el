@@ -49,6 +49,7 @@ class AnalysisRunOperationTest(RunFixture):
                 "total": 2,
                 "recent": [],
                 "summary": None,
+                "langfuse_session_url": None,
             },
         )
         self.assertEqual(launch.reply["status"], "started")
