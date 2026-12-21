@@ -12,10 +12,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0  # format-check diffs against the merge-base with master
+          fetch-depth: 0  # format-check diffs against the merge-base with main
       - uses: astral-sh/setup-uv@v6
         with:
           python-version: "3.12"
       - run: uv run --no-project python scripts/check.py
         env:
-          CHECK_BASE: origin/master
+          CHECK_BASE: origin/main

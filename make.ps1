@@ -110,7 +110,7 @@ Available targets:
   .\make.ps1 migrate-traces-recheck - migrate-traces, also checking the runs already marked untraced
   .\make.ps1 lint          - Run static analysis with Ruff
   .\make.ps1 lint-fix      - Run Ruff with auto-fixes
-  .\make.ps1 format-check  - Ruff format --check on the Python files changed since master
+  .\make.ps1 format-check  - Ruff format --check on the Python files changed since main
   .\make.ps1 test          - Run the backend, UI and scripts test suites
   .\make.ps1 check         - lint + format-check + test: run before pushing
   .\make.ps1 hooks         - Install the git hooks (Ruff on staged files, no Claude attribution)

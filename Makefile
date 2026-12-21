@@ -43,7 +43,7 @@ help:
 	@echo "  make migrate-traces-recheck - migrate-traces, also checking the runs already marked untraced"
 	@echo "  make lint          - Run static analysis with Ruff"
 	@echo "  make lint-fix      - Run Ruff with auto-fixes"
-	@echo "  make format-check  - Ruff format --check on the Python files changed since master"
+	@echo "  make format-check  - Ruff format --check on the Python files changed since main"
 	@echo "  make test          - Run the backend, UI and scripts test suites"
 	@echo "  make check         - lint + format-check + test: run before pushing"
 	@echo "  make hooks         - Install the git hooks (Ruff on staged files, no Claude attribution)"
