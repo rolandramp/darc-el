@@ -33,6 +33,23 @@ def chunk_text(text: str, chunk_size: int, overlap: int) -> list[str]:
     return pieces
 
 
+class Piece(NamedTuple):
+    """The text of one Chunk, and where on the page it starts."""
+
+    start: int
+    text: str
+
+
+def cut_window(text: str, size: int, overlap: int) -> list[Piece]:
+    pieces: list[Piece] = []
+    position = 0
+    for piece in chunk_text(text, size, overlap):
+        position = text.index(piece, position)
+        pieces.append(Piece(position, piece))
+        position += 1
+    return pieces
+
+
 # -- The structure cutter -------------------------------------------------------------------------
 
 # A Chunk filled less than this is filled up with a part of the next section or paragraph
@@ -49,6 +66,7 @@ _TABLE_LABEL = rf"[#*\s]*(?:supplementary\s+|extended\s+data\s+)?tab(?:le|\.){_N
 _TABLE_CAPTION = re.compile(_TABLE_LABEL, re.IGNORECASE)
 _BARE_TABLE_LABEL = re.compile(rf"{_TABLE_LABEL}[.:*\s]*\Z", re.IGNORECASE)
 _FIGURE_CAPTION = re.compile(rf"[#*\s]*fig(?:ure|\.){_NUMBER}", re.IGNORECASE)
+_SCHEME_CAPTION = re.compile(rf"[#*\s]*(?:scheme|chart){_NUMBER}", re.IGNORECASE)
 
 # The end of a sentence: closing quotes, brackets and citations may follow the punctuation. A
 # sentence doesn't start with a lower case letter.
@@ -132,6 +150,32 @@ def _tables(text: str) -> Iterator[_Span]:
         if table:
             yield table.span
         position = table.span.end if table else tag.end()
+
+
+def table_spans(text: str) -> list[tuple[int, int]]:
+    return [tuple(table) for table in _tables(text)]
+
+
+def is_caption(line: str) -> bool:
+    """Whether the caption of a table, figure or scheme starts here."""
+    return any(p.match(line) for p in (_TABLE_CAPTION, _FIGURE_CAPTION, _SCHEME_CAPTION))
+
+
+class Heading(NamedTuple):
+    start: int
+    level: int
+    text: str
+
+
+def headings(text: str) -> list[Heading]:
+    """The page's Markdown headings, as written."""
+    found = []
+    for block in _blocks(text):
+        if block.kind == "heading":
+            heading = text[slice(*block.span)]
+            level = len(heading) - len(heading.lstrip("#"))
+            found.append(Heading(block.span.start, level, heading))
+    return found
 
 
 def _text_blocks(text: str, start: int, end: int) -> Iterator[_Block]:
@@ -286,10 +330,10 @@ class _StructureCutter:
     text: str
     size: int
     overlap: int
-    chunks: list[str] = field(default_factory=list)
+    chunks: list[Piece] = field(default_factory=list)
     current: list[_Atom] = field(default_factory=list)
 
-    def cut(self) -> list[str]:
+    def cut(self) -> list[Piece]:
         for section in _sections(self.text):
             if self._take(_Span(section[0].span.start, section[-1].span.end)):
                 continue
@@ -301,7 +345,8 @@ class _StructureCutter:
 
     def _close(self) -> None:
         if self.current:
-            self.chunks.append(self.text[self.current[0].start : self.current[-1].end])
+            start = self.current[0].start
+            self.chunks.append(Piece(start, self.text[start : self.current[-1].end]))
             self.current = []
 
     def _fits(self, start: int, end: int) -> bool:
@@ -322,7 +367,8 @@ class _StructureCutter:
         """Add an atom, closing the Chunk before it when there is no room."""
         if not self._fits(atom.start, atom.end):
             self._close()
-            self.chunks += chunk_text(self.text[atom.start : atom.end], self.size, self.overlap)
+            windows = cut_window(self.text[atom.start : atom.end], self.size, self.overlap)
+            self.chunks += [Piece(atom.start + start, text) for start, text in windows]
             return
         if self.current and not self._fits(self.current[0].start, atom.end):
             repeated = [
@@ -376,28 +422,30 @@ class _StructureCutter:
         count = _header_rows(text, rows)
         header = text[table.start : rows[count - 1].end] if count else ""
         body = [text[slice(*row)] for row in rows[count:]]
-        lead = text[element.span.start : table.start]
+        start = element.span.start
+        lead = text[start : table.start]
         if len(lead + header + body[0] + closing) > self.size:
             self._add_around(element.span.start, table.start, element.body)
-            lead = ""
+            start, lead = table.start, ""
         self._close()
         part = lead + header
         added = 0
         for row in body:
             if added and len(part + row + closing) > self.size:
-                self.chunks.append(part + closing)
+                self.chunks.append(Piece(start, part + closing))
+                start = table.start
                 part, added = header, 0
             part += row
             added += 1
         after = text[table.end : element.span.end]
         if len(part + closing + after) <= self.size:
-            self.chunks.append(part + closing + after)
+            self.chunks.append(Piece(start, part + closing + after))
         else:
-            self.chunks.append(part + closing)
+            self.chunks.append(Piece(start, part + closing))
             self._add_around(table.end, element.span.end)
 
 
-def cut_structure(text: str, size: int, overlap: int) -> list[str]:
+def cut_structure(text: str, size: int, overlap: int) -> list[Piece]:
     """Pieces that follow the page's headings, paragraphs, sentences and tables."""
     return _StructureCutter(text, size, overlap).cut()
 
@@ -406,8 +454,8 @@ class Cutter(NamedTuple):
     """Cuts a page's text into pieces, given the size and the overlap. The revision is raised
     when a change to the code changes the Chunks."""
 
-    cut: Callable[[str, int, int], list[str]]
+    cut: Callable[[str, int, int], list[Piece]]
     revision: int
 
 
-CUTTERS = {"window": Cutter(chunk_text, 1), "structure": Cutter(cut_structure, 1)}
+CUTTERS = {"window": Cutter(cut_window, 1), "structure": Cutter(cut_structure, 1)}

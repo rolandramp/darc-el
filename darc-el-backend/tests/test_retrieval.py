@@ -121,14 +121,14 @@ class RetrievalFixture(unittest.TestCase):
 
 class IndexingTest(RetrievalFixture):
     def test_chunks_are_page_bound_and_skip_back_matter(self):
-        chunks = chunk_document(self.renditions.read(DOI, Rendition.OCR), WINDOW)
+        chunks, _ = chunk_document(self.renditions.read(DOI, Rendition.OCR), WINDOW)
         self.assertEqual([(c.index, c.page) for c in chunks], [(0, 1), (1, 2), (2, 3)])
 
     def test_long_page_gives_overlapping_chunks_on_that_page(self):
         (self.root / "ocr" / "10.1039_D3MH02090H.md").write_text(
             markdown({1: "x" * 3000, 2: "short"}), encoding="utf-8"
         )
-        chunks = chunk_document(self.renditions.read(DOI, Rendition.OCR), WINDOW)
+        chunks, _ = chunk_document(self.renditions.read(DOI, Rendition.OCR), WINDOW)
         self.assertEqual([c.page for c in chunks], [1, 1, 1, 2])
 
     def test_index_skip_and_overwrite(self):

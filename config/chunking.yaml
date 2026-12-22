@@ -2,7 +2,8 @@
 #   cutter:  window (character windows) or structure (headings, paragraphs, sentences, tables)
 #   size:    most characters in a Chunk
 #   overlap: characters repeated from the Chunk before, below size
-#   cleanup, context: not available yet, must be false
+#   cleanup: leave out repeated page headers and footers, and references without a heading
+#   context: embed "title, section" before the text; the stored text stays without it
 # The name is only a label: editing a version's values makes it another version.
 default: window-1200-150
 versions:
@@ -12,3 +13,21 @@ versions:
     overlap: 150
     cleanup: false
     context: false
+  structure-1200:
+    cutter: structure
+    size: 1200
+    overlap: 150
+    cleanup: true
+    context: false
+  structure-1200-context:
+    cutter: structure
+    size: 1200
+    overlap: 150
+    cleanup: true
+    context: true
+  structure-2000-context:
+    cutter: structure
+    size: 2000
+    overlap: 150
+    cleanup: true
+    context: true

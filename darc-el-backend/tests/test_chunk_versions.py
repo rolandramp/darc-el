@@ -32,6 +32,18 @@ class ChunkVersionsFileTest(unittest.TestCase):
         version = load_chunk_versions(REPO_ROOT / "config" / "chunking.yaml").get()
         self.assertEqual(version, ChunkVersion(name="window-1200-150", **WINDOW))
 
+    def test_the_shipped_file_holds_the_versions_to_compare(self):
+        shipped = load_chunk_versions(REPO_ROOT / "config" / "chunking.yaml").versions
+        self.assertEqual(
+            {name: (v.cutter, v.size, v.cleanup, v.context) for name, v in shipped.items()},
+            {
+                "window-1200-150": ("window", 1200, False, False),
+                "structure-1200": ("structure", 1200, True, False),
+                "structure-1200-context": ("structure", 1200, True, True),
+                "structure-2000-context": ("structure", 2000, True, True),
+            },
+        )
+
     def test_a_version_is_found_by_name_and_the_default_without_one(self):
         versions = self.load({"a": WINDOW, "b": WINDOW | {"cutter": "structure", "size": 900}})
         self.assertEqual(versions.get().name, "a")
@@ -65,10 +77,6 @@ class ChunkVersionsFileTest(unittest.TestCase):
             with self.subTest(change):
                 self.refused("odd", {"a": WINDOW, "odd": WINDOW | change})
 
-    def test_cleanup_and_context_are_refused_until_they_exist(self):
-        for option in ("cleanup", "context"):
-            self.refused(f"odd.*{option}", {"a": WINDOW, "odd": WINDOW | {option: True}})
-
     def test_a_missing_or_unreadable_file_is_refused(self):
         with self.assertRaisesRegex(ValueError, "not found"):
             load_chunk_versions(self.path)
@@ -97,6 +105,14 @@ class RetrievalSettingsTest(unittest.TestCase):
             retrieval_settings("nomic", version, top_k=8),
             "top_k=8;chunks=structure;revision=1;size=1200;overlap=150;cleanup=off;context=off;"
             "embedding=nomic",
+        )
+
+    def test_an_option_that_is_on_adds_its_revision(self):
+        version = ChunkVersion(name="any", **WINDOW | {"cleanup": True, "context": True})
+        self.assertEqual(
+            retrieval_settings("nomic", version, top_k=8),
+            "top_k=8;chunks=window;revision=1;size=1200;overlap=150;cleanup=on;context=on;"
+            "cleanup_revision=1;context_revision=1;embedding=nomic",
         )
 
     def test_a_raised_revision_changes_the_settings_of_either_cutter(self):

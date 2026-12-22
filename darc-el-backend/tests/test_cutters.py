@@ -164,7 +164,7 @@ class StructureTest(unittest.TestCase):
             path="x.md",
             pages=[Page(number=1, text="One."), Page(number=4, text="Two. Three.")],
         )
-        chunks = chunk_document(document, version(size=7))
+        chunks, _ = chunk_document(document, version(size=7))
         self.assertEqual(
             [(c.index, c.page, c.text) for c in chunks],
             [(0, 1, "One."), (1, 4, "Two."), (2, 4, "Three.")],

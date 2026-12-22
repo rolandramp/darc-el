@@ -15,6 +15,8 @@ from infra.llm import validation_message
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from .chunks import CUTTERS
+from .cleanup import CLEANUP_REVISION
+from .context import CONTEXT_REVISION
 
 CHUNK_VERSIONS_PATH_ENV = "CHUNKING_PATH"
 DEFAULT_CHUNK_VERSIONS_PATH = "/app/config/chunking.yaml"
@@ -28,16 +30,15 @@ class _VersionEntry(BaseModel):
     cutter: Literal["window", "structure"]
     size: int = Field(ge=1, description="Most characters in a Chunk.")
     overlap: int = Field(ge=0, description="Characters repeated from the Chunk before.")
-    cleanup: bool
-    context: bool
+    cleanup: bool = Field(
+        description="Leave out repeated page headers and footers, and references without a heading."
+    )
+    context: bool = Field(description="Embed the paper's title and the section before the text.")
 
     @model_validator(mode="after")
     def check(self) -> _VersionEntry:
         if self.overlap >= self.size:
             raise ValueError(f"overlap {self.overlap} must be below size {self.size}")
-        for option in ("cleanup", "context"):
-            if getattr(self, option):
-                raise ValueError(f"{option} is not available yet; set it to false")
         return self
 
 
@@ -47,8 +48,9 @@ class ChunkVersion(_VersionEntry):
     name: str
 
     def effective_values(self) -> dict[str, Any]:
-        """Everything that decides which Chunks a page gives."""
-        return {
+        """Everything that decides which Chunks a page gives and what is embedded for them. An
+        option adds its revision only when it is on, so versions without it keep their Chunks."""
+        values: dict[str, Any] = {
             "cutter": self.cutter,
             "revision": CUTTERS[self.cutter].revision,
             "size": self.size,
@@ -56,6 +58,11 @@ class ChunkVersion(_VersionEntry):
             "cleanup": self.cleanup,
             "context": self.context,
         }
+        if self.cleanup:
+            values["cleanup_revision"] = CLEANUP_REVISION
+        if self.context:
+            values["context_revision"] = CONTEXT_REVISION
+        return values
 
     @property
     def settings(self) -> str:

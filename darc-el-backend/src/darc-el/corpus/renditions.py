@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from pathlib import Path
 
@@ -24,6 +25,8 @@ _BACK_MATTER_HEADING = re.compile(
 # before the text was part of a Finding's identity, and has no text hash.
 TEXT_VERSION = 2
 _TEXT_VERSION_KEY = re.compile(r"^text_version:[ \t]*\d+[ \t]*$", re.MULTILINE)
+# The title in the PDF's metadata, as a JSON string. Only pypdf writes it.
+_TITLE_KEY = re.compile(r'^title:[ \t]*(".*")[ \t]*$', re.MULTILINE)
 # How many values read from figures the text holds.
 _FIGURE_VALUES_KEY = re.compile(r"^figure_values:[ \t]*(\d+)[ \t]*$", re.MULTILINE)
 
@@ -64,6 +67,9 @@ class RenditionDocument(BaseModel):
         default=None,
         description="Page where References/Acknowledgements start; text from there on is cut.",
     )
+    pdf_title: str | None = Field(
+        default=None, description="The title in the PDF's metadata, often missing or not a title."
+    )
     source_text: SourceText = Field(
         default_factory=SourceText, description="The whole text, back matter included."
     )
@@ -87,6 +93,12 @@ def source_text(markdown: str) -> SourceText:
         else None,
         figure_values=figure_values is not None and int(figure_values.group(1)) > 0,
     )
+
+
+def _pdf_title(markdown: str) -> str | None:
+    frontmatter, _ = _split_frontmatter(markdown)
+    title = _TITLE_KEY.search(frontmatter)
+    return json.loads(title.group(1)) if title else None
 
 
 def split_pages(markdown: str) -> list[Page]:
@@ -155,5 +167,6 @@ class RenditionStore(BaseModel):
             path=str(path),
             pages=[page for page in pages if page.text],
             back_matter_from=back_matter_from,
+            pdf_title=_pdf_title(markdown),
             source_text=source_text(markdown),
         )

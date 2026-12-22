@@ -1,7 +1,7 @@
 """Cut a Markdown Rendition into Chunks, embed them and store them for the Retrieval Method.
 
-Chunks are cut from the same text the Prompted Method reads (back matter removed), and
-never cross a page, so every retrieved Chunk has an exact page.
+Chunks are cut from the same text the Prompted Method reads (back matter removed), less what the
+version's cleanup removes, and never cross a page, so every retrieved Chunk has an exact page.
 """
 
 from __future__ import annotations
@@ -16,7 +16,9 @@ from infra.doi import normalize_doi
 from pydantic import BaseModel
 from vocabulary import Rendition
 
-from .chunks import CUTTERS
+from .chunks import CUTTERS, Piece
+from .cleanup import clean_pages
+from .context import Context
 from .store import ChunkStore, RenditionChunk
 from .versions import ChunkSet, ChunkVersion
 
@@ -32,23 +34,40 @@ class IndexOutcome(BaseModel):
 
 def cut_page(text: str, version: ChunkVersion) -> list[str]:
     """The Chunk texts of one page."""
+    return [piece.text for piece in _cut(text, version)]
+
+
+def _cut(text: str, version: ChunkVersion) -> list[Piece]:
     return CUTTERS[version.cutter].cut(text, version.size, version.overlap)
 
 
-def chunk_document(document: RenditionDocument, version: ChunkVersion) -> list[RenditionChunk]:
+def chunk_document(
+    document: RenditionDocument, version: ChunkVersion
+) -> tuple[list[RenditionChunk], list[str]]:
+    """The Chunks to store, and for each the text to embed: its own, after its context when the
+    version has it."""
+    pages = document.pages
+    if version.cleanup:
+        pages = clean_pages(pages, references_cut=document.back_matter_from is not None)
+    context = Context(document) if version.context else None
     chunks: list[RenditionChunk] = []
-    for page in document.pages:
-        for piece in cut_page(page.text, version):
+    embedded: list[str] = []
+    for page in pages:
+        if context:
+            context.next_page(page.text)
+        for start, text in _cut(page.text, version):
+            before = context.for_chunk_at(start) if context else ""
+            embedded.append(f"{before}\n\n{text}" if before else text)
             chunks.append(
                 RenditionChunk(
                     doi=document.doi,
                     rendition=document.rendition,
                     index=len(chunks),
                     page=page.number,
-                    text=piece,
+                    text=text,
                 )
             )
-    return chunks
+    return chunks, embedded
 
 
 class RenditionIndexService:
@@ -85,9 +104,9 @@ class RenditionIndexService:
         file_name = Path(document.path).stem + ".pdf"
         # Fingerprint before cutting: a Rendition rewritten meanwhile then shows as Stale.
         source_hash = fingerprint(Path(document.path))
-        chunks = chunk_document(document, self.version)
+        chunks, embedded = chunk_document(document, self.version)
         try:
-            vectors = self.embedder.embed_documents([c.text for c in chunks]) if chunks else []
+            vectors = self.embedder.embed_documents(embedded) if chunks else []
             for chunk, vector in zip(chunks, vectors, strict=True):
                 chunk.embedding = vector
             self.chunks.replace(

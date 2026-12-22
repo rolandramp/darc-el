@@ -385,7 +385,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `index` | int | Position of the chunk in the Rendition, from 0. |
 | `page` | int | Page the chunk was cut from. |
 | `text` | string | The chunk's text. |
-| `embedding` | list of float | Its embedding (`search_document: ` prefix). |
+| `embedding` | list of float | Its embedding (`search_document: ` prefix, and title and section when the version has `context`). |
 
 **`RenditionIndex`** (the last Indexing outcome of one Rendition and Chunk set)
 
@@ -394,7 +394,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `rendition` | string | `pypdf` or `ocr`. |
 | `chunk_set` | string | Id of the Chunk set. |
 | `chunk_version` | string | The Chunk version's name at the last Indexing. |
-| `chunk_values_json` | string (JSON) | The version's effective values: cutter, revision, size, overlap, cleanup, context. |
+| `chunk_values_json` | string (JSON) | The version's effective values: cutter, revision, size, overlap, cleanup, context, and `cleanup_revision` / `context_revision` when on. |
 | `embedding_model` | string | The embedding model's name. |
 | `status` | string | `indexed` or `failed`. |
 | `chunk_count` | int | Chunks stored by the last successful Indexing. |
@@ -696,9 +696,12 @@ versions:
     cutter: window      # or structure
     size: 1200          # most characters in a Chunk
     overlap: 150        # characters repeated from the Chunk before, below size
-    cleanup: false      # not available yet
-    context: false      # not available yet
+    cleanup: false      # leave out page headers, footers and missed references
+    context: false      # embed title and section before the text
 ```
+
+The shipped file also has `structure-1200` (with cleanup), `structure-1200-context` and
+`structure-2000-context` (both with cleanup and context).
 
 - **`window`** cuts character windows, wherever they end.
 - **`structure`** cuts at headings, then between paragraphs, then between sentences, and joins small
@@ -706,6 +709,13 @@ versions:
   rows and each part repeats the header. `overlap` repeats whole sentences where a paragraph is
   cut. A sentence over `size` is cut into windows. Only a table row over `size`, or a table header
   with the row below it, makes a longer Chunk.
+- **`cleanup`** leaves out, before cutting, lines repeated at the top or bottom of at least 3 pages
+  whatever their digits, and references that have no usable heading: a run of numbered entries up to
+  the end of the Document. It keeps tables, captions, images and everything before the references.
+  The Prompted Method's text is not cleaned.
+- **`context`** embeds "title, section" before each Chunk's text. The title is the first level-1
+  heading, or for `pypdf` the PDF's own title when it looks like one; `pypdf` text has no sections. The
+  stored text, which the chat model reads and quotes are checked against, never has it.
 
 **Choosing a version.** `POST /renditions/index`, `POST /analysis/runs`, `POST /analysis/trial` and
 `POST /pipeline` take an optional `chunking`, the CLI's `index`, `run`, `trial`, `pipeline` and
@@ -718,7 +728,7 @@ the id its Chunks have in `GET /documents` with the current embedding model.
 
 The name is only a label. The settings recorded on runs and Findings hold the effective values,
 with the cutter's revision (`CUTTERS` in `indexing/chunks.py`, raised when a code change
-alters its Chunks); `window` keeps the short form
+alters its Chunks) and, when they are on, those of `cleanup` and `context`; `window` keeps the short form
 `chunks=1200/150` as long as its code is unchanged.
 
 **Changing the default** or the embedding model leaves the Chunks already in Neo4j as they are (see

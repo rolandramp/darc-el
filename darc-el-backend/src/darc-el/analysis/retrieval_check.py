@@ -102,6 +102,7 @@ class RetrievalCheckReport(BaseModel):
 
     chunk_version: str
     chunks: str = Field(description="The Chunk version's effective values.")
+    cleanup: bool = Field(description="Whether the version's cleanup was on.")
     embedding_model: str
     prompt_versions: dict[Property, str]
     queries: dict[Property, list[str]]
@@ -276,6 +277,7 @@ class RetrievalCheck:
         return RetrievalCheckReport(
             chunk_version=self.version.name,
             chunks=self.version.settings,
+            cleanup=self.version.cleanup,
             embedding_model=self.embedder.model_name,
             prompt_versions={prop: self._prompt_set(prop).tag for prop in used},
             queries={prop: self._prompt_set(prop).prompt_set.retrieval_queries for prop in used},
@@ -396,8 +398,11 @@ def format_retrieval_check(report: RetrievalCheckReport) -> str:
         lines.append(f"With a one-page PDF: {', '.join(report.one_page_pdfs)}")
     missed = [t for t in report.targets if t.pages and not t.found_in_top(DEFAULT_TOP_K)]
     lines += ["", f"Missed in the top {DEFAULT_TOP_K}: {len(missed)}"]
+    in_no_chunk = "cut by a Chunk border"
+    if report.cleanup:
+        in_no_chunk += " or removed by cleanup"
     for target in missed:
-        why = f"rank {target.rank}" if target.rank else "cut by a Chunk border"
+        why = f"rank {target.rank}" if target.rank else in_no_chunk
         pages = ", ".join(str(page) for page in target.pages)
         lines.append(
             f"  {target.rendition.value:6}{target.doi}  p. {pages}  "
