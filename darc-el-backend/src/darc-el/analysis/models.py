@@ -153,13 +153,19 @@ def finding_key(
     max_tokens: int,
     top_p: float | None = None,
     reasoning_effort: ReasoningEffort | None = None,
+    seed: int | None = None,
+    presence_penalty: float | None = None,
+    top_k: int | None = None,
+    use_json_schema: bool | None = True,
 ) -> str:
     """Identity of a stored Finding: the same inputs give the same answer, so an Analysis Run
     reuses a stored Finding with this key instead of asking again.
-    `settings` holds the method's own inputs, e.g. top_k and embedding model for Retrieval.
-    `temperature`, `max_tokens`, `top_p` and `reasoning_effort` are the requested Model
-    Parameters; a raised retry budget does not change them. A nullable parameter is hashed only
-    when it is sent (not None), so the keys of Findings stored before it existed stay valid."""
+    `settings` holds the method's own inputs, e.g. the embedding model and how many Chunks to
+    retrieve (its own top_k); the argument `top_k` is the chat model's sampling parameter.
+    The keyword arguments are the requested Model Parameters; a raised retry budget does not
+    change them. A nullable parameter is hashed only when it is sent (not None), and
+    `use_json_schema` only when it is off (None, not recorded, counts as on), so the keys of
+    Findings stored before they were part of it stay valid."""
     parts = [doi, prop.value, method.value, rendition.value, model, prompt_version, settings]
     if temperature is not None:
         parts.append(repr(float(temperature)))
@@ -168,6 +174,14 @@ def finding_key(
         parts.append(f"top_p={float(top_p)!r}")
     if reasoning_effort is not None:
         parts.append(f"reasoning_effort={reasoning_effort}")
+    if seed is not None:
+        parts.append(f"seed={seed}")
+    if presence_penalty is not None:
+        parts.append(f"presence_penalty={float(presence_penalty)!r}")
+    if top_k is not None:
+        parts.append(f"top_k={top_k}")
+    if use_json_schema is False:
+        parts.append("use_json_schema=False")
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:24]
 
 
@@ -177,8 +191,8 @@ NOT_SENT = "–"
 def parameters_recorded(max_tokens: int | None) -> TypeGuard[int]:
     """Whether a stored run, Finding or Benchmark group recorded its Model Parameters.
     Records stored before Model Parameters were recorded have `max_tokens` None: all their
-    parameters are "not recorded". Otherwise a None `temperature`, `top_p` or `reasoning_effort`
-    means "not sent"."""
+    parameters are "not recorded". Otherwise a None in one of NULLABLE_PARAMETERS means
+    "not sent"."""
     return max_tokens is not None
 
 
@@ -188,6 +202,12 @@ def parameter_display(value: object, *, max_tokens: int | None, not_recorded: st
     if not parameters_recorded(max_tokens):
         return not_recorded
     return NOT_SENT if value is None else value
+
+
+def json_schema_display(use_json_schema: bool | None, *, not_recorded: str) -> object:
+    """`use_json_schema` for display. It is always sent or not by our own choice, so None only
+    ever means `not_recorded`, never NOT_SENT, whatever else the record holds."""
+    return not_recorded if use_json_schema is None else use_json_schema
 
 
 class StoredFinding(PropertyFinding):
@@ -221,6 +241,23 @@ class StoredFinding(PropertyFinding):
         default=None,
         description="None when not sent, or for Findings stored before reasoning_effort.",
     )
+    seed: int | None = Field(
+        default=None, description="None when not sent, or for Findings stored before seed."
+    )
+    presence_penalty: float | None = Field(
+        default=None,
+        description="None when not sent, or for Findings stored before presence_penalty.",
+    )
+    top_k: int | None = Field(
+        default=None, description="None when not sent, or for Findings stored before top_k."
+    )
+    use_json_schema: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the answer's JSON schema was sent; None (not recorded) for Findings stored "
+            "before use_json_schema."
+        ),
+    )
     pages_asked: int = Field(default=0, description="Model calls made for this Finding.")
     pages_failed: int = 0
     duration_s: float = 0.0
@@ -240,7 +277,14 @@ RunScope = Literal["corpus", "ground_truth", "custom"]
 
 
 # The Model Parameters that may be None, "not sent".
-NULLABLE_PARAMETERS = ("temperature", "top_p", "reasoning_effort")
+NULLABLE_PARAMETERS = (
+    "temperature",
+    "top_p",
+    "reasoning_effort",
+    "seed",
+    "presence_penalty",
+    "top_k",
+)
 
 
 class AnalysisRunRequest(BaseModel):
@@ -265,6 +309,27 @@ class AnalysisRunRequest(BaseModel):
     reasoning_effort: ReasoningEffort | None = Field(
         default=None, description="Missing = the chat model's registry value; null = not sent."
     )
+    seed: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Tells repeated runs apart; identical output is not promised. "
+            "Missing = the chat model's registry value; null = not sent."
+        ),
+    )
+    presence_penalty: float | None = Field(
+        default=None,
+        ge=-2.0,
+        le=2.0,
+        description=(
+            "Missing = the chat model's registry value; null = not sent. 0 is a sent value."
+        ),
+    )
+    top_k: int | None = Field(
+        default=None,
+        ge=1,
+        description="Missing = the chat model's registry value; null = not sent.",
+    )
     properties: list[Property] = Field(default_factory=lambda: list(Property), min_length=1)
     dois: list[str] | None = Field(
         default=None,
@@ -284,8 +349,8 @@ class AnalysisRunRequest(BaseModel):
     )
 
     def nullable_overrides(self) -> dict[str, Any]:
-        """The `temperature`, `top_p` and `reasoning_effort` overrides given: a field present
-        as null is an override to "not sent", a missing field is no override."""
+        """The overrides of NULLABLE_PARAMETERS given: a field present as null is an override
+        to "not sent", a missing field is no override."""
         return {
             name: getattr(self, name)
             for name in NULLABLE_PARAMETERS
@@ -329,6 +394,23 @@ class AnalysisRun(BaseModel):
     )
     reasoning_effort: ReasoningEffort | None = Field(
         default=None, description="None when not sent, or for runs stored before reasoning_effort."
+    )
+    seed: int | None = Field(
+        default=None, description="None when not sent, or for runs stored before seed."
+    )
+    presence_penalty: float | None = Field(
+        default=None,
+        description="None when not sent, or for runs stored before presence_penalty.",
+    )
+    top_k: int | None = Field(
+        default=None, description="None when not sent, or for runs stored before top_k."
+    )
+    use_json_schema: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the answer's JSON schema was sent; None (not recorded) for runs stored "
+            "before use_json_schema."
+        ),
     )
     properties: list[Property]
     prompt_versions: dict[Property, str]

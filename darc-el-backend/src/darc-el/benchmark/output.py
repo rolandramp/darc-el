@@ -19,7 +19,10 @@ def _csv(models: list[BenchmarkRow] | list[DocumentScore], columns: list[str]) -
     for item in models:
         data = item.model_dump(mode="json")
         for name in NULLABLE_PARAMETERS:
-            data[name] = parameter_display(data[name], max_tokens=item.max_tokens, not_recorded="")
+            if name in data:
+                data[name] = parameter_display(
+                    data[name], max_tokens=item.max_tokens, not_recorded=""
+                )
         writer.writerow({c: "" if data.get(c) is None else data[c] for c in columns})
     return buffer.getvalue()
 
