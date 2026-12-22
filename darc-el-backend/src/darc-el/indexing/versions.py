@@ -1,0 +1,123 @@
+"""Chunk versions: the named ways of cutting Chunks declared in config/chunking.yaml."""
+
+from __future__ import annotations
+
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal
+
+import yaml
+from infra.llm import validation_message
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+
+from .chunks import CUTTERS
+
+CHUNK_VERSIONS_PATH_ENV = "CHUNKING_PATH"
+DEFAULT_CHUNK_VERSIONS_PATH = "/app/config/chunking.yaml"
+
+
+class _VersionEntry(BaseModel):
+    """A version as declared in the file, under its name."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+
+    cutter: Literal["window", "structure"]
+    size: int = Field(ge=1, description="Most characters in a Chunk.")
+    overlap: int = Field(ge=0, description="Characters repeated from the Chunk before.")
+    cleanup: bool
+    context: bool
+
+    @model_validator(mode="after")
+    def check(self) -> _VersionEntry:
+        if self.overlap >= self.size:
+            raise ValueError(f"overlap {self.overlap} must be below size {self.size}")
+        for option in ("cleanup", "context"):
+            if getattr(self, option):
+                raise ValueError(f"{option} is not available yet; set it to false")
+        return self
+
+
+class ChunkVersion(_VersionEntry):
+    """One way of cutting Chunks. The name is only a label; the effective values identify it."""
+
+    name: str
+
+    def effective_values(self) -> dict[str, Any]:
+        """Everything that decides which Chunks a page gives."""
+        return {
+            "cutter": self.cutter,
+            "revision": CUTTERS[self.cutter].revision,
+            "size": self.size,
+            "overlap": self.overlap,
+            "cleanup": self.cleanup,
+            "context": self.context,
+        }
+
+    @property
+    def settings(self) -> str:
+        """The effective values as text. The first `window` cutter without options keeps the
+        form stored Findings were recorded with, so that they stay reusable."""
+        values = self.effective_values()
+        plain = not (self.cleanup or self.context)
+        if self.cutter == "window" and values["revision"] == 1 and plain:
+            return f"{self.size}/{self.overlap}"
+        shown = {True: "on", False: "off"}
+        cutter = values.pop("cutter")
+        return ";".join(
+            [cutter] + [f"{k}={shown[v] if isinstance(v, bool) else v}" for k, v in values.items()]
+        )
+
+
+class _VersionsFile(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    default: str
+    versions: dict[str, _VersionEntry]
+
+    @model_validator(mode="after")
+    def check(self) -> _VersionsFile:
+        if self.default not in self.versions:
+            names = ", ".join(self.versions) or "none"
+            raise ValueError(f"the default '{self.default}' is not one of the versions ({names})")
+        return self
+
+
+@dataclass(frozen=True)
+class ChunkVersions:
+    """The declared versions by name, and the name of the default."""
+
+    default: str
+    versions: Mapping[str, ChunkVersion]
+
+    def get(self, name: str | None = None) -> ChunkVersion:
+        """The named version, or the default. ValueError for a name that isn't declared."""
+        name = self.default if name is None else name
+        if name not in self.versions:
+            raise ValueError(f"no Chunk version '{name}'; there are: {', '.join(self.versions)}")
+        return self.versions[name]
+
+
+def resolve_chunk_versions_path() -> Path:
+    return Path(os.getenv(CHUNK_VERSIONS_PATH_ENV, "").strip() or DEFAULT_CHUNK_VERSIONS_PATH)
+
+
+def load_chunk_versions(path: str | Path) -> ChunkVersions:
+    """Raises ValueError, naming the version at fault, for a missing or invalid file."""
+    path = Path(path)
+    if not path.exists():
+        raise ValueError(f"Chunk versions file not found: {path}")
+    try:
+        file = _VersionsFile.model_validate(yaml.safe_load(path.read_text(encoding="utf-8")))
+    except yaml.YAMLError as exc:
+        raise ValueError(f"Failed to parse YAML at {path}: {exc}") from exc
+    except ValidationError as exc:
+        raise ValueError(f"Invalid Chunk versions at {path}: {validation_message(exc)}") from exc
+    return ChunkVersions(
+        default=file.default,
+        versions={
+            name: ChunkVersion(name=name, **entry.model_dump())
+            for name, entry in file.versions.items()
+        },
+    )

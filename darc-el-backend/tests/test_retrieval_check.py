@@ -22,7 +22,14 @@ from vocabulary import AnalysisMethod, Property, Quantity, Rendition
 from workspace import MemoryStorage
 
 import analyze_cli
-from tests.fakes import BrokenStorage, FakeModels, cli_workspace, config_prompt_sets, markdown
+from tests.fakes import (
+    WINDOW,
+    BrokenStorage,
+    FakeModels,
+    cli_workspace,
+    config_prompt_sets,
+    markdown,
+)
 from tests.test_retrieval import PROMPT_SETS, FakeEmbedder
 
 DOI, OTHER, NO_RENDITION = "10.1039/d3mh02090h", "10.1002/adfm.202204086", "10.1000/none"
@@ -261,7 +268,7 @@ class RetrievalCheckTest(unittest.TestCase):
         from corpus import RenditionStore
 
         renditions, chunks = RenditionStore(root=self.root), InMemoryChunkStore()
-        indexer = RenditionIndexService(renditions, self.embedder, chunks)
+        indexer = RenditionIndexService(renditions, self.embedder, chunks, WINDOW)
         for top_k in (4, 8, 12, 16):
             method = RetrievalMethod(None, self.embedder, chunks, renditions, indexer, top_k=top_k)
             retrieved = method.retrieve(DOI, Rendition.OCR, PROMPT_SETS[Property.OVERPOTENTIAL])
@@ -332,6 +339,7 @@ class RetrievalCheckTest(unittest.TestCase):
     def test_records_what_the_result_depends_on(self):
         _, _, _, report = self.check("--renditions", "ocr")
 
+        self.assertEqual(report["chunk_version"], "window-1200-150")
         self.assertEqual(report["chunks"], "1200/150")
         self.assertEqual(report["embedding_model"], "fake-embed")
         self.assertEqual(
@@ -341,6 +349,36 @@ class RetrievalCheckTest(unittest.TestCase):
         [document] = report["documents"]
         self.assertEqual((document["doi"], document["chunks"]), (DOI, 3))
         self.assertTrue(document["fingerprint"])
+
+    def test_checks_the_chunk_version_named(self):
+        # The windows cut the quote; the structure cutter starts a Chunk at its sentence.
+        quote = "The overpotential " + "q" * 200 + " is 310 mV"
+        self.write({1: filler(1030).strip() + ". " + quote + "."})
+        storage = MemoryStorage(analysis=stored(finding("k", quote)))
+        path = self.root / "chunking.yaml"
+        path.write_text(
+            """
+            default: w
+            versions:
+              w: {cutter: window, size: 1200, overlap: 150, cleanup: false, context: false}
+              s: {cutter: structure, size: 1200, overlap: 150, cleanup: false, context: false}
+            """,
+            encoding="utf-8",
+        )
+        for args, version, found in (((), "w", 0), (("--chunking", "s"), "s", 1)):
+            code, stdout, _, report = self.check(
+                "--renditions", "ocr", "--chunk-versions", str(path), *args, storage=storage
+            )
+            self.assertEqual((code, report["chunk_version"]), (0, version))
+            self.assertEqual(self.row(report, kind="quote")["found_in_top"]["8"], found)
+            self.assertIn(f"Chunks {version} (", stdout)
+        self.assertIn("structure;revision=1;size=1200", report["chunks"])
+
+    def test_an_unknown_chunk_version_is_refused(self):
+        code, _, stderr, report = self.check("--chunking", "nope")
+        self.assertEqual((code, report), (2, None))
+        self.assertIn("'nope'", stderr)
+        self.assertIn("window-1200-150", stderr)
 
     def test_an_unreachable_embedding_model_fails_without_a_report(self):
         code, _, stderr, report = self.check(

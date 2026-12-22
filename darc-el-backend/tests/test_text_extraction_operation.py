@@ -10,7 +10,7 @@ from pydantic import ValidationError
 from text_extraction import BatchExtractionRequest, OcrService, TextExtractionOutcomes
 from workspace import MemoryStorage, Workspace
 
-from tests.fakes import OCR_PARAMETERS, FakeModels, RecordingOperation
+from tests.fakes import CHUNK_VERSIONS, OCR_PARAMETERS, FakeModels, RecordingOperation
 from tests.test_markdown_extraction_service import build_pdf
 
 DOI_A = "10.1002/adfm.202107862"
@@ -32,6 +32,7 @@ class TextExtractionOperationTest(unittest.TestCase):
             extracted_root=self.extracted,
             ground_truth=None,
             doi_overrides={},
+            chunk_versions=CHUNK_VERSIONS,
             models=FakeModels(client=None),
             storage=MemoryStorage(),
         )
@@ -155,6 +156,7 @@ class OcrModelParametersTest(unittest.TestCase):
             extracted_root=root / "extracted",
             ground_truth=None,
             doi_overrides={},
+            chunk_versions=CHUNK_VERSIONS,
             models=FakeModels(client=None, ocr=ocr),
             storage=MemoryStorage(),
         )

@@ -1,0 +1,14 @@
+# Chunk versions: named ways of cutting a Markdown Rendition into Chunks. Every key is required.
+#   cutter:  window (character windows) or structure (headings, paragraphs, sentences, tables)
+#   size:    most characters in a Chunk
+#   overlap: characters repeated from the Chunk before, below size
+#   cleanup, context: not available yet, must be false
+# The name is only a label: editing a version's values makes it another version.
+default: window-1200-150
+versions:
+  window-1200-150:
+    cutter: window
+    size: 1200
+    overlap: 150
+    cleanup: false
+    context: false

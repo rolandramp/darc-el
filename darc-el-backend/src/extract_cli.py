@@ -52,6 +52,7 @@ def build_parser() -> argparse.ArgumentParser:
 def workspace_from_args(args: argparse.Namespace):
     """The CLI's Workspace: the folders from the arguments, the OCR model from --ocr-base-url or
     the registry file. Nothing is stored, so storage stays in memory."""
+    from indexing import resolve_chunk_versions_path
     from infra.doi import resolve_doi_overrides_path
     from workspace import LlmModels, MemoryStorage, Workspace
 
@@ -65,6 +66,7 @@ def workspace_from_args(args: argparse.Namespace):
         extracted_root=Path(args.out).resolve(),
         ground_truth=None,
         doi_overrides=resolve_doi_overrides_path(),
+        chunk_versions=resolve_chunk_versions_path(),
         models=LlmModels(registry, ocr_url=args.ocr_base_url),
         storage=MemoryStorage(),
     )

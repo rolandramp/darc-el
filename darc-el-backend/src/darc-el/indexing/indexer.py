@@ -16,8 +16,9 @@ from infra.doi import normalize_doi
 from pydantic import BaseModel
 from vocabulary import Rendition
 
-from .chunks import chunk_text
+from .chunks import CUTTERS
 from .store import ChunkStore, RenditionChunk
+from .versions import ChunkVersion
 
 
 class IndexOutcome(BaseModel):
@@ -29,10 +30,15 @@ class IndexOutcome(BaseModel):
     duration_s: float = 0.0
 
 
-def chunk_document(document: RenditionDocument) -> list[RenditionChunk]:
+def cut_page(text: str, version: ChunkVersion) -> list[str]:
+    """The Chunk texts of one page."""
+    return CUTTERS[version.cutter].cut(text, version.size, version.overlap)
+
+
+def chunk_document(document: RenditionDocument, version: ChunkVersion) -> list[RenditionChunk]:
     chunks: list[RenditionChunk] = []
     for page in document.pages:
-        for piece in chunk_text(page.text):
+        for piece in cut_page(page.text, version):
             chunks.append(
                 RenditionChunk(
                     doi=document.doi,
@@ -46,10 +52,17 @@ def chunk_document(document: RenditionDocument) -> list[RenditionChunk]:
 
 
 class RenditionIndexService:
-    def __init__(self, renditions: RenditionStore, embedder: Any, chunks: ChunkStore) -> None:
+    def __init__(
+        self,
+        renditions: RenditionStore,
+        embedder: Any,
+        chunks: ChunkStore,
+        version: ChunkVersion,
+    ) -> None:
         self.renditions = renditions
         self.embedder = embedder  # EmbeddingService or anything with embed_documents()
         self.chunks = chunks
+        self.version = version
 
     def index(self, doi: str, rendition: Rendition, overwrite: bool = False) -> IndexOutcome:
         doi = normalize_doi(doi)
@@ -67,7 +80,7 @@ class RenditionIndexService:
         file_name = Path(document.path).stem + ".pdf"
         # Fingerprint before cutting: a Rendition rewritten meanwhile then shows as Stale.
         source_hash = fingerprint(Path(document.path))
-        chunks = chunk_document(document)
+        chunks = chunk_document(document, self.version)
         try:
             vectors = self.embedder.embed_documents([c.text for c in chunks]) if chunks else []
             for chunk, vector in zip(chunks, vectors, strict=True):

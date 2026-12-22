@@ -31,6 +31,7 @@ from workspace import MemoryStorage, Workspace
 import analyze_cli
 import main
 from tests.fakes import (
+    CHUNK_VERSIONS,
     FakeModels,
     InMemoryPromptSetRepository,
     cli_workspace,
@@ -499,6 +500,7 @@ class BenchmarkRouteTest(unittest.TestCase):
             prompt_sets=InMemoryPromptSetRepository(seed_dir=prompts),
             ground_truth=GROUND_TRUTH,
             doi_overrides={},
+            chunk_versions=CHUNK_VERSIONS,
             models=FakeModels(client=None),
             storage=MemoryStorage(store),
         )

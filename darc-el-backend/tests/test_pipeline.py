@@ -16,6 +16,7 @@ from workspace import MemoryStorage, Workspace
 import analyze_cli
 import main
 from tests.fakes import (
+    CHUNK_VERSIONS,
     OCR_PARAMETERS,
     FakeChatClient,
     FakeModels,
@@ -101,6 +102,7 @@ def workspace(fixture, ground_truth=GROUND_TRUTH):
         prompt_sets=fixture.prompt_sets,
         ground_truth=ground_truth,
         doi_overrides={},
+        chunk_versions=CHUNK_VERSIONS,
         models=FakeModels(fixture.client, embedder=fixture.embedder, ocr=fixture.ocr),
         storage=MemoryStorage(fixture.store, fixture.chunks),
     )

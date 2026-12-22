@@ -17,6 +17,7 @@ from vocabulary import Property
 from workspace import MemoryStorage, Workspace
 
 from tests.fakes import (
+    CHUNK_VERSIONS,
     OCR_PARAMETERS,
     FakeModels,
     RecordingOperation,
@@ -169,6 +170,7 @@ class BackgroundAnalysisRunGroupingTest(RunFixture, unittest.IsolatedAsyncioTest
             prompt_sets=self.prompt_sets,
             ground_truth=GROUND_TRUTH,
             doi_overrides={},
+            chunk_versions=CHUNK_VERSIONS,
             models=FakeModels(self.client),
             storage=MemoryStorage(self.store),
         )
@@ -255,6 +257,7 @@ class TextExtractionGroupingTest(unittest.TestCase):
             extracted_root=root / "extracted",
             ground_truth=None,
             doi_overrides={},
+            chunk_versions=CHUNK_VERSIONS,
             models=FakeModels(client=None, ocr=ocr),
             storage=MemoryStorage(),
         )

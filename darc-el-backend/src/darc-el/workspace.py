@@ -1,7 +1,7 @@
 """The Workspace: what one entry point (the server or the CLI) works with.
 
-It holds the folders, the Ground Truth, the DOI overrides, the models, the stores and the Prompt
-Set repository, and builds every service from them. The server builds it from environment
+It holds the folders, the Ground Truth, the DOI overrides, the Chunk versions, the models, the
+stores and the Prompt Set repository, and builds every service from them. The server builds it from environment
 variables (`Workspace.from_env`), the CLI from its arguments; tests build it with in-memory stores and fake models. Whatever the
 Workspace opens it also closes: use it as a context manager, or call `close`.
 """
@@ -36,7 +36,15 @@ from corpus import (
     document_pdfs,
 )
 from ground_truth import GroundTruth, GroundTruthFile, load_ground_truth, resolve_ground_truth_path
-from indexing import ChunkStore, InMemoryChunkStore, RenditionIndexService
+from indexing import (
+    ChunkStore,
+    ChunkVersion,
+    ChunkVersions,
+    InMemoryChunkStore,
+    RenditionIndexService,
+    load_chunk_versions,
+    resolve_chunk_versions_path,
+)
 from infra.doi import load_doi_overrides, resolve_doi_overrides_path
 from infra.errors import NotConfigured, ServiceUnavailable, Unavailable
 from pipeline import Pipeline
@@ -271,6 +279,7 @@ class Workspace:
         extracted_root: Path,
         ground_truth: GroundTruth | Path | None,
         doi_overrides: dict[str, str] | Path,
+        chunk_versions: ChunkVersions | Path,
         models: Models,
         storage: Storage,
         prompt_sets: PromptSetRepository | None = None,
@@ -280,10 +289,12 @@ class Workspace:
         self.borrowed_prompt_sets = prompt_sets
         self.ground_truth_source = ground_truth
         self.doi_overrides_source = doi_overrides
+        self.chunk_versions_source = chunk_versions
         self.models = models
         self.storage = storage
         self._ground_truth = _UNSET
         self._doi_overrides = None
+        self._chunk_versions = None
         self._renditions = None
         self._analysis_store = None
         self._chunk_store = None
@@ -300,6 +311,7 @@ class Workspace:
             ),
             ground_truth=resolve_ground_truth_path(),
             doi_overrides=resolve_doi_overrides_path(),
+            chunk_versions=resolve_chunk_versions_path(),
             models=LlmModels(lambda: llm_client_service),
             storage=Neo4jStorage(),
         )
@@ -311,6 +323,7 @@ class Workspace:
             "extracted_root": self.extracted_root,
             "ground_truth": self.ground_truth_source,
             "doi_overrides": self.doi_overrides_source,
+            "chunk_versions": self.chunk_versions_source,
             "models": self.models,
             "storage": self.storage,
             "prompt_sets": self.borrowed_prompt_sets,
@@ -344,6 +357,16 @@ class Workspace:
                 load_doi_overrides(source) if isinstance(source, Path) else dict(source)
             )
         return self._doi_overrides
+
+    @property
+    def chunk_versions(self) -> ChunkVersions:
+        """Read on first use. ValueError for a missing or invalid file."""
+        if self._chunk_versions is None:
+            source = self.chunk_versions_source
+            self._chunk_versions = (
+                load_chunk_versions(source) if isinstance(source, Path) else source
+            )
+        return self._chunk_versions
 
     def ground_truth_dois(self) -> set[str]:
         """The Documents with Ground Truth; none when there is none or it can't be read, so an
@@ -421,30 +444,33 @@ class Workspace:
     # -- Analysis
 
     def methods(self, retrieval: bool | None = None) -> MethodBuilder:
-        """The Analysis Methods. Retrieval needs the embedding model and the chunk store:
+        """The Analysis Methods. Retrieval needs the embedding model, the chunk store and the
+        default Chunk version:
         with `retrieval=None` it is left out when they are not configured, with True their
         error is raised, with False they are not set up at all."""
         if retrieval is False:
             return MethodBuilder(self.renditions())
         try:
-            embedder, chunks = self._retrieval_inputs()
-        except NotConfigured:
+            embedder, chunks, version = self._retrieval_inputs()
+        except NotConfigured as exc:
             if retrieval:
                 raise
-            return MethodBuilder(self.renditions())
-        return MethodBuilder(self.renditions(), embedder=embedder, chunks=chunks)
+            return MethodBuilder(self.renditions(), missing=str(exc))
+        return MethodBuilder(self.renditions(), embedder, chunks, version)
 
-    def _retrieval_inputs(self) -> tuple[Any, ChunkStore]:
-        """The embedding model and the chunk store. NotConfigured when either is not set up."""
+    def _retrieval_inputs(self) -> tuple[Any, ChunkStore, ChunkVersion]:
+        """The embedding model, the chunk store and the default Chunk version. NotConfigured
+        when one is not set up."""
         try:
-            return self.models.embedder(), self.chunk_store()
+            return self.models.embedder(), self.chunk_store(), self.chunk_versions.get()
         except ValueError as exc:
             raise NotConfigured(str(exc)) from exc
 
     def indexer(self) -> RenditionIndexService:
-        """Indexing's indexer. NotConfigured without an embedding model or a chunk store."""
-        embedder, chunks = self._retrieval_inputs()
-        return RenditionIndexService(self.renditions(), embedder, chunks)
+        """Indexing's indexer. NotConfigured without an embedding model, a chunk store or a
+        default Chunk version."""
+        embedder, chunks, version = self._retrieval_inputs()
+        return RenditionIndexService(self.renditions(), embedder, chunks, version)
 
     def prompt_trial_service(self, retrieval: bool | None = None) -> PromptTrialService:
         return PromptTrialService(
@@ -465,11 +491,15 @@ class Workspace:
             methods=self.methods(retrieval),
         )
 
-    def retrieval_check(self, prompt_seed_dir: Path = SEED_DIR) -> RetrievalCheck:
-        """The retrieval check, with the stored Prompt Sets and Prompted Findings. Without Neo4j
-        it has no Findings; a Property without a stored Prompt Set takes its seed file."""
+    def retrieval_check(
+        self, prompt_seed_dir: Path = SEED_DIR, chunking: str | None = None
+    ) -> RetrievalCheck:
+        """The retrieval check of the Chunk version named (default: the file's default), with the
+        stored Prompt Sets and Prompted Findings. Without Neo4j it has no Findings; a Property
+        without a stored Prompt Set takes its seed file."""
         from neo4j.exceptions import DriverError, Neo4jError
 
+        version = self.chunk_versions.get(chunking)
         without_neo4j = None
         try:
             stored = self.prompt_set_repository().list_latest()
@@ -484,6 +514,7 @@ class Workspace:
             self.models.embedder(),
             self.ground_truth,
             prompt_sets | seeds,
+            version,
             findings=findings,
             pdfs=document_pdfs(self.source_root, self.doi_overrides),
             without_neo4j=without_neo4j,

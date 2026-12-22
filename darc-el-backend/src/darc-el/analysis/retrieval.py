@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from corpus import RenditionStore
-from indexing import ChunkStore, RenditionIndexService, RetrievedChunk
+from indexing import ChunkStore, ChunkVersion, RenditionIndexService, RetrievedChunk
 from vocabulary import Rendition
 
 from .asker import PropertyAsker
@@ -21,11 +21,11 @@ from .prompted import MethodResult, answer_to_finding
 DEFAULT_TOP_K = 8
 
 
-def retrieval_settings(embedding_model: str, top_k: int = DEFAULT_TOP_K) -> str:
+def retrieval_settings(
+    embedding_model: str, version: ChunkVersion, top_k: int = DEFAULT_TOP_K
+) -> str:
     """Everything besides model and Prompt Set that changes what Retrieval finds."""
-    from indexing import CHUNK_OVERLAP, CHUNK_SIZE
-
-    return f"top_k={top_k};chunks={CHUNK_SIZE}/{CHUNK_OVERLAP};embedding={embedding_model}"
+    return f"top_k={top_k};chunks={version.settings};embedding={embedding_model}"
 
 
 def passage(chunks: list[RetrievedChunk]) -> str:

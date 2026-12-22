@@ -13,6 +13,7 @@ from workspace import MemoryStorage, Workspace
 import analyze_cli
 import main
 from tests.fakes import (
+    CHUNK_VERSIONS,
     BrokenStorage,
     FakeModels,
     InMemoryPromptSetRepository,
@@ -44,6 +45,7 @@ class AnalysisRouteTest(RunFixture):
             prompt_sets=self.prompt_sets,
             ground_truth=GROUND_TRUTH,
             doi_overrides={},
+            chunk_versions=CHUNK_VERSIONS,
             models=FakeModels(self.client),
             storage=storage or MemoryStorage(self.store),
         )

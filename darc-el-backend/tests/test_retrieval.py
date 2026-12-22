@@ -27,6 +27,8 @@ from workspace import MemoryStorage, Workspace
 import main
 from tests.fakes import (
     CHAT_PARAMETERS,
+    CHUNK_VERSIONS,
+    WINDOW,
     FakeChatClient,
     FakeModels,
     answer_timeout,
@@ -103,7 +105,9 @@ class RetrievalFixture(unittest.TestCase):
         self.embedder = FakeEmbedder()
         self.chunks = InMemoryChunkStore()
         self.client = FakeChatClient(answer_from_passage)
-        self.methods = MethodBuilder(self.renditions, embedder=self.embedder, chunks=self.chunks)
+        self.methods = MethodBuilder(
+            self.renditions, embedder=self.embedder, chunks=self.chunks, version=WINDOW
+        )
 
     def asker(self, model=None):
         return PropertyAsker(self.client, model or "m", **CHAT_PARAMETERS, retries=0)
@@ -111,18 +115,18 @@ class RetrievalFixture(unittest.TestCase):
 
 class IndexingTest(RetrievalFixture):
     def test_chunks_are_page_bound_and_skip_back_matter(self):
-        chunks = chunk_document(self.renditions.read(DOI, Rendition.OCR))
+        chunks = chunk_document(self.renditions.read(DOI, Rendition.OCR), WINDOW)
         self.assertEqual([(c.index, c.page) for c in chunks], [(0, 1), (1, 2), (2, 3)])
 
     def test_long_page_gives_overlapping_chunks_on_that_page(self):
         (self.root / "ocr" / "10.1039_D3MH02090H.md").write_text(
             markdown({1: "x" * 3000, 2: "short"}), encoding="utf-8"
         )
-        chunks = chunk_document(self.renditions.read(DOI, Rendition.OCR))
+        chunks = chunk_document(self.renditions.read(DOI, Rendition.OCR), WINDOW)
         self.assertEqual([c.page for c in chunks], [1, 1, 1, 2])
 
     def test_index_skip_and_overwrite(self):
-        indexer = RenditionIndexService(self.renditions, self.embedder, self.chunks)
+        indexer = RenditionIndexService(self.renditions, self.embedder, self.chunks, WINDOW)
         first = indexer.index(DOI, Rendition.OCR)
         self.assertEqual((first.status, first.chunk_count), ("indexed", 3))
         self.assertEqual(indexer.index(DOI, Rendition.OCR).status, "skipped")
@@ -130,14 +134,16 @@ class IndexingTest(RetrievalFixture):
         self.assertEqual(self.embedder.documents, 6)
 
     def test_index_failures_are_outcomes(self):
-        indexer = RenditionIndexService(self.renditions, FakeEmbedder(fail=True), self.chunks)
+        indexer = RenditionIndexService(
+            self.renditions, FakeEmbedder(fail=True), self.chunks, WINDOW
+        )
         outcomes = indexer.index_many(Rendition.OCR, [DOI, "10.1000/missing"])
         self.assertEqual([o.status for o in outcomes], ["failed", "failed"])
         self.assertIn("embed server down", outcomes[0].error)
         self.assertIn("no ocr Rendition", outcomes[1].error)
 
     def test_index_many_defaults_to_every_document(self):
-        indexer = RenditionIndexService(self.renditions, self.embedder, self.chunks)
+        indexer = RenditionIndexService(self.renditions, self.embedder, self.chunks, WINDOW)
         self.assertEqual([o.doi for o in indexer.index_many(Rendition.OCR)], [DOI])
 
 
@@ -281,6 +287,7 @@ class IndexRouteTest(RetrievalFixture):
             prompt_sets=config_prompt_sets(),
             ground_truth=None,
             doi_overrides={},
+            chunk_versions=CHUNK_VERSIONS,
             models=FakeModels(self.client, embedder=self.embedder),
             storage=MemoryStorage(chunks=self.chunks),
         )

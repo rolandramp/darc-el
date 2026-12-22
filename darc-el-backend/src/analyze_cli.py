@@ -10,6 +10,8 @@ Examples (from darc-el-backend/, with the gpu compose profile up):
         --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
     python src/analyze_cli.py benchmark --latest
     python src/analyze_cli.py retrieval-check --embed-base-url http://localhost:8201
+    python src/analyze_cli.py retrieval-check --chunking window-1200-150 \\
+        --embed-base-url http://localhost:8201
     python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \\
         --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
     python src/analyze_cli.py migrate-traces
@@ -46,6 +48,11 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
         "--doi-overrides",
         default=str(REPO_ROOT / "config" / "doi_overrides.yaml"),
         help="File stem -> DOI overrides",
+    )
+    parser.add_argument(
+        "--chunk-versions",
+        default=str(REPO_ROOT / "config" / "chunking.yaml"),
+        help="File declaring the Chunk versions and the default one",
     )
 
 
@@ -195,6 +202,11 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="Comma-separated DOIs (default: every Document with a Ground Truth value or quote)",
     )
+    check.add_argument(
+        "--chunking",
+        default=None,
+        help="Name of the Chunk version to check (default: the default in --chunk-versions)",
+    )
     check.add_argument("--source", default=str(REPO_ROOT / "data"), help="Folder with the PDFs")
     check.add_argument(
         "--neo4j-uri",
@@ -313,6 +325,7 @@ def workspace_from_args(args: argparse.Namespace):
         extracted_root=Path(args.extracted_root),
         ground_truth=ground_truth,
         doi_overrides=Path(args.doi_overrides),
+        chunk_versions=Path(args.chunk_versions),
         models=LlmModels(
             registry,
             chat_url=getattr(args, "llm_base_url", None),
@@ -509,7 +522,7 @@ def cmd_retrieval_check(args: argparse.Namespace, workspace) -> int:
         )
 
     try:
-        report = workspace.retrieval_check(PROMPT_SEED_DIR).run(
+        report = workspace.retrieval_check(PROMPT_SEED_DIR, args.chunking).run(
             [Rendition(name) for name in _split(args.renditions)],
             _split(args.dois) or None,
             on_progress,

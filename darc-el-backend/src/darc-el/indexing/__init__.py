@@ -8,18 +8,25 @@ implementation and its in-memory implementation). The chunk store is also the Co
 
 from __future__ import annotations
 
-from .chunks import CHUNK_OVERLAP, CHUNK_SIZE, chunk_text
+from .chunks import CUTTERS, chunk_text
 from .embedding import EmbeddingService
-from .indexer import IndexOutcome, RenditionIndexService, chunk_document
+from .indexer import IndexOutcome, RenditionIndexService, chunk_document, cut_page
 from .neo4j_store import Neo4jChunkStore, vector_index_statement
 from .operation import KIND, IndexingWorkspace, RenditionIndexRequest, start
 from .store import ChunkStore, IndexRecord, InMemoryChunkStore, RenditionChunk, RetrievedChunk
+from .versions import (
+    ChunkVersion,
+    ChunkVersions,
+    load_chunk_versions,
+    resolve_chunk_versions_path,
+)
 
 __all__ = [
-    "CHUNK_OVERLAP",
-    "CHUNK_SIZE",
+    "CUTTERS",
     "KIND",
     "ChunkStore",
+    "ChunkVersion",
+    "ChunkVersions",
     "EmbeddingService",
     "InMemoryChunkStore",
     "IndexOutcome",
@@ -32,6 +39,9 @@ __all__ = [
     "RetrievedChunk",
     "chunk_document",
     "chunk_text",
+    "cut_page",
+    "load_chunk_versions",
+    "resolve_chunk_versions_path",
     "start",
     "vector_index_statement",
 ]

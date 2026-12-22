@@ -38,7 +38,13 @@ from workspace import MemoryStorage, Workspace
 
 import main
 from tests import test_pipeline
-from tests.fakes import FakeModels, InMemoryPromptSetRepository, markdown, prompts_with_few_shot
+from tests.fakes import (
+    CHUNK_VERSIONS,
+    FakeModels,
+    InMemoryPromptSetRepository,
+    markdown,
+    prompts_with_few_shot,
+)
 from tests.paths import REPO_ROOT
 from tests.test_analysis_run_service import RunFixture
 from tests.test_pipeline import PROPERTIES, PipelineFixture, stages
@@ -319,6 +325,7 @@ class CorpusRouteTest(unittest.TestCase):
             prompt_sets=InMemoryPromptSetRepository(seed_dir=prompts),
             ground_truth=SimpleNamespace(dois=lambda: {A}),
             doi_overrides={},
+            chunk_versions=CHUNK_VERSIONS,
             models=FakeModels(client=None),
             storage=MemoryStorage(self.store, chunks),
         )

@@ -21,7 +21,7 @@ from vocabulary import Rendition
 from workspace import Neo4jStorage
 
 import main
-from tests.fakes import FixedChunkRecords, InMemoryTextExtractionOutcomes, markdown
+from tests.fakes import WINDOW, FixedChunkRecords, InMemoryTextExtractionOutcomes, markdown
 from tests.paths import REPO_ROOT
 
 PDF = b"%PDF-1.7\n%fake\n"
@@ -194,7 +194,7 @@ class IndexOutcomeTest(CorpusFixture):
         self.renditions = RenditionStore(root=self.extracted)
 
     def test_indexing_records_the_rendition_fingerprint_and_a_rewrite_makes_it_stale(self):
-        RenditionIndexService(self.renditions, FakeEmbedder(), self.chunks).index(
+        RenditionIndexService(self.renditions, FakeEmbedder(), self.chunks, WINDOW).index(
             DOI_A, Rendition.OCR
         )
         self.assertEqual(
@@ -209,7 +209,7 @@ class IndexOutcomeTest(CorpusFixture):
 
     def test_failure_is_recorded(self):
         outcome = RenditionIndexService(
-            self.renditions, FakeEmbedder(fail=True), self.chunks
+            self.renditions, FakeEmbedder(fail=True), self.chunks, WINDOW
         ).index(DOI_A, Rendition.OCR)
         self.assertEqual(outcome.status, "failed")
         indexing = self.documents(self.chunks.index_states())[DOI_A].renditions["ocr"].indexing
@@ -217,7 +217,7 @@ class IndexOutcomeTest(CorpusFixture):
         self.assertIn("embed server down", indexing.error)
 
     def test_delete_document_drops_chunks_and_outcomes(self):
-        RenditionIndexService(self.renditions, FakeEmbedder(), self.chunks).index(
+        RenditionIndexService(self.renditions, FakeEmbedder(), self.chunks, WINDOW).index(
             DOI_A, Rendition.OCR
         )
         self.assertGreater(self.chunks.delete_document(DOI_A), 0)

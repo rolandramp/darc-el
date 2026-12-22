@@ -12,7 +12,7 @@ from infra.errors import NotConfigured
 from workspace import MemoryStorage, Workspace
 
 import analyze_cli
-from tests.fakes import FakeModels, RecordingOperation, cli_workspace
+from tests.fakes import CHUNK_VERSIONS, FakeModels, RecordingOperation, cli_workspace
 from tests.test_analysis_run_service import GROUND_TRUTH, A, B, RunFixture
 
 
@@ -25,6 +25,7 @@ class AnalysisRunOperationTest(RunFixture):
             prompt_sets=self.prompt_sets,
             ground_truth=GROUND_TRUTH,
             doi_overrides={},
+            chunk_versions=CHUNK_VERSIONS,
             models=FakeModels(self.client),
             storage=MemoryStorage(self.store),
         )

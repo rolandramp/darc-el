@@ -14,7 +14,7 @@ from vocabulary import Rendition
 from workspace import MemoryStorage, Workspace
 
 import analyze_cli
-from tests.fakes import FakeModels, RecordingOperation, cli_workspace, markdown
+from tests.fakes import CHUNK_VERSIONS, FakeModels, RecordingOperation, cli_workspace, markdown
 from tests.test_retrieval import PAGES, FakeEmbedder
 
 DOI = "10.1039/d3mh02090h"
@@ -33,6 +33,7 @@ class IndexingFixture(unittest.TestCase):
             extracted_root=root,
             ground_truth=None,
             doi_overrides={},
+            chunk_versions=CHUNK_VERSIONS,
             models=FakeModels(client=None, embedder=FakeEmbedder()),
             storage=MemoryStorage(chunks=self.chunks),
         )

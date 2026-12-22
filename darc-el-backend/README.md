@@ -615,8 +615,8 @@ works:
 - **`prompted`**: the Markdown Rendition is read page by page (back matter such as
   References is cut). Each page goes to the chat model with the Property's few-shot
   prompt; the values from all pages are merged.
-- **`retrieval`**: the Rendition is cut into page-bound chunks (1200 characters,
-  150 overlap), embedded and stored in Neo4j (see [Neo4j schema](#neo4j-schema)). For each Property, its retrieval queries
+- **`retrieval`**: the Rendition is cut into page-bound chunks (by the default
+  [Chunk version](#chunk-versions)), embedded and stored in Neo4j (see [Neo4j schema](#neo4j-schema)). For each Property, its retrieval queries
   pick the 8 most similar chunks *of that Document and Rendition*. These go to the model
   in reading order, with their page numbers, in one call with the same prompt.
 
@@ -635,6 +635,7 @@ quote is then searched in the text: a value whose quote is not found word for wo
 | Ground Truth | `data/ground_truth/ground_truth.xlsx` | `/app/data/ground_truth/ground_truth.xlsx` | `GROUND_TRUTH_PATH` |
 | Prompt Sets | Neo4j; seeded once from `config/prompts/<property>.yaml` | `/app/config/prompts` (seed files only; editing them changes nothing once seeded) | — |
 | DOI overrides | `config/doi_overrides.yaml` | `/app/config/doi_overrides.yaml` (mounted) | `DOI_OVERRIDES_PATH` |
+| Chunk versions | `config/chunking.yaml` | `/app/config/chunking.yaml` (mounted) | `CHUNKING_PATH` |
 
 **Managing the Ground Truth.** `GET /ground-truth` tells whether the workbook is there and
 what it holds; `PUT /ground-truth` uploads or replaces it (`.xlsx`, at most 10 MB, stored under
@@ -651,6 +652,39 @@ next DOI, are further materials of the same paper. Columns are found by header n
 (`Overpotential (mV)`, `Stability test (h)`, `Activation energy (kJ/mol)`, …). A blank
 cell means "not reported". Adding an `Activation energy (kJ/mol)` column makes Eₐ
 scorable without code changes.
+
+### Chunk versions
+
+`config/chunking.yaml` names the ways of cutting Chunks and the `default` one, which Indexing and
+the Retrieval Method use. It is read again for every request. Every key is required and unknown
+ones are refused:
+
+```yaml
+default: window-1200-150
+versions:
+  window-1200-150:
+    cutter: window      # or structure
+    size: 1200          # most characters in a Chunk
+    overlap: 150        # characters repeated from the Chunk before, below size
+    cleanup: false      # not available yet
+    context: false      # not available yet
+```
+
+- **`window`** cuts character windows, wherever they end.
+- **`structure`** cuts at headings, then between paragraphs, then between sentences, and joins small
+  pieces up to `size`. An HTML table stays whole with its caption; one over `size` is cut between
+  rows and each part repeats the header. `overlap` repeats whole sentences where a paragraph is
+  cut. A sentence over `size` is cut into windows. Only a table row over `size`, or a table header
+  with the row below it, makes a longer Chunk.
+
+The name is only a label. The settings recorded on runs and Findings hold the effective values,
+with the cutter's revision (`CUTTERS` in `indexing/chunks.py`, raised when a code change
+alters its Chunks); `window` keeps the short form
+`chunks=1200/150` as long as its code is unchanged.
+
+**After changing the default, index again with `--overwrite`:** Neo4j holds one set of Chunks per
+Document and Rendition, so until then a run searches the old Chunks but records the new version, and later runs
+reuse those Findings.
 
 ### Prompt Sets
 
@@ -774,6 +808,8 @@ python src/analyze_cli.py benchmark --latest
 
 # how often retrieval finds known values and quotes (embedding model only, no chat model)
 python src/analyze_cli.py retrieval-check --embed-base-url http://localhost:8201
+# the same for another Chunk version of config/chunking.yaml
+python src/analyze_cli.py retrieval-check --chunking <name> --embed-base-url http://localhost:8201
 
 # everything: PDFs -> Markdown -> Chunks -> 4 runs -> Benchmark
 python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \
@@ -820,6 +856,9 @@ table gives the targets found in the top 4, 8, 12 and 16 Chunks, and within the 
 characters (the last Chunk is cut off there), so that larger Chunks gain nothing from their size.
 Below it are the Documents left out, those with a one-page PDF, and the
 targets missed in the top 8, with their pages.
+
+`--chunking <name>` checks another [Chunk version](#chunk-versions) than the default; the result
+names the version and its effective values.
 
 It cuts and embeds in memory and only reads from Neo4j. Without Neo4j it uses the Ground Truth
 only and says so. A Property without a Prompt Set in Neo4j takes its queries from `config/prompts`,

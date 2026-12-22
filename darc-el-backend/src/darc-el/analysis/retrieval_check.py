@@ -18,8 +18,7 @@ from typing import Any, Literal
 from corpus import RenditionStore, fingerprint, pdf_page_count
 from ground_truth import GroundTruth
 from indexing import (
-    CHUNK_OVERLAP,
-    CHUNK_SIZE,
+    ChunkVersion,
     InMemoryChunkStore,
     RenditionIndexService,
     RetrievedChunk,
@@ -37,7 +36,8 @@ from .store import AnalysisStore
 from .value_text import ValueFinder
 
 TOP_KS = (4, 8, 12, 16)
-BUDGET_CHARACTERS = DEFAULT_TOP_K * CHUNK_SIZE
+# 8 Chunks of 1,200 characters. The same for every Chunk version, so that they compare.
+BUDGET_CHARACTERS = 9600
 
 TargetKind = Literal["value", "quote"]
 
@@ -100,7 +100,8 @@ class RetrievalCheckReport(BaseModel):
     """The result, with everything it depends on. It holds no time: the same inputs give the
     same report."""
 
-    chunks: str
+    chunk_version: str
+    chunks: str = Field(description="The Chunk version's effective values.")
     embedding_model: str
     prompt_versions: dict[Property, str]
     queries: dict[Property, list[str]]
@@ -212,6 +213,7 @@ class RetrievalCheck:
         embedder: Any,
         ground_truth: GroundTruth | None,
         prompt_sets: Mapping[Property, PromptSetVersion],
+        version: ChunkVersion,
         findings: Sequence[StoredFinding] = (),
         pdfs: Mapping[str, Path] | None = None,
         without_neo4j: str | None = None,
@@ -221,6 +223,7 @@ class RetrievalCheck:
         self.embedder = embedder
         self.ground_truth = ground_truth
         self.prompt_sets = prompt_sets
+        self.version = version
         self.findings = findings
         self.pdfs = pdfs or {}
         self.without_neo4j = without_neo4j
@@ -270,7 +273,8 @@ class RetrievalCheck:
         targets = [target for _, _, found in work for target in found]
         used = [prop for prop in Property if any(t.property is prop for t in targets)]
         return RetrievalCheckReport(
-            chunks=f"{CHUNK_SIZE}/{CHUNK_OVERLAP}",
+            chunk_version=self.version.name,
+            chunks=self.version.settings,
             embedding_model=getattr(self.embedder, "model_name", "?"),
             prompt_versions={prop: self._prompt_set(prop).tag for prop in used},
             queries={prop: self._prompt_set(prop).prompt_set.retrieval_queries for prop in used},
@@ -292,7 +296,9 @@ class RetrievalCheck:
         document = self.renditions.read(doi, rendition)
         source = fingerprint(Path(document.path))
         store = InMemoryChunkStore()
-        indexer = RenditionIndexService(self.renditions, _OneAtATime(self.embedder), store)
+        indexer = RenditionIndexService(
+            self.renditions, _OneAtATime(self.embedder), store, self.version
+        )
         outcome = indexer.index(doi, rendition)
         if outcome.status == "failed":
             raise Unavailable(f"{doi}: {outcome.error}")
@@ -363,7 +369,7 @@ def _rows(targets: Sequence[Target]) -> list[CheckRow]:
 
 def format_retrieval_check(report: RetrievalCheckReport) -> str:
     """The table, what it leaves out, and the targets missed at the Retrieval Method's top k."""
-    lines = [f"Chunks {report.chunks}, {report.embedding_model}"]
+    lines = [f"Chunks {report.chunk_version} ({report.chunks}), {report.embedding_model}"]
     if report.without_neo4j:
         lines.append(f"Ground Truth only: Neo4j could not be read ({report.without_neo4j})")
     if report.seeded_prompt_sets:
