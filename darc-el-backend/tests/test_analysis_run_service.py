@@ -28,8 +28,11 @@ from tests.fakes import (
     CHAT_PARAMETERS,
     FakeChatClient,
     InMemoryPromptSetRepository,
+    answer_timeout,
+    connect_timeout,
     last_passage,
     markdown,
+    unreachable,
 )
 from tests.paths import REPO_ROOT
 
@@ -183,6 +186,33 @@ class AnalysisRunServiceTest(RunFixture):
         self.assertEqual(service.run(request).summary()["reused"], 1)
         bigger = service.run(request.model_copy(update={"max_tokens": 4096}))
         self.assertEqual(bigger.summary()["analysed"], 1)
+
+    def test_a_timed_out_page_fails_alone_and_the_run_completes(self):
+        def slow_intro(messages, n):
+            return answer_timeout() if "intro" in last_passage(messages) else reply(messages, n)
+
+        self.client = FakeChatClient(slow_intro)
+        run = self.service().run(
+            AnalysisRunRequest(properties=[Property.OVERPOTENTIAL], dois=[A, B])
+        )
+        self.assertEqual(run.state, "completed")
+        self.assertEqual(run.summary()["analysed"], 2)
+        self.assertEqual(len(self.client.calls), 3)  # A's two pages and B's one, each once
+        finding = next(f for f in self.store.run_findings(run.id) if f.doi == A)
+        self.assertEqual((finding.pages_asked, finding.pages_failed), (2, 1))
+        self.assertTrue(finding.reported)
+
+    def test_a_provider_that_cannot_be_reached_fails_the_run_after_its_retries(self):
+        for name, error in {"refused": unreachable(), "connect timeout": connect_timeout()}.items():
+            with self.subTest(name):
+                self.client = FakeChatClient(lambda messages, n: error)
+                service = self.service()
+                service.asker_factory = lambda model: PropertyAsker(
+                    self.client, "m", **CHAT_PARAMETERS, sleep=lambda seconds: None
+                )
+                run = service.run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+                self.assertEqual((run.state, run.outcomes), ("failed", []))
+                self.assertEqual(len(self.client.calls), 3)
 
     def test_overwrite_asks_again(self):
         request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL])
@@ -344,8 +374,23 @@ SENDING_EVERYTHING = {
     "temperature": 0.2,
     "top_p": 0.9,
     "reasoning_effort": "high",
+    "seed": 1,
+    "presence_penalty": 1.5,
+    "top_k": 20,
 }
-NULLABLE = {"temperature": 0.7, "top_p": 0.5, "reasoning_effort": "low"}
+NULLABLE = {
+    "temperature": 0.7,
+    "top_p": 0.5,
+    "reasoning_effort": "low",
+    "seed": 0,
+    "presence_penalty": 0.0,
+    "top_k": 5,
+}
+
+
+def sent(call):
+    """The fields of a request as the provider sees them: `extra_body` is merged into the body."""
+    return {**call, **call.get("extra_body", {})}
 
 
 class NullableOverridesTest(RunFixture):
@@ -360,7 +405,7 @@ class NullableOverridesTest(RunFixture):
         request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL], dois=[A], **overrides)
         run = self.service().run(request)
         self.assertEqual(run.state, "completed")
-        return run, self.client.calls[-1], self.store.run_findings(run.id)[0]
+        return run, sent(self.client.calls[-1]), self.store.run_findings(run.id)[0]
 
     def test_a_missing_field_keeps_the_registry_value(self):
         run, call, finding = self.run_with()
@@ -418,11 +463,51 @@ class NullableOverridesTest(RunFixture):
                 self.assertEqual(run.summary()["analysed"], 1)
                 self.assertGreater(len(self.client.calls), calls)
 
+    def test_runs_that_differ_only_in_seed_share_no_findings_and_the_same_seed_reuses(self):
+        first, _, _ = self.run_with(seed=1)
+        second, _, _ = self.run_with(seed=2)
+        self.assertEqual(second.summary()["analysed"], 1)
+        keys = [{f.key for f in self.store.run_findings(run.id)} for run in (first, second)]
+        self.assertTrue(keys[0].isdisjoint(keys[1]))
+        calls = len(self.client.calls)
+        again, _, _ = self.run_with(seed=1)
+        self.assertEqual(again.summary()["reused"], 1)
+        self.assertEqual({f.key for f in self.store.run_findings(again.id)}, keys[0])
+        self.assertEqual(len(self.client.calls), calls)
+
+    def test_a_different_presence_penalty_or_top_k_asks_again(self):
+        self.run_with()
+        for update in ({"presence_penalty": 0}, {"presence_penalty": None}, {"top_k": 5}):
+            with self.subTest(update):
+                run, _, _ = self.run_with(**update)
+                self.assertEqual(run.summary()["analysed"], 1)
+
+    def test_switching_the_json_schema_off_in_the_registry_asks_again(self):
+        run, _, finding = self.run_with()
+        self.assertIs(run.use_json_schema, True)
+        self.assertIs(finding.use_json_schema, True)
+        with patch.dict(SENDING_EVERYTHING, use_json_schema=False):
+            run, call, finding = self.run_with()
+        self.assertEqual(run.summary()["analysed"], 1)
+        self.assertNotIn("response_format", call)
+        self.assertIs(run.use_json_schema, False)
+        self.assertIs(finding.use_json_schema, False)
+
     def test_overrides_have_the_registry_bounds(self):
-        for bad in ({"top_p": 0}, {"top_p": 1.1}, {"reasoning_effort": "extreme"}):
+        for bad in (
+            {"top_p": 0},
+            {"top_p": 1.1},
+            {"reasoning_effort": "extreme"},
+            {"seed": -1},
+            {"seed": 1.5},
+            {"presence_penalty": -2.1},
+            {"presence_penalty": 2.1},
+            {"top_k": 0},
+        ):
             with self.subTest(bad), self.assertRaises(ValueError):
                 AnalysisRunRequest(**bad)
-        AnalysisRunRequest(top_p=1, reasoning_effort="max")
+        AnalysisRunRequest(top_p=1, reasoning_effort="max", seed=0, presence_penalty=-2, top_k=1)
+        AnalysisRunRequest(presence_penalty=2)
 
 
 class FindingKeyTest(unittest.TestCase):
@@ -448,6 +533,33 @@ class FindingKeyTest(unittest.TestCase):
             self.key(top_p=0.9, reasoning_effort="high"),
         }
         self.assertEqual(len(keys), 7)
+
+    def test_a_finding_that_sends_no_new_parameter_with_the_schema_on_keeps_its_old_key(self):
+        # Pinned before seed, presence_penalty, top_k and use_json_schema were part of the key.
+        not_sent = {"seed": None, "presence_penalty": None, "top_k": None}
+        for schema in (True, None):  # None: not recorded, counts as on
+            with self.subTest(schema):
+                self.assertEqual(
+                    self.key(**not_sent, use_json_schema=schema), "582f679294cde465c878efee"
+                )
+        self.assertEqual(
+            self.key(top_p=0.9, reasoning_effort="high", **not_sent, use_json_schema=True),
+            "5d349eb25ae1680cbf635cd5",
+        )
+
+    def test_each_new_parameter_and_the_schema_being_off_give_their_own_key(self):
+        keys = {
+            self.key(),
+            self.key(seed=0),
+            self.key(seed=1),
+            self.key(presence_penalty=0.0),
+            self.key(presence_penalty=1.5),
+            self.key(top_k=1),
+            self.key(top_k=20),
+            self.key(use_json_schema=False),
+        }
+        self.assertEqual(len(keys), 8)
+        self.assertEqual(self.key(presence_penalty=0), self.key(presence_penalty=0.0))
 
 
 class ExportAndNodesTest(RunFixture):
@@ -526,6 +638,23 @@ class ExportAndNodesTest(RunFixture):
         finding = node_to_finding(old_finding)
         self.assertEqual((finding.top_p, finding.reasoning_effort), (None, None))
 
+    def test_records_stored_before_the_new_parameters_load_the_schema_as_not_recorded(self):
+        new = ("seed", "presence_penalty", "top_k", "use_json_schema")
+        old_run = run_to_node(self.run_)
+        old_finding = finding_to_node(self.findings[0])
+        for name in new:
+            del old_run[name], old_finding[name]
+        for record in (node_to_run(old_run), node_to_finding(old_finding)):
+            self.assertEqual([getattr(record, name) for name in new], [None] * 4)
+            self.assertEqual(record.max_tokens, 2048)
+
+    def test_the_new_parameters_round_trip_through_nodes(self):
+        update = {"seed": 0, "presence_penalty": 0.0, "top_k": 20, "use_json_schema": False}
+        finding = self.findings[0].model_copy(update=update)
+        self.assertEqual(node_to_finding(finding_to_node(finding)), finding)
+        run = self.run_.model_copy(update=update)
+        self.assertEqual(node_to_run(run_to_node(run)), run)
+
     def test_csv_carries_the_parameters(self):
         cells = first_csv_row(self.run_, self.findings)
         self.assertEqual((cells["temperature"], cells["max_tokens"]), ("0.0", "2048"))
@@ -547,6 +676,22 @@ class ExportAndNodesTest(RunFixture):
             (cells["temperature"], cells["max_tokens"], cells["top_p"], cells["reasoning_effort"]),
             ("", "", "", ""),
         )
+
+    def test_csv_writes_the_new_parameters_and_an_unrecorded_schema_as_empty(self):
+        names = ("seed", "presence_penalty", "top_k", "use_json_schema")
+
+        def cells(**update):
+            row = first_csv_row(self.run_, [self.findings[0].model_copy(update=update)])
+            return tuple(row[name] for name in names)
+
+        self.assertEqual(cells(), ("–", "–", "–", "True"))
+        self.assertEqual(
+            cells(seed=0, presence_penalty=0.0, top_k=20, use_json_schema=False),
+            ("0", "0.0", "20", "False"),
+        )
+        # Stored after max_tokens but before the schema was: not sent, and not recorded.
+        self.assertEqual(cells(use_json_schema=None), ("–", "–", "–", ""))
+        self.assertEqual(cells(max_tokens=None, use_json_schema=None), ("", "", "", ""))
 
     def test_top_p_and_effort_round_trip_through_nodes(self):
         finding = self.findings[0].model_copy(update={"top_p": 0.9, "reasoning_effort": "high"})

@@ -36,6 +36,7 @@ from .models import (
     Statement,
     StoredFinding,
     finding_key,
+    json_schema_display,
     parameter_display,
     parameters_recorded,
 )
@@ -134,6 +135,7 @@ __all__ = [
     "finding_to_node",
     "findings_to_csv",
     "format_trial",
+    "json_schema_display",
     "merge_findings",
     "migrate_traces",
     "node_to_finding",

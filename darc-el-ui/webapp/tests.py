@@ -241,6 +241,10 @@ class AnalysisPageTest(SimpleTestCase):
             "max_tokens": 2048,
             "top_p": None,
             "reasoning_effort": "high",
+            "seed": 1,
+            "presence_penalty": 0.0,
+            "top_k": None,
+            "use_json_schema": False,
         }
         old = {
             **ROW,
@@ -255,17 +259,21 @@ class AnalysisPageTest(SimpleTestCase):
         )
         html = response.content.decode()
         table = html[html.index('id="benchmark"') :]
-        for header in ("Model", "Temperature", "Max tokens", "Top P", "Reasoning effort"):
+        for header in ("Model", *PARAMETER_HEADERS):
             self.assertIn(f"<th>{header}</th>", table)
         self.assertIn(
             '<td class="wrap">ministral</td><td class="temperature">0.0</td><td class="max-tokens">2048</td>'
-            '<td class="top-p">–</td><td class="reasoning-effort">high</td>',
+            '<td class="top-p">–</td><td class="reasoning-effort">high</td>'
+            '<td class="seed">1</td><td class="presence-penalty">0.0</td>'
+            '<td class="top-k">–</td><td class="json-schema">off</td>',
             table,
         )
         # Runs stored before the values were recorded are their own group, all "?".
         self.assertIn(
             '<td class="wrap">ministral</td><td class="temperature">?</td><td class="max-tokens">?</td>'
-            '<td class="top-p">?</td><td class="reasoning-effort">?</td>',
+            '<td class="top-p">?</td><td class="reasoning-effort">?</td>'
+            '<td class="seed">?</td><td class="presence-penalty">?</td>'
+            '<td class="top-k">?</td><td class="json-schema">?</td>',
             table,
         )
 
@@ -1782,6 +1790,18 @@ def scoped_run(run_id, scope, started_at="2026-12-08T10:00:00+00:00", **fields):
     }
 
 
+PARAMETER_HEADERS = (
+    "Temperature",
+    "Max tokens",
+    "Top P",
+    "Reasoning effort",
+    "Seed",
+    "Presence penalty",
+    "Top K",
+    "JSON schema",
+)
+
+
 class RunsTableTest(SimpleTestCase):
     """The one runs table of the Analysis page, for every Run Scope."""
 
@@ -1814,13 +1834,18 @@ class RunsTableTest(SimpleTestCase):
             max_tokens=2048,
             top_p=0.9,
             reasoning_effort="high",
+            seed=0,
+            presence_penalty=1.5,
+            top_k=20,
+            use_json_schema=True,
         )
+        # Stored before seed, presence_penalty, top_k and use_json_schema existed.
         not_sent = scoped_run(
             "c1", "corpus", temperature=None, max_tokens=2048, top_p=None, reasoning_effort=None
         )
         old = scoped_run("g2", "ground_truth")  # stored before the values were recorded
         response = self.page([recorded, not_sent, old], query="?scope=all")
-        for header in ("Temperature", "Max tokens", "Top P", "Reasoning effort"):
+        for header in PARAMETER_HEADERS:
             self.assertContains(response, f"<th>{header}</th>", html=False)
         html = response.content.decode()
         g1 = html[html.index('data-run="g1"') : html.index('data-run="c1"')]
@@ -1828,18 +1853,24 @@ class RunsTableTest(SimpleTestCase):
         g2 = html[html.index('data-run="g2"') :]
         self.assertIn(
             '<td class="temperature">0.0</td><td class="max-tokens">2048</td>'
-            '<td class="top-p">0.9</td><td class="reasoning-effort">high</td>',
+            '<td class="top-p">0.9</td><td class="reasoning-effort">high</td>'
+            '<td class="seed">0</td><td class="presence-penalty">1.5</td>'
+            '<td class="top-k">20</td><td class="json-schema">on</td>',
             g1,
         )
         # "Not sent" is a dash, "not recorded" a question mark.
         self.assertIn(
             '<td class="temperature">–</td><td class="max-tokens">2048</td>'
-            '<td class="top-p">–</td><td class="reasoning-effort">–</td>',
+            '<td class="top-p">–</td><td class="reasoning-effort">–</td>'
+            '<td class="seed">–</td><td class="presence-penalty">–</td>'
+            '<td class="top-k">–</td><td class="json-schema">?</td>',
             c1,
         )
         self.assertIn(
             '<td class="temperature">?</td><td class="max-tokens">?</td>'
-            '<td class="top-p">?</td><td class="reasoning-effort">?</td>',
+            '<td class="top-p">?</td><td class="reasoning-effort">?</td>'
+            '<td class="seed">?</td><td class="presence-penalty">?</td>'
+            '<td class="top-k">?</td><td class="json-schema">?</td>',
             g2,
         )
 
@@ -1871,6 +1902,42 @@ class RunsTableTest(SimpleTestCase):
         ]
         rows = self.page(runs).context["runs_shown"]
         self.assertEqual([row["latest"] for row in rows], [True, True, True])
+
+    def test_runs_that_differ_only_in_seed_are_each_latest_and_all_ticked(self):
+        runs = [
+            scoped_run(f"s{seed}", "ground_truth", max_tokens=2048, seed=seed) for seed in (0, 1, 2)
+        ]
+        runs.append(scoped_run("none", "ground_truth", max_tokens=2048))
+        response = self.page(runs, "?select=latest")
+        rows = response.context["runs_shown"]
+        self.assertEqual([row["latest"] for row in rows], [True] * 4)
+        self.assertEqual([row["ticked"] for row in rows], [True] * 4)
+
+    def test_latest_is_per_presence_penalty_top_k_and_json_schema_too(self):
+        shared = {"max_tokens": 2048, "use_json_schema": True}
+        runs = [
+            scoped_run("plain", "ground_truth", **shared),
+            scoped_run("penalty", "ground_truth", **shared, presence_penalty=0.0),
+            scoped_run("top_k", "ground_truth", **shared, top_k=20),
+            scoped_run("off", "ground_truth", **{**shared, "use_json_schema": False}),
+        ]
+        rows = self.page(runs).context["runs_shown"]
+        self.assertEqual([row["latest"] for row in rows], [True] * 4)
+
+    def test_an_unrecorded_json_schema_groups_with_on_for_latest(self):
+        runs = [
+            scoped_run(
+                "new",
+                "ground_truth",
+                "2026-12-09T10:00:00+00:00",
+                max_tokens=2048,
+                seed=None,
+                use_json_schema=True,
+            ),
+            scoped_run("old", "ground_truth", "2026-12-08T10:00:00+00:00", max_tokens=2048),
+        ]
+        rows = self.page(runs).context["runs_shown"]
+        self.assertEqual([row["latest"] for row in rows], [True, False])
 
     def test_the_scope_filter_shows_the_runs_of_one_scope(self):
         runs = [
@@ -2025,6 +2092,10 @@ CHAT_PARAMETERS = {
     "use_json_schema": True,
     "top_p": None,
     "reasoning_effort": None,
+    "seed": None,
+    "presence_penalty": None,
+    "top_k": None,
+    "request_timeout": 600.0,
 }
 OCR_PARAMETERS = {"temperature": 0.0, "max_tokens": 16384, "request_timeout": 600.0}
 REGISTRY = {
@@ -2183,6 +2254,10 @@ class ModelsPageTest(SimpleTestCase):
             use_json_schema="on",
             top_p_not_sent="on",
             reasoning_effort="",
+            seed_not_sent="on",
+            presence_penalty_not_sent="on",
+            top_k_not_sent="on",
+            request_timeout="600",
         )
         models = self.saved_registry()["models"]
         for name in ("fresh-model", "typed-one", "typed-two"):
@@ -2223,7 +2298,12 @@ class ModelsPageTest(SimpleTestCase):
             {
                 "provider": "cloud",
                 "role": "chat",
-                "parameters": {"temperature": 0.7, "max_tokens": 8192, "use_json_schema": False},
+                "parameters": {
+                    "temperature": 0.7,
+                    "max_tokens": 8192,
+                    "use_json_schema": False,
+                    "request_timeout": 99.0,
+                },
             },
         )
         self.assertContains(response, "Saved cloud-chat")
@@ -2275,6 +2355,80 @@ class ModelsPageTest(SimpleTestCase):
                 "reasoning_effort": None,
             },
         )
+
+    def save_chat_model(self, **fields):
+        """The response to saving cloud-chat with a complete form changed by `fields`."""
+        form = {
+            "temperature": "0",
+            "max_tokens": "10",
+            "top_p_not_sent": "on",
+            "reasoning_effort": "",
+            "seed_not_sent": "on",
+            "presence_penalty_not_sent": "on",
+            "top_k_not_sent": "on",
+            "request_timeout": "600",
+        } | fields
+        form = {key: value for key, value in form.items() if value is not None}
+        return self.post(action="save_model", model="cloud-chat", role="chat", **form)
+
+    def test_a_chat_model_saves_seed_presence_penalty_top_k_and_request_timeout(self):
+        self.backend()
+        self.save_chat_model(
+            seed="9007199254740993",  # more digits than a float holds
+            seed_not_sent=None,
+            presence_penalty="-1.5",
+            presence_penalty_not_sent=None,
+            top_k="20",
+            top_k_not_sent=None,
+            request_timeout="90.5",
+        )
+        self.assertEqual(
+            self.saved_registry()["models"]["cloud-chat"]["parameters"],
+            {
+                "temperature": 0.0,
+                "max_tokens": 10,
+                "use_json_schema": False,
+                "top_p": None,
+                "reasoning_effort": None,
+                "seed": 9007199254740993,
+                "presence_penalty": -1.5,
+                "top_k": 20,
+                "request_timeout": 90.5,
+            },
+        )
+
+    def test_a_zero_seed_and_presence_penalty_survive_a_save_and_reload(self):
+        self.backend()
+        self.save_chat_model(
+            seed="0",
+            seed_not_sent=None,
+            presence_penalty="0",
+            presence_penalty_not_sent=None,
+        )
+        saved = self.saved_registry()["models"]["cloud-chat"]
+        self.assertEqual(
+            (saved["parameters"]["seed"], saved["parameters"]["presence_penalty"]), (0, 0)
+        )
+        form = self.model_form(self.page_with(**{"cloud-chat": saved}), "cloud-chat")
+        self.assertRegex(form, r'name="seed" value="0"')
+        self.assertRegex(form, r'name="presence_penalty" value="0.0"')
+        self.assertNotRegex(form, r'name="seed_not_sent" checked')
+        self.assertNotRegex(form, r'name="presence_penalty_not_sent" checked')
+        self.assertRegex(form, r'name="top_k_not_sent" checked')
+
+    def test_request_timeout_is_shown_for_every_role_but_embedding(self):
+        page = self.page_with(bare={"provider": "local"})
+        for name in ("local-chat", "bare", "local-ocr"):
+            self.assertRegex(
+                self.model_form(page, name),
+                r'<input[^>]*name="request_timeout"[^>]*min="0" step="any">',
+                name,
+            )
+        self.assertRegex(
+            self.model_form(page, "local-embed"),
+            r'<input[^>]*name="request_timeout"[^>]*step="any" disabled>',
+        )
+        self.assertNotIn("request_timeout_not_sent", page)
 
     def page_with(self, **models):
         """The Models page with some of the registry's models replaced."""
@@ -2334,6 +2488,9 @@ class ModelsPageTest(SimpleTestCase):
         self.assertRegex(ocr_form, r'<input type="checkbox" name="temperature_not_sent" disabled>')
         add_form = page.split('value="add_models"')[1].split("</form>")[0]
         self.assertRegex(add_form, r'name="top_p_not_sent" checked>')
+        for key in ("seed", "presence_penalty", "top_k"):
+            self.assertRegex(ocr_form, rf'name="{key}_not_sent" checked disabled>')
+            self.assertRegex(add_form, rf'name="{key}_not_sent" checked>')
         self.assertRegex(add_form, r'<option value="" selected>not sent</option>')
         self.assertNotRegex(add_form, r'name="temperature_not_sent" checked')
 
@@ -2350,6 +2507,9 @@ class ModelsPageTest(SimpleTestCase):
             top_p="0.5",
             top_p_not_sent="on",
             reasoning_effort="high",
+            seed="1",
+            presence_penalty="0.5",
+            top_k_not_sent="on",
         )
         self.assertEqual(
             self.saved_registry()["models"]["local-ocr"]["parameters"],
@@ -2371,6 +2531,17 @@ class ModelsPageTest(SimpleTestCase):
         self.assertContains(response, "top_p is both set to 0.9 and ticked as not sent")
         self.assertFalse(any(method == "PUT" for method, _, _ in self.calls))
 
+    def test_a_seed_penalty_or_top_k_with_not_sent_ticked_is_refused(self):
+        self.backend()
+        for key, value, shown in (
+            ("seed", "0", "0"),
+            ("presence_penalty", "0", "0.0"),
+            ("top_k", "20", "20"),
+        ):
+            response = self.save_chat_model(**{key: value})
+            self.assertContains(response, f"{key} is both set to {shown} and ticked as not sent")
+        self.assertFalse(any(method == "PUT" for method, _, _ in self.calls))
+
     def test_a_role_change_to_chat_saves_every_chat_key(self):
         self.backend()
         # what local-ocr's form sends once its role is changed to chat: the chat fields as it started
@@ -2384,6 +2555,9 @@ class ModelsPageTest(SimpleTestCase):
             top_p="",
             top_p_not_sent="on",
             reasoning_effort="",
+            seed_not_sent="on",
+            presence_penalty_not_sent="on",
+            top_k_not_sent="on",
         )
         self.assertEqual(
             self.saved_registry()["models"]["local-ocr"]["parameters"],
@@ -2393,6 +2567,10 @@ class ModelsPageTest(SimpleTestCase):
                 "use_json_schema": False,
                 "top_p": None,
                 "reasoning_effort": None,
+                "seed": None,
+                "presence_penalty": None,
+                "top_k": None,
+                "request_timeout": 600.0,
             },
         )
 
@@ -2439,7 +2617,7 @@ class ModelsPageTest(SimpleTestCase):
 
     def test_a_role_less_model_has_chat_parameters_or_none(self):
         self.backend()
-        # the form's starting choices (top_p and reasoning_effort not sent) don't count as set
+        # the form's starting choices (every nullable key but temperature not sent) don't count as set
         self.post(
             action="save_model",
             model="cloud-chat",
@@ -2448,6 +2626,10 @@ class ModelsPageTest(SimpleTestCase):
             max_tokens="",
             top_p_not_sent="on",
             reasoning_effort="",
+            seed_not_sent="on",
+            presence_penalty_not_sent="on",
+            top_k_not_sent="on",
+            request_timeout="",
         )
         self.assertEqual(self.saved_registry()["models"]["cloud-chat"], {"provider": "cloud"})
         self.calls.clear()
@@ -2478,6 +2660,19 @@ class ModelsPageTest(SimpleTestCase):
         ):
             response = self.post(action="save_model", model="cloud-chat", role="chat", **bad)
             self.assertContains(response, "Not saved")
+        for key, value, reason in (
+            ("seed", "-1", "seed must be a whole number of at least 0"),
+            ("seed", "1.5", "seed must be a whole number of at least 0"),
+            ("seed", "9007199254740993.5", "seed must be a whole number of at least 0"),
+            ("top_k", "0.99999999999999999999", "top_k must be a whole number of at least 1"),
+            ("top_k", "0", "top_k must be a whole number of at least 1"),
+            ("top_k", "2.5", "top_k must be a whole number of at least 1"),
+            ("presence_penalty", "-2.1", "presence_penalty must be from -2 to 2"),
+            ("presence_penalty", "2.1", "presence_penalty must be from -2 to 2"),
+            ("request_timeout", "0", "request_timeout must be more than 0"),
+        ):
+            response = self.save_chat_model(**{key: value, f"{key}_not_sent": None})
+            self.assertContains(response, reason)
         response = self.post(
             action="save_model",
             model="local-ocr",
@@ -2495,6 +2690,9 @@ class ModelsPageTest(SimpleTestCase):
         self.assertContains(response, 'name="temperature"')
         self.assertContains(response, 'min="0" max="2"')
         self.assertContains(response, 'name="max_tokens" min="1" step="1"')
+        self.assertContains(response, 'name="seed" min="0" step="1"')
+        self.assertContains(response, 'name="presence_penalty" min="-2" max="2" step="any"')
+        self.assertContains(response, 'name="top_k" min="1" step="1"')
 
     def test_add_models_with_the_parameters_of_their_role(self):
         self.backend()
@@ -2659,6 +2857,12 @@ class ChatModelPickerTest(SimpleTestCase):
             "top_p": "",
             "top_p_not_sent": True,
             "reasoning_effort": "",
+            "seed": "",
+            "seed_not_sent": True,
+            "presence_penalty": "",
+            "presence_penalty_not_sent": True,
+            "top_k": "",
+            "top_k_not_sent": True,
         }
         self.assertEqual(parameters[""], expected)
         self.assertEqual(parameters["cloud-chat"], expected)
@@ -2696,8 +2900,34 @@ class ChatModelPickerTest(SimpleTestCase):
         self.assertEqual(body["temperature"], 0.7)
         self.assertNotIn("max_tokens", body)
 
-    # The form as the default chat model prefills it: temperature 0.0, max_tokens 2048, top_p
-    # and reasoning_effort not sent.
+    def test_seed_presence_penalty_and_top_k_are_prefilled_and_follow_the_model(self):
+        registry = json.loads(json.dumps(REGISTRY_PAYLOAD))
+        models = registry["registry"]["models"]
+        models["local-chat"]["parameters"].update(seed=0, presence_penalty=0.0)
+        models["cloud-chat"]["parameters"].update(seed=7, top_k=20)
+        self.backend({("GET", "/llm/registry"): (200, registry)})
+        response = self.client.get(reverse("analysis"))
+        # 0 is a value, not "not sent".
+        for key, value in (("seed", "0"), ("presence_penalty", "0.0")):
+            self.assertContains(response, f'name="{key}" value="{value}"')
+            self.assertContains(response, f'name="prefilled_{key}" value="{value}"')
+            self.assertContains(response, f'name="{key}_not_sent" data-parameter="{key}_not_sent">')
+        self.assertContains(response, 'name="top_k" value=""')
+        self.assertContains(
+            response, 'name="top_k_not_sent" data-parameter="top_k_not_sent" checked'
+        )
+        # The values the page's script switches the inputs to.
+        cloud = response.context["chat_models"]["parameters"]["cloud-chat"]
+        self.assertEqual(
+            {key: cloud[key] for key in ("seed", "seed_not_sent", "top_k", "top_k_not_sent")},
+            {"seed": "7", "seed_not_sent": False, "top_k": "20", "top_k_not_sent": False},
+        )
+        self.assertTrue(cloud["presence_penalty_not_sent"])
+        # request_timeout is set only in the registry (spec decision 7).
+        self.assertNotContains(response, 'name="request_timeout"')
+
+    # The form as the default chat model prefills it: temperature 0.0, max_tokens 2048, the
+    # others not sent.
     PREFILLED_FORM = {
         "temperature": "0.0",
         "prefilled_temperature": "0.0",
@@ -2709,12 +2939,50 @@ class ChatModelPickerTest(SimpleTestCase):
         "prefilled_top_p_not_sent": "on",
         "reasoning_effort": "",
         "prefilled_reasoning_effort": "",
+        "seed_not_sent": "on",
+        "prefilled_seed": "",
+        "prefilled_seed_not_sent": "on",
+        "presence_penalty_not_sent": "on",
+        "prefilled_presence_penalty": "",
+        "prefilled_presence_penalty_not_sent": "on",
+        "top_k_not_sent": "on",
+        "prefilled_top_k": "",
+        "prefilled_top_k_not_sent": "on",
     }
 
     def test_an_unchanged_prefill_sends_no_model_parameters(self):
         body = self.pipeline_body(self.PREFILLED_FORM)
-        for key in ("temperature", "max_tokens", "top_p", "reasoning_effort"):
+        for key in CHAT_PARAMETERS:
             self.assertNotIn(key, body)
+
+    def test_a_seed_and_presence_penalty_of_0_are_sent_as_0(self):
+        form = {**self.PREFILLED_FORM, "seed": "0", "presence_penalty": "0"}
+        del form["seed_not_sent"], form["presence_penalty_not_sent"]
+        body = self.pipeline_body(form)
+        self.assertEqual((body["seed"], body["presence_penalty"]), (0, 0))
+        self.assertNotIn("top_k", body)
+
+    def test_a_seed_presence_penalty_and_top_k_changed_to_not_sent_are_sent_as_null(self):
+        form = {**self.PREFILLED_FORM}
+        for key, value in (("seed", "3"), ("presence_penalty", "0.0"), ("top_k", "20")):
+            form[f"prefilled_{key}"] = value
+            form[f"prefilled_{key}_not_sent"] = ""
+        body = self.pipeline_body(form)
+        for key in ("seed", "presence_penalty", "top_k"):
+            self.assertIn(key, body)
+            self.assertIsNone(body[key])
+
+    def test_a_seed_longer_than_a_float_holds_is_compared_exactly(self):
+        form = {
+            **self.PREFILLED_FORM,
+            "seed": "9007199254740993",
+            "prefilled_seed": "9007199254740993",
+            "prefilled_seed_not_sent": "",
+        }
+        del form["seed_not_sent"]
+        self.assertNotIn("seed", self.pipeline_body(form))
+        body = self.pipeline_body({**form, "seed": "9007199254740992"})
+        self.assertEqual(body["seed"], 9007199254740992)
 
     def test_a_changed_top_p_and_reasoning_effort_are_sent_alone(self):
         form = {**self.PREFILLED_FORM, "top_p": "0.9", "reasoning_effort": "high"}

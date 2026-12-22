@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import json
+import math
 import re
+import time
+from collections.abc import Callable
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from enum import Enum
 from typing import Any
 
@@ -19,6 +24,13 @@ _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
 _NULLABLE_STRING = {"type": ["string", "null"]}
 # How much bigger the token budget gets after an answer was cut off before it began.
 LENGTH_RETRY_FACTOR = 4
+# Seconds to wait for a connection, however long the answer may take (the OpenAI client's default).
+CONNECT_TIMEOUT_S = 5.0
+# How often a call is repeated after a 429, a 5xx or a connection error. The delay doubles from
+# the first one, unless the provider names its own in Retry-After, which is followed up to a cap.
+TRANSIENT_RETRIES = 2
+FIRST_RETRY_DELAY_S = 1.0
+MAX_RETRY_AFTER_S = 60.0
 
 
 class AskError(RuntimeError):
@@ -145,10 +157,14 @@ NOT_GIVEN = _NotGiven.NOT_GIVEN
 class PropertyAsker:
     """Sends one Prompt Set + one text to an OpenAI-compatible chat client.
 
-    `temperature`, `max_tokens`, `use_json_schema`, `top_p` and `reasoning_effort` are the
-    model's Model Parameters, from the registry or a run's overrides; they have no defaults here.
-    A `temperature`, `top_p` or `reasoning_effort` of None is not sent, so the
-    provider's default applies.
+    The keyword arguments up to `request_timeout` are the model's Model Parameters, from the
+    registry or a run's overrides; they have no defaults here. A `temperature`, `top_p`,
+    `reasoning_effort`, `seed`, `presence_penalty` or `top_k` of None is not sent, so the
+    provider's default applies. `request_timeout` is the seconds to wait for one answer.
+
+    `retries` is how often it asks again after an unusable answer. Repeating a call after a
+    transient error (TRANSIENT_RETRIES) is separate, and the only repeating there should be: give
+    it a client whose own retries are off. `sleep` waits between those calls.
     """
 
     def __init__(
@@ -161,7 +177,12 @@ class PropertyAsker:
         use_json_schema: bool,
         top_p: float | None,
         reasoning_effort: ReasoningEffort | None,
+        seed: int | None,
+        presence_penalty: float | None,
+        top_k: int | None,
+        request_timeout: float,
         retries: int = 1,
+        sleep: Callable[[float], None] = time.sleep,
     ) -> None:
         self.client = client
         self.model = model
@@ -170,7 +191,12 @@ class PropertyAsker:
         self.use_json_schema = use_json_schema
         self.top_p = top_p
         self.reasoning_effort = reasoning_effort
+        self.seed = seed
+        self.presence_penalty = presence_penalty
+        self.top_k = top_k
+        self.request_timeout = request_timeout
         self.retries = retries
+        self._sleep = sleep
 
     def with_overrides(
         self,
@@ -178,6 +204,9 @@ class PropertyAsker:
         max_tokens: int | None = None,
         top_p: float | None | _NotGiven = NOT_GIVEN,
         reasoning_effort: ReasoningEffort | None | _NotGiven = NOT_GIVEN,
+        seed: int | None | _NotGiven = NOT_GIVEN,
+        presence_penalty: float | None | _NotGiven = NOT_GIVEN,
+        top_k: int | None | _NotGiven = NOT_GIVEN,
     ) -> "PropertyAsker":
         """A new asker with the run's overrides; a value not given keeps this asker's. For the
         nullable parameters None is an override to "not sent"; `max_tokens=None` is no override."""
@@ -191,7 +220,14 @@ class PropertyAsker:
             reasoning_effort=(
                 self.reasoning_effort if reasoning_effort is NOT_GIVEN else reasoning_effort
             ),
+            seed=self.seed if seed is NOT_GIVEN else seed,
+            presence_penalty=(
+                self.presence_penalty if presence_penalty is NOT_GIVEN else presence_penalty
+            ),
+            top_k=self.top_k if top_k is NOT_GIVEN else top_k,
+            request_timeout=self.request_timeout,
             retries=self.retries,
+            sleep=self._sleep,
         )
 
     def ask(self, prompt_set: PromptSet, text: str) -> PropertyAnswer:
@@ -228,20 +264,31 @@ class PropertyAsker:
     def _complete(
         self, prop: Property, messages: list[dict[str, str]], max_tokens: int
     ) -> tuple[str, str | None]:
+        from openai import Timeout  # type: ignore[import-not-found]
+
         payload: dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "max_tokens": max_tokens,
+            # A plain number would be the connect timeout too.
+            "timeout": Timeout(
+                self.request_timeout, connect=min(CONNECT_TIMEOUT_S, self.request_timeout)
+            ),
         }
         # A None parameter is not sent: the provider's default applies.
         nullable_parameters = {
             "temperature": self.temperature,
             "top_p": self.top_p,
             "reasoning_effort": self.reasoning_effort,
+            "seed": self.seed,
+            "presence_penalty": self.presence_penalty,
         }
         payload.update(
             {key: value for key, value in nullable_parameters.items() if value is not None}
         )
+        if self.top_k is not None:
+            # Not an OpenAI parameter: the client takes it only as an extra field of the body.
+            payload["extra_body"] = {"top_k": self.top_k}
         if self.use_json_schema:
             payload["response_format"] = {
                 "type": "json_schema",
@@ -251,21 +298,73 @@ class PropertyAsker:
                     "strict": True,
                 },
             }
-        try:
-            completion = self.client.chat.completions.create(**payload)
-        except Exception as exc:
-            # Strata answers a JSON-schema request that ran out of tokens with an error
-            # (a 502) instead of a cut-off completion: treat it as one, so the answer
-            # gets a bigger budget rather than failing the whole Analysis Run.
-            if "finish_reason=length" in str(exc):
-                return "", "length"
-            # A 400 is about this request (its text, its length), not the model being
-            # unreachable: it fails the page, not the whole Analysis Run.
-            if getattr(exc, "status_code", None) == 400:
-                message = _provider_message(exc)
-                raise AskError(f"the provider rejected the request: {message}") from exc
-            raise
+        for attempt in range(TRANSIENT_RETRIES + 1):
+            try:
+                completion = self.client.chat.completions.create(**payload)
+                break
+            except Exception as exc:
+                # Strata answers a JSON-schema request that ran out of tokens with an error
+                # (a 502) instead of a cut-off completion: treat it as one, so the answer
+                # gets a bigger budget rather than failing the whole Analysis Run.
+                if "finish_reason=length" in str(exc):
+                    return "", "length"
+                # Asking again would likely wait as long again: it fails the page.
+                if _is_answer_timeout(exc):
+                    raise AskError(
+                        f"the model did not answer within {self.request_timeout:g} s"
+                    ) from exc
+                if _is_transient(exc) and attempt < TRANSIENT_RETRIES:
+                    delay = _retry_after(exc) or FIRST_RETRY_DELAY_S * 2**attempt
+                    self._sleep(delay)
+                    continue
+                # A 400 is about this request (its text, its length), not the model being
+                # unreachable: it fails the page, not the whole Analysis Run.
+                if getattr(exc, "status_code", None) == 400:
+                    message = _provider_message(exc)
+                    raise AskError(f"the provider rejected the request: {message}") from exc
+                raise
         return extract_completion_text(completion), extract_finish_reason(completion)
+
+
+def _is_answer_timeout(exc: Exception) -> bool:
+    """A timeout after the connection was made. The client raises the same error when connecting
+    times out; only its cause tells them apart (compared by name, because the client's HTTP
+    library is its own choice)."""
+    from openai import APITimeoutError  # type: ignore[import-not-found]
+
+    return isinstance(exc, APITimeoutError) and type(exc.__cause__).__name__ != "ConnectTimeout"
+
+
+def _is_transient(exc: Exception) -> bool:
+    """A 429, a 5xx or a failure to connect. An answer timeout is a connection error to the
+    client as well: rule it out first."""
+    from openai import APIConnectionError  # type: ignore[import-not-found]
+
+    status = getattr(exc, "status_code", None)
+    return isinstance(exc, APIConnectionError) or (
+        isinstance(status, int) and (status == 429 or 500 <= status < 600)
+    )
+
+
+def _retry_after(exc: Exception) -> float | None:
+    """The seconds of the response's Retry-After header (a number or an HTTP date), at most
+    MAX_RETRY_AFTER_S; None without a usable one."""
+    header = getattr(getattr(exc, "response", None), "headers", {}).get("retry-after")
+    if not header:
+        return None
+    try:
+        seconds = float(header)
+    except ValueError:
+        try:
+            date = parsedate_to_datetime(header)
+        except ValueError:
+            return None
+        if date.tzinfo is None:  # "-0000": UTC, by RFC 5322
+            date = date.replace(tzinfo=timezone.utc)
+        seconds = (date - datetime.now(timezone.utc)).total_seconds()
+    if math.isnan(seconds) or seconds <= 0:
+        return None
+    return min(seconds, MAX_RETRY_AFTER_S)
 
 
 def _provider_message(exc: Exception) -> str:

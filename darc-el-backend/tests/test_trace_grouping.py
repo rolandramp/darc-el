@@ -58,6 +58,9 @@ class AnalysisRunGroupingTest(RunFixture):
                 "use_json_schema": True,
                 "top_p": None,
                 "reasoning_effort": None,
+                "seed": None,
+                "presence_penalty": None,
+                "top_k": None,
             },
         )
         self.assertEqual(set(versions), {"overpotential", "economic_viability"})
@@ -85,6 +88,9 @@ class AnalysisRunGroupingTest(RunFixture):
                 max_tokens=900,
                 top_p=0.9,
                 reasoning_effort="low",
+                seed=3,
+                presence_penalty=0.5,
+                top_k=20,
             )
         )
 
@@ -93,6 +99,9 @@ class AnalysisRunGroupingTest(RunFixture):
             (metadata["temperature"], metadata["max_tokens"], metadata["top_p"]), (0.7, 900, 0.9)
         )
         self.assertEqual(metadata["reasoning_effort"], "low")
+        self.assertEqual(
+            (metadata["seed"], metadata["presence_penalty"], metadata["top_k"]), (3, 0.5, 20)
+        )
 
     def trace_ids(self, run_id):
         return {(f.doi, f.property): f.trace_id for f in self.store.run_findings(run_id)}
@@ -202,6 +211,9 @@ class PromptTrialGroupingTest(TrialFixture):
                 "use_json_schema": True,
                 "top_p": None,
                 "reasoning_effort": None,
+                "seed": None,
+                "presence_penalty": None,
+                "top_k": None,
             },
         )
         self.assertEqual(list(versions), ["overpotential"])

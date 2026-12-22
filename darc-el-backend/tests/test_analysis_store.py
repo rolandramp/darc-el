@@ -47,6 +47,18 @@ class StoreContract:
         self.assertEqual(self.store.list_runs(), [])
         self.assertTrue(all(self.store.get_finding(f.key) is None for f in kept))
 
+    def test_a_run_and_its_findings_keep_their_model_parameters(self):
+        sent = {"seed": 0, "presence_penalty": -0.5, "top_k": 20}
+        not_sent = dict.fromkeys(sent)
+        for parameters in (sent, not_sent):
+            with self.subTest(parameters):
+                run = self.service().run(
+                    AnalysisRunRequest(properties=[Property.OVERPOTENTIAL], **parameters)
+                )
+                for record in (self.store.get_run(run.id), *self.store.run_findings(run.id)):
+                    self.assertEqual({name: getattr(record, name) for name in sent}, parameters)
+                    self.assertIs(record.use_json_schema, True)
+
     def test_a_finding_gets_a_trace_id_only_when_it_has_none(self):
         run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
         finding = self.store.run_findings(run.id)[0]

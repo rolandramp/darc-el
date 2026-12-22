@@ -28,21 +28,31 @@ DEFAULT_FIELDS = [
 ENV_VAR = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # The Model Parameters each role declares (spec decision 2); a role-less model may declare the
 # chat ones, all or none. Bounds as in the backend's ChatParameters / OcrParameters.
-CHAT_PARAMETERS = ("temperature", "max_tokens", "use_json_schema", "top_p", "reasoning_effort")
+CHAT_PARAMETERS = (
+    "temperature",
+    "max_tokens",
+    "use_json_schema",
+    "top_p",
+    "reasoning_effort",
+    "seed",
+    "presence_penalty",
+    "top_k",
+    "request_timeout",
+)
 ROLE_PARAMETERS = {
     "chat": CHAT_PARAMETERS,
     "": CHAT_PARAMETERS,
     "ocr": ("temperature", "max_tokens", "request_timeout"),
     "embedding": (),
 }
-# temperature, top_p and reasoning_effort may be null, "not sent" (spec decision 3).
-NULLABLE_PARAMETERS = ("temperature", "top_p", "reasoning_effort")
+# A form starts with these not sent, so a new chat model or a role change to chat has every
+# nullable chat key but temperature. Only a value of theirs, or any of SETS_PARAMETERS (null
+# included), means the form sets the model's parameters.
+STARTS_NOT_SENT = ("top_p", "reasoning_effort", "seed", "presence_penalty", "top_k")
+# These may be null, "not sent" (spec decision 3).
+NULLABLE_PARAMETERS = ("temperature", *STARTS_NOT_SENT)
 # OCR's temperature stays a required number (spec decision 1).
 NOT_SENT_ROLES = ("chat", "")
-# A form starts with these not sent, so a new chat model or a role change to chat has every
-# chat key. Only a value of theirs, or any of SETS_PARAMETERS (null included), means the form
-# sets the model's parameters.
-STARTS_NOT_SENT = ("top_p", "reasoning_effort")
 SETS_PARAMETERS = ("temperature", "max_tokens", "request_timeout")
 # The add form's checkbox starts ticked; this is a form convenience, not a fallback: what is
 # saved is what the form sends.
@@ -74,9 +84,9 @@ def _env_var_of(api_key: str) -> str:
 def _shown_parameters(parameters: dict[str, Any] | None) -> dict[str, Any]:
     """The values as the inputs show them: numbers as text, so 0.0 is shown and not blank.
 
-    <key>_not_sent is true for a null temperature, and for a top_p or reasoning_effort that is
-    null or not declared: a new chat model, or a model whose role is changed to chat, starts
-    with those two not sent, so it has every chat key.
+    <key>_not_sent is true for a null temperature, and for any of STARTS_NOT_SENT that is null
+    or not declared: a new chat model, or a model whose role is changed to chat, starts with
+    those not sent.
     """
     parameters = parameters or {}
     shown: dict[str, Any] = {}
@@ -218,8 +228,8 @@ def _form_parameters(post, role: str) -> dict[str, Any] | None:
     A nullable parameter's "not sent" choice saves null: a ticked <key>_not_sent box for a
     number, the blank option for reasoning_effort. A blank number is left out, so a save that
     lacks a parameter gets the backend's error naming it. A form that sets nothing but the
-    choices it starts with (top_p and reasoning_effort not sent, the JSON schema box) gives the
-    model no `parameters` at all, which a role-less model may have.
+    choices it starts with (STARTS_NOT_SENT not sent, the JSON schema box) gives the model no
+    `parameters` at all, which a role-less model may have.
     """
     keys = ROLE_PARAMETERS.get(role, ())
     parameters: dict[str, Any] = {}

@@ -98,7 +98,7 @@ class LlmModels:
         parameters = llm.chat_parameters(name)
         if self.chat_url:
             if self._chat_client is None:
-                self._chat_client = _url_client(self.chat_url, traced=True)
+                self._chat_client = _url_client(self.chat_url, traced=True, client_retries=False)
             # llama.cpp serves one model and ignores the name; record what was asked for.
             client = self._chat_client
         else:
@@ -111,6 +111,10 @@ class LlmModels:
             use_json_schema=parameters.use_json_schema,
             top_p=parameters.top_p,
             reasoning_effort=parameters.reasoning_effort,
+            seed=parameters.seed,
+            presence_penalty=parameters.presence_penalty,
+            top_k=parameters.top_k,
+            request_timeout=parameters.request_timeout,
         )
 
     def embedder(self) -> Any:
@@ -146,12 +150,15 @@ class LlmModels:
         )
 
 
-def _url_client(url: str, *, traced: bool) -> Any:
-    """A client for a CLI URL override: traced for chat and OCR, never for embeddings."""
+def _url_client(url: str, *, traced: bool, client_retries: bool = True) -> Any:
+    """A client for a CLI URL override: traced for chat and OCR, never for embeddings, and
+    without its own retries for chat."""
     from infra.llm import normalize_base_url
     from infra.tracing import openai_client
 
-    return openai_client(normalize_base_url(url), "not-needed", traced=traced)
+    return openai_client(
+        normalize_base_url(url), "not-needed", traced=traced, client_retries=client_retries
+    )
 
 
 # -- Storage --------------------------------------------------------------------------------------

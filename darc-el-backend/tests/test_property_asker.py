@@ -1,6 +1,10 @@
 import json
 import unittest
+from datetime import datetime, timedelta, timezone
+from email.utils import format_datetime
 
+import httpx2
+import openai
 from analysis import (
     AskError,
     PropertyAsker,
@@ -129,7 +133,7 @@ class PropertyAskerTest(unittest.TestCase):
         self.assertEqual(payload["response_format"]["type"], "json_schema")
 
     def test_a_null_parameter_is_not_sent(self):
-        for key in ("temperature", "top_p", "reasoning_effort"):
+        for key in ("temperature", "top_p", "reasoning_effort", "seed", "presence_penalty"):
             client = FakeChatClient(lambda messages, n: GOOD)
             asker(client, **{key: None}).ask(OVERPOTENTIAL, "text")
             self.assertNotIn(key, client.calls[0], key)
@@ -140,6 +144,47 @@ class PropertyAskerTest(unittest.TestCase):
         payload = client.calls[0]
         self.assertEqual((payload["top_p"], payload["reasoning_effort"]), (0.9, "high"))
         self.assertEqual(payload["temperature"], 0.0)
+
+    def test_seed_and_presence_penalty_are_sent_as_fields_and_top_k_in_the_extra_body(self):
+        client = FakeChatClient(lambda messages, n: GOOD)
+        asker(client, seed=7, presence_penalty=-0.5, top_k=20).ask(OVERPOTENTIAL, "text")
+        payload = client.calls[0]
+        self.assertEqual((payload["seed"], payload["presence_penalty"]), (7, -0.5))
+        self.assertEqual(payload["extra_body"], {"top_k": 20})
+        self.assertNotIn("top_k", payload)  # the OpenAI client has no such argument
+
+    def test_a_null_top_k_is_not_sent(self):
+        client = FakeChatClient(lambda messages, n: GOOD)
+        asker(client).ask(OVERPOTENTIAL, "text")
+        self.assertNotIn("extra_body", client.calls[0])
+
+    def test_zero_is_a_sent_value(self):
+        client = FakeChatClient(lambda messages, n: GOOD)
+        asker(client, seed=0, presence_penalty=0.0).ask(OVERPOTENTIAL, "text")
+        payload = client.calls[0]
+        self.assertEqual((payload["seed"], payload["presence_penalty"]), (0, 0.0))
+
+    def test_the_request_timeout_leaves_the_connect_timeout_short(self):
+        for seconds, connect in ((90, 5), (2, 2)):
+            with self.subTest(seconds):
+                client = FakeChatClient(lambda messages, n: GOOD)
+                asker(client, request_timeout=seconds).ask(OVERPOTENTIAL, "text")
+                timeout = client.calls[0]["timeout"]
+                self.assertEqual((timeout.read, timeout.connect), (seconds, connect))
+
+    def test_seed_presence_penalty_and_top_k_can_be_overridden(self):
+        names = ("seed", "presence_penalty", "top_k")
+
+        def values(given):
+            return tuple(getattr(given, name) for name in names)
+
+        client = FakeChatClient(lambda messages, n: GOOD)
+        base = asker(client, seed=1, presence_penalty=0.5, top_k=20, request_timeout=30)
+        self.assertEqual(values(base.with_overrides()), (1, 0.5, 20))
+        self.assertEqual(values(base.with_overrides(**dict.fromkeys(names))), (None, None, None))
+        changed = base.with_overrides(seed=0, presence_penalty=0.0, top_k=5)
+        self.assertEqual(values(changed), (0, 0.0, 5))
+        self.assertEqual(changed.request_timeout, 30)
 
     def test_overrides_can_set_a_parameter_to_not_sent(self):
         base = asker(
@@ -235,6 +280,123 @@ class PropertyAskerTest(unittest.TestCase):
         with self.assertRaises(RuntimeError) as caught:
             asker(client).ask(OVERPOTENTIAL, "text")
         self.assertNotIsInstance(caught.exception, AskError)
+
+
+class FakeProvider:
+    """A real OpenAI client on a transport that takes its replies from a list: a response, or a
+    transport error to raise. The last one repeats. Counts the requests and the asker's sleeps."""
+
+    def __init__(self, *replies):
+        self.replies = list(replies)
+        self.requests = []
+        self.slept = []
+        self.client = openai.OpenAI(
+            base_url="http://provider.invalid/v1",
+            api_key="key",
+            max_retries=0,
+            http_client=httpx2.Client(transport=httpx2.MockTransport(self._handle)),
+        )
+
+    def _handle(self, request):
+        self.requests.append(json.loads(request.content))
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    def ask(self, **changes):
+        changes = {"sleep": self.slept.append} | changes
+        return asker(self.client, **changes).ask(OVERPOTENTIAL, "text")
+
+
+def answered():
+    message = {"role": "assistant", "content": json.dumps(GOOD)}
+    return httpx2.Response(
+        200, json={"choices": [{"index": 0, "message": message, "finish_reason": "stop"}]}
+    )
+
+
+def refused(status, message="busy", **headers):
+    headers = {name.replace("_", "-"): value for name, value in headers.items()}
+    return httpx2.Response(status, json={"error": {"message": message}}, headers=headers)
+
+
+class ProviderErrorTest(unittest.TestCase):
+    def test_the_sampling_parameters_reach_the_request_body(self):
+        provider = FakeProvider(answered())
+        provider.ask(seed=0, presence_penalty=0.0, top_k=20)
+        body = provider.requests[0]
+        self.assertEqual((body["seed"], body["presence_penalty"], body["top_k"]), (0, 0.0, 20))
+
+    def test_a_timeout_waiting_for_the_answer_is_not_retried(self):
+        provider = FakeProvider(httpx2.ReadTimeout("slow"))
+        with self.assertRaisesRegex(AskError, "90 s"):
+            provider.ask(request_timeout=90)
+        self.assertEqual((len(provider.requests), provider.slept), (1, []))
+
+    def test_a_transient_error_is_retried(self):
+        for name, error in {
+            "429": refused(429),
+            "500": refused(500),
+            "503": refused(503),
+            "refused connection": httpx2.ConnectError("refused"),
+            "connect timeout": httpx2.ConnectTimeout("no route"),
+        }.items():
+            with self.subTest(name):
+                provider = FakeProvider(error, answered())
+                self.assertTrue(provider.ask().reported)
+                self.assertEqual((len(provider.requests), len(provider.slept)), (2, 1))
+
+    def test_the_third_transient_error_in_a_row_is_raised(self):
+        for error, raised in (
+            (refused(429), openai.RateLimitError),
+            (refused(503), openai.InternalServerError),
+            (httpx2.ConnectError("refused"), openai.APIConnectionError),
+            (httpx2.ConnectTimeout("no route"), openai.APIConnectionError),
+        ):
+            with self.subTest(raised.__name__):
+                provider = FakeProvider(error)
+                with self.assertRaises(raised):
+                    provider.ask()
+                self.assertEqual(len(provider.requests), 3)
+                self.assertEqual(provider.slept, [1, 2])
+
+    def test_retry_after_sets_the_delay_up_to_a_cap(self):
+        in_30_s = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=30), usegmt=True)
+        for header, low, high in (
+            ("7", 7, 7),
+            ("86400", 60, 60),
+            (in_30_s, 20, 30),
+            ("0", 1, 1),
+            ("nan", 1, 1),
+            ("soon", 1, 1),
+        ):
+            with self.subTest(header):
+                provider = FakeProvider(refused(429, retry_after=header), answered())
+                provider.ask()
+                self.assertEqual(len(provider.slept), 1)
+                self.assertTrue(low <= provider.slept[0] <= high, provider.slept)
+
+    def test_a_cut_off_answer_gets_the_bigger_budget_after_one_call(self):
+        cut_off = refused(502, "structured output was incomplete (finish_reason=length)")
+        provider = FakeProvider(cut_off, answered())
+        self.assertTrue(provider.ask(max_tokens=100).reported)
+        self.assertEqual([body["max_tokens"] for body in provider.requests], [100, 400])
+        self.assertEqual(provider.slept, [])
+
+    def test_other_refusals_are_not_retried(self):
+        for status, raised in ((400, AskError), (401, openai.AuthenticationError)):
+            with self.subTest(status):
+                provider = FakeProvider(refused(status))
+                with self.assertRaises(raised):
+                    provider.ask()
+                self.assertEqual((len(provider.requests), provider.slept), (1, []))
+
+    def test_an_asker_with_overrides_retries_the_same_way(self):
+        provider = FakeProvider(refused(503), answered())
+        overridden = asker(provider.client, sleep=provider.slept.append).with_overrides(seed=1)
+        self.assertTrue(overridden.ask(OVERPOTENTIAL, "text").reported)
+        self.assertEqual(provider.slept, [1])
 
 
 if __name__ == "__main__":

@@ -397,10 +397,13 @@ async def upload_prompt_set(
         "Runs one Analysis Method over Documents x Properties in the background and stores the "
         "Property Findings in Neo4j. Findings already stored for the same Document, Property, "
         "method, Rendition, model, Prompt Set version and Model Parameters are reused unless "
-        "`overwrite` is true. `temperature`, `top_p` and `reasoning_effort` default to the chat "
-        'model\'s registry values when missing; an explicit null overrides to "not sent" (the '
-        "field is left out of the request, so the provider's default applies). `max_tokens` "
-        "defaults to the registry value when missing or null. "
+        "`overwrite` is true. `temperature`, `top_p`, `reasoning_effort`, `seed`, "
+        "`presence_penalty` and `top_k` default to the chat model's registry values when missing; "
+        'an explicit null overrides to "not sent" (the field is left out of the request, so the '
+        "provider's default applies). `max_tokens` defaults to the registry value when missing or "
+        "null. Runs with different seeds don't share Findings, so a new `seed` repeats a run; "
+        "identical output for the same seed is not promised. `use_json_schema` and "
+        "`request_timeout` are set only in the registry. "
         "Poll GET /analysis/status for progress."
     ),
     response_description="The planned run.",

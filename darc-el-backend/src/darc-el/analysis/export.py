@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 
-from .models import AnalysisRun, StoredFinding, parameter_display
+from .models import AnalysisRun, StoredFinding, json_schema_display, parameter_display
 
 CSV_COLUMNS = (
     "run_id",
@@ -20,6 +20,10 @@ CSV_COLUMNS = (
     "max_tokens",
     "top_p",
     "reasoning_effort",
+    "seed",
+    "presence_penalty",
+    "top_k",
+    "use_json_schema",
     "reported",
     "finding_verified",
     "quantity",
@@ -55,6 +59,10 @@ def finding_rows(run_id: str, finding: StoredFinding) -> list[dict[str, object]]
         "max_tokens": finding.max_tokens,
         "top_p": parameter(finding.top_p),
         "reasoning_effort": parameter(finding.reasoning_effort),
+        "seed": parameter(finding.seed),
+        "presence_penalty": parameter(finding.presence_penalty),
+        "top_k": parameter(finding.top_k),
+        "use_json_schema": json_schema_display(finding.use_json_schema, not_recorded=""),
         "reported": finding.reported,
         "finding_verified": finding.verified,
         "pages_asked": finding.pages_asked,

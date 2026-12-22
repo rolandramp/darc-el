@@ -50,16 +50,18 @@ def calls_are_traced() -> bool:
     )
 
 
-def openai_client(base_url: str, api_key: str, *, traced: bool) -> Any:
+def openai_client(base_url: str, api_key: str, *, traced: bool, client_retries: bool = True) -> Any:
     """An OpenAI client for base_url: Langfuse's drop-in client when traced and tracing is on,
-    plain `openai.OpenAI` otherwise (and when the SDK can't be set up)."""
+    plain `openai.OpenAI` otherwise (and when the SDK can't be set up). `client_retries=False`
+    turns the client's own retries off, for chat calls: PropertyAsker decides what to retry."""
+    options: dict[str, Any] = {} if client_retries else {"max_retries": 0}
     if traced and tracing_enabled():
         traced_class = _traced_client_class()
         if traced_class is not None:
-            return traced_class(base_url=base_url, api_key=api_key)
+            return traced_class(base_url=base_url, api_key=api_key, **options)
     from openai import OpenAI  # type: ignore[import-not-found]
 
-    return OpenAI(base_url=base_url, api_key=api_key)
+    return OpenAI(base_url=base_url, api_key=api_key, **options)
 
 
 def _traced_client_class() -> Any | None:

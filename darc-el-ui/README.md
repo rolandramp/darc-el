@@ -87,10 +87,11 @@ There is one page for every Run Scope; there is no separate Corpus page.
   Documents** (the default, scope `ground_truth`), **Whole Corpus** (`corpus`) or **Selected
   Documents** (`custom`, the ticked DOIs are sent). Choose methods, Renditions, Properties,
   chat model, overwrite options and whether to benchmark at the end. The optional **Model
-  parameters** (`temperature`, `max_tokens`, `top_p`, `reasoning_effort`) are prefilled from
+  parameters** (`temperature`, `max_tokens`, `top_p`, `reasoning_effort`, `seed`,
+  `presence_penalty`, `top_k`) are prefilled from
   the chosen chat model's registry values (`GET /llm/registry`; a little JavaScript refills
   them when the model changes) and only the values changed from the prefill are sent as
-  overrides; `temperature`, `top_p` and `reasoning_effort` can be "not sent", and one changed
+  overrides; all but `max_tokens` can be "not sent", and one changed
   to it is sent as `null`; follow its stage and
   progress (`GET /pipeline/status`; the page reloads every 5 s while work runs); cancel
   it; see the Benchmark of the last pipeline. Benchmark at the end scores only the Ground
@@ -104,13 +105,14 @@ There is one page for every Run Scope; there is no separate Corpus page.
   work and the server rejects Selected Documents with none ticked.
 - **Analysis Runs:** one table of every stored run (`GET /analysis/runs`), filtered by
   scope (`?scope=all|ground_truth|corpus|custom`), with its state, Scope, model, temperature,
-  max tokens, Top P and reasoning effort (`–` when not sent, `?` for runs that did not record
-  them), Documents, Not
+  max tokens, Top P, reasoning effort, seed, presence penalty, Top K (`–` when not sent, `?` for
+  runs that did not record them) and JSON schema (on, off, or `?` when not recorded), Documents, Not
   covered (Corpus runs only: the Corpus Documents the run has no Finding for) and Latest. **Select
   latest** ticks the newest completed run per method × Rendition × model × temperature ×
-  max_tokens × top_p × reasoning_effort within the filter. Every action needs at least one ticked run:
-  - **Benchmark** (`POST /benchmark`), each row labelled by its method, Rendition, model,
-    temperature, max tokens, Top P and reasoning effort, with the metrics and per-Document CSV downloads;
+  max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema
+  within the filter; an unrecorded `use_json_schema` counts as on. Every action needs at least one ticked run:
+  - **Benchmark** (`POST /benchmark`), each row labelled by its method, Rendition, model
+    and the same Model Parameters as in the runs table, with the metrics and per-Document CSV downloads;
     skipped as above when the runs hold no Ground Truth Document;
   - **Findings CSV** and **Reporting Matrix CSV** (`POST /corpus/export`); the Reporting
     Matrix rows are the Documents of the ticked runs, plus the whole Corpus when one of

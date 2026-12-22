@@ -61,13 +61,17 @@ def trace_metadata(
     *,
     temperature: float | None,
     max_tokens: int | None,
-    use_json_schema: bool,
+    use_json_schema: bool | None,
     top_p: float | None,
     reasoning_effort: ReasoningEffort | None,
+    seed: int | None,
+    presence_penalty: float | None,
+    top_k: int | None,
     prompt_versions: dict[Property, str],
 ) -> dict[str, object]:
     """What a Trace of one Document's chat calls records: the Document, the Analysis Method,
-    the model and its effective Model Parameters (None: not sent), and the Prompt Set versions."""
+    the model and its effective Model Parameters (None: not sent; for `use_json_schema`, not
+    recorded), and the Prompt Set versions."""
     return {
         TRACE_DOI_KEY: doi,
         "method": method.value,
@@ -78,6 +82,9 @@ def trace_metadata(
         "use_json_schema": use_json_schema,
         "top_p": top_p,
         "reasoning_effort": reasoning_effort,
+        "seed": seed,
+        "presence_penalty": presence_penalty,
+        "top_k": top_k,
         "prompt_versions": {prop.value: version for prop, version in prompt_versions.items()},
     }
 
@@ -141,6 +148,10 @@ class AnalysisRunService:
             max_tokens=asker.max_tokens,
             top_p=asker.top_p,
             reasoning_effort=asker.reasoning_effort,
+            seed=asker.seed,
+            presence_penalty=asker.presence_penalty,
+            top_k=asker.top_k,
+            use_json_schema=asker.use_json_schema,
             properties=properties,
             prompt_versions={prop: version.tag for prop, version in versions.items()},
             prompt_numbers={prop: version.number for prop, version in versions.items()},
@@ -190,7 +201,7 @@ class AnalysisRunService:
                 with tracing.trace_scope(
                     TRACE_NAME,
                     session_id=run.id,
-                    metadata=self._trace_metadata(run, asker, doi),
+                    metadata=self._trace_metadata(run, doi),
                     tags=[run.method.value, run.model],
                 ) as trace_id:
                     for prop in run.properties:
@@ -219,7 +230,7 @@ class AnalysisRunService:
         return run
 
     @staticmethod
-    def _trace_metadata(run: AnalysisRun, asker: PropertyAsker, doi: str) -> dict[str, object]:
+    def _trace_metadata(run: AnalysisRun, doi: str) -> dict[str, object]:
         """The run's identity and the Model Parameters recorded on it, for a Document's Trace."""
         return {
             "run_id": run.id,
@@ -230,9 +241,12 @@ class AnalysisRunService:
                 run.model,
                 temperature=run.temperature,
                 max_tokens=run.max_tokens,
-                use_json_schema=asker.use_json_schema,
+                use_json_schema=run.use_json_schema,
                 top_p=run.top_p,
                 reasoning_effort=run.reasoning_effort,
+                seed=run.seed,
+                presence_penalty=run.presence_penalty,
+                top_k=run.top_k,
                 prompt_versions=run.prompt_versions,
             ),
         }
@@ -264,6 +278,10 @@ class AnalysisRunService:
             max_tokens=max_tokens,
             top_p=run.top_p,
             reasoning_effort=run.reasoning_effort,
+            seed=run.seed,
+            presence_penalty=run.presence_penalty,
+            top_k=run.top_k,
+            use_json_schema=run.use_json_schema,
         )
         stored = None if overwrite else self.store.get_finding(key)
         if stored is not None:
@@ -302,6 +320,10 @@ class AnalysisRunService:
             max_tokens=run.max_tokens,
             top_p=run.top_p,
             reasoning_effort=run.reasoning_effort,
+            seed=run.seed,
+            presence_penalty=run.presence_penalty,
+            top_k=run.top_k,
+            use_json_schema=run.use_json_schema,
             pages_asked=result.calls,
             pages_failed=result.failed_calls,
             duration_s=duration,

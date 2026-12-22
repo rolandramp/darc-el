@@ -39,10 +39,14 @@ models:
     role: chat
     parameters:
       temperature: 0.0
-      max_tokens: 2048
+      max_tokens: 4096
       use_json_schema: true
       top_p: null
       reasoning_effort: null
+      seed: null
+      presence_penalty: null
+      top_k: null
+      request_timeout: 600
   qwen3.6-35b-a3b-ud-q4_k_xl:
     provider: strata
     role: chat
@@ -52,6 +56,10 @@ models:
       use_json_schema: true
       top_p: 0.95
       reasoning_effort: low
+      seed: null
+      presence_penalty: 0.0
+      top_k: null
+      request_timeout: 600
   inkling-2-mini-sq-10:
     provider: strata
     role: chat
@@ -61,6 +69,10 @@ models:
       use_json_schema: true
       top_p: null
       reasoning_effort: low
+      seed: null
+      presence_penalty: null
+      top_k: null
+      request_timeout: 600
   nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0:
     provider: llama_cpp_embed
     role: embedding
@@ -80,6 +92,10 @@ models:
       use_json_schema: true
       top_p: null
       reasoning_effort: null
+      seed: null
+      presence_penalty: null
+      top_k: null
+      request_timeout: 600
   nomic-embed-text:
     provider: ollama
     role: embedding
@@ -92,6 +108,10 @@ models:
       use_json_schema: true
       top_p: null
       reasoning_effort: null
+      seed: null
+      presence_penalty: null
+      top_k: null
+      request_timeout: 600
   z-ai/glm-5.3:
     provider: openrouter
     role: chat
@@ -101,6 +121,10 @@ models:
       use_json_schema: true
       top_p: null
       reasoning_effort: null
+      seed: null
+      presence_penalty: null
+      top_k: null
+      request_timeout: 600
   mistralai/mistral-5-flash:
     provider: openrouter
     role: chat
@@ -110,3 +134,7 @@ models:
       use_json_schema: true
       top_p: null
       reasoning_effort: high
+      seed: null
+      presence_penalty: null
+      top_k: null
+      request_timeout: 600

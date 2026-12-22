@@ -23,6 +23,10 @@ CHAT = {
     "use_json_schema": True,
     "top_p": None,
     "reasoning_effort": None,
+    "seed": None,
+    "presence_penalty": None,
+    "top_k": None,
+    "request_timeout": 600,
 }
 OCR = {"temperature": 0.0, "max_tokens": 16384, "request_timeout": 600}
 
@@ -137,8 +141,8 @@ class ModelParameterTests(unittest.TestCase):
 
     def test_keys_of_another_role_are_refused(self):
         raw = registry()
-        raw["models"]["local-chat"]["parameters"]["request_timeout"] = 10
-        with self.assertRaisesRegex(ValueError, "request_timeout: Extra inputs are not permitted"):
+        raw["models"]["local-chat"]["parameters"]["ocr_prompt"] = "x"
+        with self.assertRaisesRegex(ValueError, "ocr_prompt: Extra inputs are not permitted"):
             parse_registry(raw)
         raw = registry()
         raw["models"]["ocr"] = {
@@ -201,8 +205,64 @@ class ModelParameterTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, key, msg=f"{key}={value}"):
                 parse_registry(raw)
 
-    def test_ocr_refuses_top_p_and_reasoning_effort_and_a_null_temperature(self):
-        for extra in ({"top_p": 0.9}, {"reasoning_effort": "low"}):
+    def test_a_chat_model_missing_seed_penalty_top_k_or_timeout_is_refused_naming_them(self):
+        keys = ("seed", "presence_penalty", "top_k", "request_timeout")
+        for missing in (*((key,) for key in keys), keys):
+            raw = registry()
+            for key in missing:
+                del raw["models"]["local-chat"]["parameters"][key]
+            with self.assertRaisesRegex(
+                ValueError, rf"model 'local-chat' lacks the parameters {', '.join(missing)} \("
+            ):
+                parse_registry(raw)
+
+    def test_seed_presence_penalty_and_top_k_may_be_null_but_not_request_timeout(self):
+        parameters = parse_registry(registry()).chat_parameters("local-chat")
+        self.assertEqual(
+            (parameters.seed, parameters.presence_penalty, parameters.top_k), (None, None, None)
+        )
+        raw = registry()
+        raw["models"]["local-chat"]["parameters"]["request_timeout"] = None
+        with self.assertRaisesRegex(ValueError, "request_timeout"):
+            parse_registry(raw)
+
+    def test_bounds_of_seed_presence_penalty_top_k_and_request_timeout(self):
+        for key, value in (
+            ("seed", 0),
+            ("seed", 42),
+            ("presence_penalty", -2),
+            ("presence_penalty", 0),
+            ("presence_penalty", 2),
+            ("top_k", 1),
+            ("request_timeout", 0.5),
+        ):
+            raw = registry()
+            raw["models"]["local-chat"]["parameters"][key] = value
+            parameters = parse_registry(raw).chat_parameters("local-chat")
+            self.assertEqual(getattr(parameters, key), value)
+        for key, value in (
+            ("seed", -1),
+            ("seed", 1.5),
+            ("presence_penalty", -2.1),
+            ("presence_penalty", 2.1),
+            ("top_k", 0),
+            ("top_k", 1.5),
+            ("request_timeout", 0),
+            ("request_timeout", -1),
+        ):
+            raw = registry()
+            raw["models"]["local-chat"]["parameters"][key] = value
+            with self.assertRaisesRegex(ValueError, key, msg=f"{key}={value}"):
+                parse_registry(raw)
+
+    def test_ocr_refuses_the_chat_sampling_parameters_and_a_null_temperature(self):
+        for extra in (
+            {"top_p": 0.9},
+            {"reasoning_effort": "low"},
+            {"seed": 1},
+            {"presence_penalty": 0},
+            {"top_k": 20},
+        ):
             raw = registry()
             raw["models"]["ocr"] = {"provider": "local", "role": "ocr", "parameters": OCR | extra}
             key = next(iter(extra))
@@ -489,6 +549,19 @@ class RegistryRouteTests(unittest.TestCase):
         self.assertEqual(saved["parameters"], CHAT | set_values)
         self.assertEqual(
             self.file.load().chat_parameters("local-chat").model_dump(), CHAT | set_values
+        )
+
+    def test_a_save_keeps_a_zero_seed_and_presence_penalty(self):
+        payload = self.client.get("/llm/registry").json()
+        raw = payload["registry"]
+        raw["models"]["local-chat"]["parameters"] |= {"seed": 0, "presence_penalty": 0}
+        response = self.client.put(
+            "/llm/registry", json={"registry": raw, "base_revision": payload["revision"]}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        saved = self.client.get("/llm/registry").json()["registry"]["models"]["local-chat"]
+        self.assertEqual(
+            (saved["parameters"]["seed"], saved["parameters"]["presence_penalty"]), (0, 0)
         )
 
     def test_a_save_missing_top_p_is_refused(self):
