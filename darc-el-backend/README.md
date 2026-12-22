@@ -111,7 +111,7 @@ Property Analysis (see [Property Analysis](#property-analysis)):
 
 ## Model Registry
 
-The Model Registry ([`../config/llm_models.yaml`](../config/llm_models.yaml) lists **Providers**, each an
+The Model Registry ([`../config/llm_models.yaml`](../config/llm_models.yaml)) lists **Providers**, each an
 OpenAI-compatible endpoint, and the models registered under them:
 
 ```yaml
@@ -120,30 +120,100 @@ default_embedding_model: nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0
 default_ocr_model: ATH-MaaS/OvisOCR3-GGUF:Q4_K_M
 providers:
   llama_cpp: {base_url: "http://darc-el-llama-cpp-backend:8080", profile: llamacpp}
+  llama_cpp_embed: {base_url: "http://darc-el-embed-backend:8080"}
+  llama_cpp_ocr: {base_url: "http://darc-el-ocr-backend:8080", profile: ocr}
   openai: {base_url: "https://api.openai.com/v1", api_key: "${OPENAI_API_KEY}", requires_key: true}
 models:
   mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M:
     provider: llama_cpp
     role: chat
-    parameters: {temperature: 0.0, max_tokens: 2048, use_json_schema: true}
+    parameters:
+      temperature: 0.0
+      max_tokens: 4096
+      use_json_schema: true
+      top_p: null             # null = not sent
+      reasoning_effort: null
+      seed: null
+      presence_penalty: null
+      top_k: null
+      request_timeout: 600
+  nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0:
+    provider: llama_cpp_embed
+    role: embedding
+  ATH-MaaS/OvisOCR3-GGUF:Q4_K_M:
+    provider: llama_cpp_ocr
+    role: ocr
+    parameters: {temperature: 0.0, max_tokens: 16384, request_timeout: 600}
 ```
 
-Each chat and OCR model declares its **Model Parameters** under `parameters:`: `temperature`,
-`max_tokens` and `use_json_schema` for a chat model, `temperature`, `max_tokens` and
-`request_timeout` for an OCR model (`temperature` 0–2, `max_tokens` ≥ 1, `request_timeout` > 0).
-The code has no defaults for them, so a registry whose chat or OCR model lacks one is refused,
+Each chat and OCR model declares its **Model Parameters** under `parameters:`. An OCR model has
+`temperature`, `max_tokens` and `request_timeout`, with the bounds below and no `null`. A chat
+model has:
+
+| Parameter | Values | `null` (not sent) | Override per run |
+| --- | --- | --- | --- |
+| `temperature` | 0 to 2 | yes | yes |
+| `max_tokens` | whole number ≥ 1 | no | yes |
+| `use_json_schema` | `true` or `false`: send the answer's JSON schema as `response_format` | no | no |
+| `top_p` | more than 0, up to 1 | yes | yes |
+| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | yes | yes |
+| `seed` | whole number ≥ 0 (`-1`, "random" on some Providers, is refused) | yes | yes |
+| `presence_penalty` | −2 to 2; `0` is a sent value, unlike `null` | yes | yes |
+| `top_k` | whole number ≥ 1 | yes | yes |
+| `request_timeout` | seconds, more than 0 | no | no |
+
+A parameter that is not sent is left out of the request, so the Provider's default applies. Whether
+a model accepts a value is left to its Provider.
+The code has no defaults for Model Parameters, so a registry whose chat or OCR model lacks one is refused,
 naming the model and the missing keys; an embedding model takes none. A model without a role
 is usable for chat only if it declares chat parameters. With `--llm-base-url` or
 `--ocr-base-url` the parameters still come from the registry entry of the model recorded.
-An Analysis Run can override the chat `temperature`, `max_tokens`, `top_p` and
-`reasoning_effort` (`POST /analysis/runs`, same bounds); `POST /pipeline` takes the same four
-and passes them to every run it starts. For `temperature`, `top_p` and `reasoning_effort` a
-missing field is no override and a field given as `null` is "not sent". The
-effective values are stored on the run and on each Finding; runs and Findings stored before
-they were recorded (`max_tokens` null) show them as not recorded (`?`).
+An Analysis Run can override the parameters marked above (`POST /analysis/runs`, same bounds);
+`POST /pipeline` takes the same ones and passes them to every run it starts. For a parameter that
+may be `null`, a missing field is no override and a field given as `null` is "not sent"; for
+`max_tokens` both mean no override. The effective values, except `request_timeout`, are stored on
+the run and on each Finding. Runs and Findings stored before any were recorded (`max_tokens` null)
+show them as not recorded (`?`). On later ones, a `null` is "not sent" (`–`), except that
+`use_json_schema: null` always means not recorded.
 A Text Extraction can override the OCR `temperature`, `max_tokens` and `request_timeout`
 (`POST /extract/batch`, same bounds, `request_timeout` > 0). The effective values are
 reported under `ocr`, next to `model`, in the job's status and result.
+
+**Repeating a run.** `seed` tells repeated runs apart: runs with different seeds don't share
+Findings and are separate Benchmark groups. It is best-effort and doesn't promise identical output.
+Start at 1, because Strata reads 0 as "the engine's own default". At temperature 0 a seed has no
+effect on the answer, so repeat runs with a temperature above 0.
+
+**Timeouts and retries of chat calls.** The OpenAI client's own retries are off for chat models
+(OCR and embedding clients keep them). Instead:
+
+| What happens | Reaction |
+| --- | --- |
+| No answer within `request_timeout` | No retry. Fails the page (Prompted Method) or the Finding (Retrieval Method); the run goes on. |
+| 429, 5xx or a failure to connect (5 s connect timeout, or `request_timeout` if shorter) | Up to 2 retries, after 1 s and 2 s or the response's `Retry-After` (at most 60 s). Then the run fails. |
+| Strata's `finish_reason=length` error (a 502), or an empty answer cut off at `max_tokens` | Asked once more with 4 times the token budget. |
+| Any other unusable answer (empty, not JSON, not matching the schema) | Asked once more with the same budget; the two kinds of second try share one attempt. Then the page or the Finding fails. |
+| 400 | No retry. Fails the page or the Finding with the Provider's message. |
+| Any other error, e.g. 401 or 404 | No retry. The run fails. |
+
+`request_timeout` limits the wait between bytes received, so a Provider that sends keep-alive bytes
+while generating can take longer. A Provider that accepts calls but never answers makes every page
+wait out its `request_timeout`: cancel the run.
+
+**Provider support** for `seed`, `presence_penalty` and `top_k`, from the Providers' docs
+(December 2026):
+
+| Provider | Support |
+| --- | --- |
+| [Anthropic](https://platform.claude.com/docs/en/api/openai-sdk) | Ignores `seed` and `presence_penalty` (and `reasoning_effort`); `top_k` is not mentioned. |
+| [Ollama](https://docs.ollama.com/api/openai-compatibility) | Lists `seed` and `presence_penalty`, but not `top_k`. |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md) | Documents all three. Not sent: random seed, `presence_penalty` 0, `top_k` 40, unless the server was started with others. |
+| [Strata](https://github.com/Niko1221/Strata/blob/HEAD/docs/DETAILS.md) | Documents all three; `top_k` keeps at most 64 candidates. Sampled output is not reproducible by default, even with a seed. |
+| [OpenRouter](https://openrouter.ai/docs/api/reference/parameters) | Documents all three, but it depends on the model and who serves it: a parameter that is not supported there is [ignored](https://openrouter.ai/docs/guides/routing/provider-selection). |
+
+Strata fills in the model card's defaults for sampling fields that aren't sent. For Qwen3.6-35B-A3B
+these are `presence_penalty` 1.5 and `top_k` 20 (no penalty at temperature 0), which is why the
+registry sends `presence_penalty: 0.0` for `qwen3.6-35b-a3b-ud-q4_k_xl`.
 
 A Provider's `api_key` is empty or a `${VAR}` reference to an environment variable; a key
 itself is refused there. Keys entered on the UI's Models page are kept in
@@ -326,9 +396,11 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `method`, `rendition`, `model` | string | Analysis Method, Rendition and chat model. |
 | `prompt_version` | string | Version of the Prompt Set used. |
 | `settings` | string | The method's own inputs, e.g. `top_k` and embedding model for `retrieval`. |
-| `temperature`, `top_p` | float | Model Parameters. Null means not sent (or not recorded when `max_tokens` is null). |
+| `temperature`, `top_p`, `presence_penalty` | float | Model Parameters. Null means not sent (or not recorded when `max_tokens` is null). |
 | `max_tokens` | int | Requested token budget. Null for Findings stored before it was recorded. |
-| `reasoning_effort` | string | Model Parameter. Null means not sent. |
+| `reasoning_effort` | string | Model Parameter. Null as for `temperature`. |
+| `seed`, `top_k` | int | Model Parameters. Null as for `temperature`. This `top_k` is the chat model's sampling parameter, not the number of Chunks in `settings`. |
+| `use_json_schema` | bool | Whether the answer's JSON schema was sent as `response_format` (the prompt always holds it). Null means not recorded; it then counts as on. |
 | `reported` | bool | The Document reports the Property. |
 | `verified` | bool | Every evidence quote was found in the text. |
 | `values_json` | string (JSON) | List of `PropertyValue`: quantity, value, unit, normalized value, material, conditions, evidence. |
@@ -344,7 +416,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | --- | --- | --- |
 | `id` | string | Run id. Unique. |
 | `method`, `rendition`, `model`, `settings` | string | As on the Finding. |
-| `temperature`, `max_tokens`, `top_p`, `reasoning_effort` | | The effective Model Parameters, as on the Finding. |
+| `temperature`, `max_tokens`, `top_p`, `reasoning_effort`, `seed`, `presence_penalty`, `top_k`, `use_json_schema` | | The effective Model Parameters, as on the Finding. |
 | `properties`, `dois` | list of string | What the run was asked to cover. |
 | `scope` | string | `corpus`, `ground_truth` or `custom`. Null for older runs. |
 | `state` | string | `running`, `completed`, `failed` or `cancelled`. |
@@ -696,7 +768,7 @@ python src/analyze_cli.py run --method retrieval --rendition ocr \
 python src/analyze_cli.py index --rendition ocr --embed-base-url http://localhost:8201
 
 # score the newest completed run per method x Rendition x model x Model Parameters
-# (temperature, max_tokens, top_p, reasoning_effort)
+# (temperature, max_tokens, top_p, reasoning_effort, seed, presence_penalty, top_k, use_json_schema)
 python src/analyze_cli.py benchmark --latest
 
 # everything: PDFs -> Markdown -> Chunks -> 4 runs -> Benchmark
@@ -711,14 +783,19 @@ Options that matter:
   pipeline) is used, with all four Properties.
 - `--model` picks a chat model from the registry; it is part of every Finding.
 - **Reuse:** a Finding is stored under a key made of DOI, Property, method, Rendition,
-  model, Prompt Set version, the method's settings, `temperature` and `max_tokens` (the
-  requested budget, not the raised one of a length retry). A run reuses a stored Finding
+  model, Prompt Set version, the method's settings and the Model Parameters: `max_tokens` (the
+  requested budget, not the raised one of a length retry), `temperature`, `top_p`,
+  `reasoning_effort`, `seed`, `presence_penalty` and `top_k` when sent, and `use_json_schema`
+  when off. `request_timeout` is not part of it. A run reuses a stored Finding
   with the same key, so an interrupted run continues where it stopped, and two runs
   that share Findings both point to them. `--overwrite` (pipeline:
   `--overwrite-findings`, `--overwrite-index`, `--overwrite-extraction`) asks again.
 - **Output files:** `run` writes `extracted/runs/<id>.csv` (one row per value) and
   `<id>.json`. `benchmark` writes `extracted/benchmarks/benchmark_<time>.json`, `.csv`
-  and `_documents.csv`. `pipeline` writes all of these to `extracted/pipeline/`.
+  and `_documents.csv`. `pipeline` writes all of these to `extracted/pipeline/`. Every CSV has a
+  column for each recorded Model Parameter: `temperature`, `max_tokens`, `top_p`,
+  `reasoning_effort`, `seed`, `presence_penalty`, `top_k` and `use_json_schema`, with a dash for
+  "not sent" and an empty cell for "not recorded".
 
 The pipeline skips work that already exists at every stage. If the OCR container is not
 running, OCR extraction fails fast with the command to start it, the runs for Documents
@@ -784,6 +861,12 @@ changes nothing. Langfuse is asked about every run before anything is written: w
 missing or Langfuse unreachable, it exits 1 and changes nothing.
 
 ### Benchmark metrics
+
+Runs are grouped by Analysis Method, Rendition, chat model and every recorded Model Parameter, and
+by default the newest completed run of each group is scored. Runs with different seeds are separate
+groups; nothing is averaged over them. An unrecorded `use_json_schema` groups with on. The CLI's
+table names `seed`, `presence_penalty` (as `presence`) and `top_k` only when sent, and the schema
+only when off (`schema=off`).
 
 Per run x Property, over the Documents that are in the run and in the Ground Truth,
 minus the `source_doi` of the few-shot examples. A run with none of these gets no rows; when
