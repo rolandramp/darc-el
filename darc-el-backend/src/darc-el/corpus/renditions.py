@@ -75,16 +75,6 @@ class FiguresRead(BaseModel):
     )
 
 
-class FiguresRead(BaseModel):
-    """How far the figures of an `ocr` Rendition have been read."""
-
-    read: int
-    values: int
-    failed: list[str] = Field(
-        default_factory=list, description="Figures to try again, as `<page>:<box>`."
-    )
-
-
 class RenditionDocument(BaseModel):
     doi: str
     rendition: Rendition
@@ -166,11 +156,6 @@ def _pdf_title(markdown: str) -> str | None:
     frontmatter, _ = _split_frontmatter(markdown)
     title = _TITLE_KEY.search(frontmatter)
     return json.loads(title.group(1)) if title else None
-
-
-def page_starts(markdown: str) -> list[tuple[int, int]]:
-    """Where each page's heading starts, and its number."""
-    return [(match.start(), int(match.group(1))) for match in _PAGE_HEADING.finditer(markdown)]
 
 
 def page_starts(markdown: str) -> list[tuple[int, int]]:
