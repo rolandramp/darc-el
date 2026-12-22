@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from corpus import RenditionStore
+from corpus import RenditionStore, SourceText
 from indexing import ChunkSet, ChunkStore, ChunkVersion, RenditionIndexService, RetrievedChunk
 from vocabulary import Rendition
 
@@ -74,6 +74,13 @@ class RetrievalMethod:
         self.chunk_set = ChunkSet(version=version, embedding_model=embedder.model_name)
         self.indexer = indexer
         self.top_k = top_k
+
+    def source_text(self, doi: str, rendition: Rendition) -> SourceText:
+        """The text the Chunks that `find` searches were cut from: an older one than the
+        Rendition's when they are Stale. Creates a missing Chunk set first; FileNotFoundError
+        when that fails."""
+        self._ensure_indexed(doi, rendition)
+        return self.chunks.source_text(doi, rendition, self.chunk_set)
 
     def retrieve(
         self, doi: str, rendition: Rendition, prompt_set: PromptSet

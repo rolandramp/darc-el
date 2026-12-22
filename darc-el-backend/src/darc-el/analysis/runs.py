@@ -263,11 +263,28 @@ class AnalysisRunService:
         trace_id: str | None = None,
     ) -> FindingOutcome:
         """One Document x Property. A Finding it creates records `trace_id`, the Trace it was
-        made in; a reused one keeps the Trace that produced it."""
+        made in; a reused one keeps the Trace that produced it. The key holds the hash of the text
+        the method uses, so a changed text is asked about again."""
         prop = prompt_set.property
         max_tokens = run.max_tokens
         if not parameters_recorded(max_tokens):
             raise RuntimeError("the run has no recorded Model Parameters")
+        started = time.monotonic()
+
+        def failed(error: Exception, figure_values: bool = False) -> FindingOutcome:
+            return FindingOutcome(
+                doi=doi,
+                property=prop,
+                status="failed",
+                error=str(error),
+                duration_s=round(time.monotonic() - started, 2),
+                figure_values=figure_values,
+            )
+
+        try:
+            text = method.source_text(doi, run.rendition)
+        except FINDING_ERRORS as exc:
+            return failed(exc)
         key = finding_key(
             doi,
             prop,
@@ -284,6 +301,7 @@ class AnalysisRunService:
             presence_penalty=run.presence_penalty,
             top_k=run.top_k,
             use_json_schema=run.use_json_schema,
+            text_hash=text.text_hash,
         )
         stored = None if overwrite else self.store.get_finding(key)
         if stored is not None:
@@ -295,19 +313,13 @@ class AnalysisRunService:
                 key=key,
                 reported=stored.reported,
                 verified=stored.verified,
+                figure_values=text.figure_values,
             )
 
-        started = time.monotonic()
         try:
             result = method.find(doi, run.rendition, prompt_set)
         except FINDING_ERRORS as exc:
-            return FindingOutcome(
-                doi=doi,
-                property=prop,
-                status="failed",
-                error=str(exc),
-                duration_s=round(time.monotonic() - started, 2),
-            )
+            return failed(exc, text.figure_values)
         duration = round(time.monotonic() - started, 2)
         stored = StoredFinding(
             **result.finding.model_dump(exclude={"verified"}),
@@ -326,6 +338,7 @@ class AnalysisRunService:
             presence_penalty=run.presence_penalty,
             top_k=run.top_k,
             use_json_schema=run.use_json_schema,
+            text_hash=text.text_hash,
             pages_asked=result.calls,
             pages_failed=result.failed_calls,
             duration_s=duration,
@@ -341,6 +354,7 @@ class AnalysisRunService:
             reported=stored.reported,
             verified=stored.verified,
             duration_s=duration,
+            figure_values=text.figure_values,
         )
 
     def run(self, request: AnalysisRunRequest, **kwargs) -> AnalysisRun:

@@ -5,7 +5,14 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import workspace
-from corpus import CorpusService, DuplicateDocument, RenditionStore, UploadRejected, fingerprint
+from corpus import (
+    CorpusService,
+    DuplicateDocument,
+    RenditionStore,
+    SourceText,
+    UploadRejected,
+    fingerprint,
+)
 from fastapi.testclient import TestClient
 from indexing import (
     ChunkSet,
@@ -327,7 +334,7 @@ class DeleteTest(CorpusFixture):
                 )
                 for i in range(count)
             ]
-            self.chunks.replace(doi, "f.pdf", rendition, WINDOW_SET, chunks)
+            self.chunks.replace(doi, "f.pdf", rendition, WINDOW_SET, chunks, SourceText())
             self.chunks.record_index(
                 doi, "f.pdf", rendition, WINDOW_SET, "indexed", chunk_count=count
             )

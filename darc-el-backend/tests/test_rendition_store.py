@@ -77,6 +77,35 @@ class RenditionStoreTest(unittest.TestCase):
         self.assertEqual([p.number for p in document.pages], [1, 3])
         self.assertEqual(document.back_matter_from, 4)
 
+    def text(self, content):
+        (self.root / "ocr" / "10.1000_t.md").write_text(content, encoding="utf-8")
+        return self.store.read("10.1000/t", Rendition.OCR).source_text
+
+    def test_the_text_hash_covers_the_body_but_not_the_frontmatter(self):
+        body = markdown({1: "η = 310 mV"})
+        first = self.text(f'---\ntext_version: 2\nextracted_at: "monday"\n---\n\n{body}')
+        again = self.text(f'---\ntext_version: 2\nextracted_at: "tuesday"\n---\n\n{body}')
+        changed = self.text(f"---\ntext_version: 2\n---\n\n{body}more")
+        self.assertIsNotNone(first.text_hash)
+        self.assertEqual(again, first)
+        self.assertNotEqual(changed.text_hash, first.text_hash)
+
+    def test_a_text_written_before_text_versions_has_no_hash(self):
+        body = markdown({1: "text_version: 2"})
+        self.assertIsNone(self.text(body).text_hash)
+        self.assertIsNone(self.text(f'---\nmethod: "ocr"\n---\n\n{body}').text_hash)
+
+    def test_a_text_has_figure_values_when_the_frontmatter_counts_some(self):
+        body = markdown({1: "a"})
+        for counted, expected in (
+            ("", False),
+            ("figure_values: 0\n", False),
+            ("figure_values: 8\n", True),
+        ):
+            with self.subTest(counted):
+                text = self.text(f"---\ntext_version: 2\n{counted}---\n\n{body}")
+                self.assertEqual(text.figure_values, expected)
+
     def test_read_missing_rendition(self):
         with self.assertRaises(FileNotFoundError):
             self.store.read("10.1039/D3MH02090H", Rendition.PYPDF)

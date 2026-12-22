@@ -35,6 +35,7 @@ _FINDING_SCALARS = (
     "presence_penalty",
     "top_k",
     "use_json_schema",  # absent on Findings stored before it: reads as None, "not recorded"
+    "text_hash",  # absent on Findings stored before it: reads as None, "no hash"
     "reported",
     "verified",
     "pages_asked",

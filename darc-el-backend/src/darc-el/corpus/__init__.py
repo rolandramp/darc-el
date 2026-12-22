@@ -29,9 +29,11 @@ from .documents import (
 )
 from .records import ChunkRecords, IndexingRecord, TextExtractionOutcome, TextExtractionOutcomes
 from .renditions import (
+    TEXT_VERSION,
     Page,
     RenditionDocument,
     RenditionStore,
+    SourceText,
     cut_back_matter,
     fingerprint,
     rendition_file,
@@ -41,6 +43,7 @@ from .renditions import (
 __all__ = [
     "EXTRACTION_OUTPUT_ROOT_ENV",
     "EXTRACTION_SOURCE_ROOT_ENV",
+    "TEXT_VERSION",
     "ChunkRecords",
     "CorpusDocument",
     "CorpusService",
@@ -53,6 +56,7 @@ __all__ = [
     "RenditionDocument",
     "RenditionStatus",
     "RenditionStore",
+    "SourceText",
     "TextExtractionOutcome",
     "TextExtractionOutcomes",
     "UploadRejected",

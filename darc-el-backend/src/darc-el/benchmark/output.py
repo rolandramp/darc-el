@@ -6,6 +6,7 @@ import csv
 import io
 
 from analysis import NULLABLE_PARAMETERS, parameter_display, parameters_recorded
+from vocabulary import AnalysisMethod
 
 from .scoring import BenchmarkReport, BenchmarkRow, DocumentScore
 
@@ -40,7 +41,9 @@ def _group_label(row: BenchmarkRow) -> str:
     """All of a group's dimensions: method/rendition/model and the Model Parameters, with `?`
     for "not recorded" and a dash for "not sent", e.g. `T=0.0 max=2048 p=– effort=high`.
     To keep it short, seed, presence_penalty and top_k are shown only when sent, and
-    use_json_schema only when off (not recorded counts as on), e.g. ` seed=1 schema=off`."""
+    use_json_schema only when off (not recorded counts as on), e.g. ` seed=1 schema=off`. The
+    settings are shown for the Retrieval Method only, as Prompted ones don't differ, and the
+    number of Documents with figure values only when there are some, e.g. ` figures=3`."""
 
     def parameter(value: object) -> object:
         return parameter_display(value, max_tokens=row.max_tokens, not_recorded="?")
@@ -60,6 +63,10 @@ def _group_label(row: BenchmarkRow) -> str:
             label += f" {name}={value}"
     if row.use_json_schema is False:
         label += " schema=off"
+    if row.method == AnalysisMethod.RETRIEVAL.value:
+        label += f" {row.settings}"
+    if row.figure_documents:
+        label += f" figures={row.figure_documents}"
     return label
 
 

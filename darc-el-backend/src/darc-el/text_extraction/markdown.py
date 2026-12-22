@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from corpus import rendition_file
+from corpus import TEXT_VERSION, rendition_file
 from infra import tracing
 from infra.doi import doi_from_file_stem
 from pydantic import BaseModel, ConfigDict, Field
@@ -117,6 +117,7 @@ class MarkdownExtractionService(BaseModel):
             "source": source_name,
             "method": method.value,
             **meta,
+            "text_version": TEXT_VERSION,
             "extracted_at": _now_iso(),
         }
         lines = ["---"]

@@ -7,6 +7,7 @@ import math
 from datetime import datetime, timezone
 from typing import Any, Literal, Protocol
 
+from corpus import SourceText
 from pydantic import BaseModel, Field
 from vocabulary import Rendition
 
@@ -59,8 +60,14 @@ class ChunkStore(Protocol):
         rendition: Rendition,
         chunk_set: ChunkSet,
         chunks: list[RenditionChunk],
+        source_text: SourceText,
     ) -> None:
-        """Replace the Document's Chunks of this set for this Rendition; other sets stay."""
+        """Replace the Document's Chunks of this set for this Rendition, and which text they were
+        cut from, both or neither; other sets stay."""
+
+    def source_text(self, doi: str, rendition: Rendition, chunk_set: ChunkSet) -> SourceText:
+        """The text this set's Chunks were cut from, also when they are Stale. Without a hash for
+        Chunks stored before it was recorded, or when there are none."""
 
     def search(
         self,
@@ -107,6 +114,7 @@ class InMemoryChunkStore:
     def __init__(self) -> None:
         self.chunks: dict[tuple[str, Rendition, str], list[RenditionChunk]] = {}
         self.records: dict[tuple[str, Rendition, str], IndexRecord] = {}
+        self.source_texts: dict[tuple[str, Rendition, str], SourceText] = {}
 
     def count(self, doi: str, rendition: Rendition, chunk_set: ChunkSet) -> int:
         return self._count((doi, rendition, chunk_set.id))
@@ -121,8 +129,14 @@ class InMemoryChunkStore:
         rendition: Rendition,
         chunk_set: ChunkSet,
         chunks: list[RenditionChunk],
+        source_text: SourceText,
     ) -> None:
-        self.chunks[(doi, rendition, chunk_set.id)] = list(chunks)
+        key = (doi, rendition, chunk_set.id)
+        self.chunks[key] = list(chunks)
+        self.source_texts[key] = source_text
+
+    def source_text(self, doi: str, rendition: Rendition, chunk_set: ChunkSet) -> SourceText:
+        return self.source_texts.get((doi, rendition, chunk_set.id)) or SourceText()
 
     def search(
         self,
@@ -193,4 +207,6 @@ class InMemoryChunkStore:
             removed += len(self.chunks.pop(key))
         for key in [k for k in self.records if k[0] == doi]:
             del self.records[key]
+        for key in [k for k in self.source_texts if k[0] == doi]:
+            del self.source_texts[key]
         return removed

@@ -6,6 +6,7 @@ import json
 import os
 import unittest
 
+from corpus import SourceText
 from indexing import ChunkSet, InMemoryChunkStore, Neo4jChunkStore, RenditionChunk
 from infra.neo4j import LEGACY_CHUNK_SET, Neo4jConnection, reset_applied
 from vocabulary import Rendition
@@ -56,7 +57,7 @@ class ChunkStoreContract:
             )
             for i, vector in enumerate(vectors)
         ]
-        self.store.replace(doi, "a.pdf", rendition, chunk_set, chunks)
+        self.store.replace(doi, "a.pdf", rendition, chunk_set, chunks, SourceText())
         self.store.record_index(
             doi, "a.pdf", rendition, chunk_set, "indexed", len(chunks), source_hash
         )
@@ -123,6 +124,30 @@ class ChunkStoreContract:
         failed = states[(DOI, OCR, SECOND.id)]
         self.assertEqual((failed.status, failed.error), ("failed", "embed down"))
         self.assertEqual((failed.source_hash, failed.chunk_count), ("h", 1))
+
+    def test_a_set_knows_the_text_its_chunks_were_cut_from(self):
+        self.assertEqual(self.store.source_text(DOI, OCR, FIRST), SourceText())
+        self.index(FIRST, [[1.0]])  # a text without a hash
+        self.assertEqual(self.store.source_text(DOI, OCR, FIRST), SourceText())
+        text = SourceText(text_hash="t", figure_values=True)
+        chunk = RenditionChunk(
+            doi=DOI, rendition=OCR, index=0, page=1, text="cut from t", embedding=[1.0]
+        )
+        # Known as soon as the Chunks are: before, or without, their Indexing outcome.
+        self.store.replace(DOI, "a.pdf", OCR, SECOND, [chunk], text)
+        self.assertEqual(self.store.source_text(DOI, OCR, SECOND), text)
+        self.assertEqual(self.store.source_text(DOI, OCR, FIRST), SourceText())
+        self.assertEqual(self.store.index_states()[(DOI, OCR, SECOND.id)].chunk_count, 1)
+        # Both outcomes leave it alone, as the Chunks are still the same.
+        self.store.record_index(DOI, "a.pdf", OCR, SECOND, "indexed", 1, "h")
+        self.store.record_index(DOI, "a.pdf", OCR, SECOND, "failed", error="embed down")
+        self.assertEqual(self.store.source_text(DOI, OCR, SECOND), text)
+        # Chunks of a text without a hash forget the earlier one.
+        self.index(SECOND, [[1.0]])
+        self.assertEqual(self.store.source_text(DOI, OCR, SECOND), SourceText())
+        self.store.replace(DOI, "a.pdf", OCR, SECOND, [chunk], text)
+        self.store.delete_document(DOI)
+        self.assertEqual(self.store.source_text(DOI, OCR, SECOND), SourceText())
 
     def test_a_first_failure_names_its_version_too(self):
         self.store.record_index(DOI, "a.pdf", OCR, SECOND, "failed", error="embed down")
@@ -247,6 +272,7 @@ class MigrationTest(Neo4jFixture):
             OCR,
             SECOND,
             [RenditionChunk(doi=DOI, rendition=OCR, index=0, page=1, text="t", embedding=[1.0])],
+            SourceText(),
         )
         names = [row["name"] for row in self.cypher("SHOW INDEXES YIELD name RETURN name")]
         self.assertNotIn("document_chunk_embedding", names)

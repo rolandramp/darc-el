@@ -264,6 +264,51 @@ class RetrievalRunAndTrialTest(RetrievalFixture):
         self.assertIn("did not answer within 600 s", run.outcomes[0].error)
         self.assertEqual(len(self.client.calls), 2)
 
+    def test_a_run_on_stale_chunks_reuses_and_one_after_indexing_again_asks(self):
+        def write(value, *frontmatter):
+            pages = PAGES | {2: PAGES[2].replace("310", value)}
+            head = "\n".join(["---", *frontmatter, "---", "", ""])
+            path = self.root / "ocr" / "10.1039_D3MH02090H.md"
+            path.write_text(head + markdown(pages), encoding="utf-8")
+
+        store = InMemoryAnalysisStore()
+        service = AnalysisRunService(
+            self.renditions, config_prompt_sets(), self.asker, store, methods=self.methods
+        )
+        request = AnalysisRunRequest(
+            method=AnalysisMethod.RETRIEVAL, properties=[Property.OVERPOTENTIAL], dois=[DOI]
+        )
+        indexer = RenditionIndexService(self.renditions, self.embedder, self.chunks, WINDOW)
+
+        def run():
+            outcome = service.run(request).outcomes[0]
+            return outcome.status, outcome.figure_values
+
+        self.assertEqual(run(), ("analysed", False))  # the text of before text versions
+        write("320", "text_version: 2")
+        self.assertEqual(run(), ("reused", False))
+        indexer.index(DOI, Rendition.OCR, overwrite=True)
+        self.assertEqual(run(), ("analysed", False))
+        write("330", "text_version: 2", "figure_values: 3")
+        self.assertEqual(run(), ("reused", False))  # these Chunks have no figure values yet
+        indexer.index(DOI, Rendition.OCR, overwrite=True)
+        self.assertEqual(run(), ("analysed", True))
+        self.assertEqual(run(), ("reused", True))
+        self.assertEqual(len({f.text_hash for f in store.findings.values()}), 3)
+
+    def test_a_missing_set_is_created_before_a_stored_finding_is_looked_up(self):
+        store = InMemoryAnalysisStore()
+        service = AnalysisRunService(
+            self.renditions, config_prompt_sets(), self.asker, store, methods=self.methods
+        )
+        request = AnalysisRunRequest(
+            method=AnalysisMethod.RETRIEVAL, properties=[Property.OVERPOTENTIAL], dois=[DOI]
+        )
+        service.run(request)
+        self.chunks.delete_document(DOI)
+        self.assertEqual(service.run(request).outcomes[0].status, "reused")
+        self.assertEqual(self.chunks.count(DOI, Rendition.OCR, WINDOW_SET), 3)
+
     def test_run_with_retrieval_keeps_findings_apart_from_prompted(self):
         store = InMemoryAnalysisStore()
         service = AnalysisRunService(

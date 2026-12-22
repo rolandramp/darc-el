@@ -16,7 +16,9 @@ CSV_COLUMNS = (
     "rendition",
     "model",
     "prompt_version",
+    "settings",
     "chunk_version",
+    "figure_documents",
     "temperature",
     "max_tokens",
     "top_p",
@@ -44,7 +46,8 @@ CSV_COLUMNS = (
 
 def finding_rows(run: AnalysisRun, finding: StoredFinding) -> list[dict[str, object]]:
     """The rows of one Finding of the run. The Chunk version is the run's: the same Finding may
-    be shared by a run that knew the version under another name. Empty when not recorded."""
+    be shared by a run that knew the version under another name. Empty when not recorded.
+    `figure_documents` counts the run's Documents whose text held values read from figures."""
 
     def parameter(value: object) -> object:
         # "Not sent" is written as a dash, "not recorded" as an empty cell.
@@ -59,7 +62,9 @@ def finding_rows(run: AnalysisRun, finding: StoredFinding) -> list[dict[str, obj
         "rendition": finding.rendition.value,
         "model": finding.model,
         "prompt_version": finding.prompt_version,
+        "settings": run.settings,
         "chunk_version": run.chunk_version,
+        "figure_documents": run.figure_documents,
         "temperature": parameter(finding.temperature),
         "max_tokens": finding.max_tokens,
         "top_p": parameter(finding.top_p),

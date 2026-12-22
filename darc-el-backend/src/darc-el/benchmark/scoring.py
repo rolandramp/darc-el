@@ -1,7 +1,9 @@
 """Benchmark: score the Property Findings of Analysis Runs against the Ground Truth.
 
 Runs are grouped by method x Rendition x model x temperature x max_tokens x top_p x
-reasoning_effort x seed x presence_penalty x top_k x use_json_schema. Runs stored before the
+reasoning_effort x seed x presence_penalty x top_k x use_json_schema x settings (for the
+Retrieval Method: Chunk version values, number of Chunks and embedding model) x whether the text of
+any Document held values read from figures. Runs stored before the
 Model Parameters were recorded (max_tokens None) form their own group, with every parameter
 "not recorded". Otherwise a None in a nullable parameter was not sent, so runs stored before
 that parameter existed group with new runs that do not send it. A None use_json_schema is "not
@@ -92,6 +94,10 @@ class DocumentScore(BaseModel):
         default=None,
         description="None for the Prompted Method, or for runs stored before it was recorded.",
     )
+    settings: str = ""
+    figure_documents: int = Field(
+        default=0, description="The run's Documents whose text held values read from figures."
+    )
     status: str = Field(description="scored, missing (no Finding in the run) or no_ground_truth")
     expected_reported: bool | None = None
     found_reported: bool | None = None
@@ -142,6 +148,9 @@ class BenchmarkRow(BaseModel):
         default=None,
         description="None for the Prompted Method, or for runs stored before it was recorded.",
     )
+    figure_documents: int = Field(
+        default=0, description="The run's Documents whose text held values read from figures."
+    )
     prompt_version: str
     property: Property
     ground_truth: bool = Field(description="The Ground Truth has a column for the Property.")
@@ -190,6 +199,7 @@ def score_document(
         rendition=run.rendition.value,
         model=run.model,
         chunk_version=run.chunk_version,
+        figure_documents=run.figure_documents,
         temperature=run.temperature,
         max_tokens=run.max_tokens,
         top_p=run.top_p,
@@ -198,6 +208,7 @@ def score_document(
         presence_penalty=run.presence_penalty,
         top_k=run.top_k,
         use_json_schema=run.use_json_schema,
+        settings=run.settings,
         property=prop,
         doi=doi,
         status="scored" if expected.known else "no_ground_truth",
@@ -244,6 +255,7 @@ def summarize(
         rendition=run.rendition.value,
         model=run.model,
         chunk_version=run.chunk_version,
+        figure_documents=run.figure_documents,
         temperature=run.temperature,
         max_tokens=run.max_tokens,
         top_p=run.top_p,
@@ -299,11 +311,13 @@ class BenchmarkService:
 
     def latest_run_ids(self) -> list[str]:
         """The newest completed run per method x Rendition x model x temperature x max_tokens
-        x top_p x reasoning_effort x seed x presence_penalty x top_k x use_json_schema.
+        x top_p x reasoning_effort x seed x presence_penalty x top_k x use_json_schema x settings
+        x whether any Document had figure values.
 
         Runs stored before the Model Parameters were recorded (None) form their own group; a
         None in a later nullable parameter is "not sent", whether the run predates it or not.
-        A None use_json_schema (not recorded) counts as on, as in `finding_key`.
+        A None use_json_schema (not recorded) counts as on, as in `finding_key`. Runs stored before
+        figure values existed count as without.
         """
         chosen: dict[tuple[object, ...], str] = {}
         for run in self.store.list_runs():  # newest first
@@ -319,6 +333,8 @@ class BenchmarkService:
                 run.presence_penalty,
                 run.top_k,
                 run.use_json_schema is not False,
+                run.settings,
+                run.figure_documents > 0,
             )
             if run.state == "completed" and group not in chosen:
                 chosen[group] = run.id

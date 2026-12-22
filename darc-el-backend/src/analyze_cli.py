@@ -154,7 +154,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--dois", default="", help="Comma-separated DOIs (default: every Ground Truth Document)"
     )
     run.add_argument(
-        "--overwrite", action="store_true", help="Ask again even when a Finding is stored"
+        "--overwrite",
+        action="store_true",
+        help="Ask again even when a Finding is stored; the new answer replaces it, also in older runs",
     )
     run.add_argument(
         "--out",
@@ -291,7 +293,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pipeline.add_argument("--overwrite-extraction", action="store_true")
     pipeline.add_argument("--overwrite-index", action="store_true")
-    pipeline.add_argument("--overwrite-findings", action="store_true")
+    pipeline.add_argument(
+        "--overwrite-findings",
+        action="store_true",
+        help="Ask again even when a Finding is stored; the new answer replaces it, also in older runs",
+    )
     pipeline.add_argument("--no-benchmark", action="store_true")
     pipeline.add_argument(
         "--out",

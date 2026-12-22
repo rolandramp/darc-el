@@ -90,7 +90,9 @@ class RenditionIndexService:
             vectors = self.embedder.embed_documents([c.text for c in chunks]) if chunks else []
             for chunk, vector in zip(chunks, vectors, strict=True):
                 chunk.embedding = vector
-            self.chunks.replace(doi, file_name, rendition, self.chunk_set, chunks)
+            self.chunks.replace(
+                doi, file_name, rendition, self.chunk_set, chunks, document.source_text
+            )
         except Exception as exc:  # embedding server or Neo4j unavailable
             error = f"indexing failed: {exc}"
             self._record(doi, file_name, rendition, "failed", error=error)

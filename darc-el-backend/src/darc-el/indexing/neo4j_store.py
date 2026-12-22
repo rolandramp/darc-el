@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from typing import Literal
 
+from corpus import SourceText
 from infra.neo4j import Neo4jConnection
 from vocabulary import Rendition
 
@@ -58,6 +59,7 @@ class Neo4jChunkStore:
         rendition: Rendition,
         chunk_set: ChunkSet,
         chunks: list[RenditionChunk],
+        source_text: SourceText,
     ) -> None:
         dimensions = {len(c.embedding) for c in chunks if c.embedding is not None}
         if len(dimensions) > 1:
@@ -70,6 +72,9 @@ class Neo4jChunkStore:
                     ON CREATE SET d.file_name = $file_name,
                                   d.source_type = 'pdf',
                                   d.updated_at = datetime()
+                    MERGE (d)-[:HAS_INDEX]->
+                          (i:RenditionIndex {rendition: $rendition, chunk_set: $chunk_set})
+                    SET i.text_hash = $text_hash, i.figure_values = $figure_values
                     WITH d
                     OPTIONAL MATCH (d)-[:HAS_CHUNK]->
                           (old:DocumentChunk {rendition: $rendition, chunk_set: $chunk_set})
@@ -89,12 +94,34 @@ class Neo4jChunkStore:
                     file_name=file_name,
                     rendition=rendition.value,
                     chunk_set=chunk_set.id,
+                    text_hash=source_text.text_hash,
+                    figure_values=source_text.figure_values,
                     chunks=[
                         {"index": c.index, "page": c.page, "text": c.text, "embedding": c.embedding}
                         for c in chunks
                     ],
                 ).consume()
             )
+
+    def source_text(self, doi: str, rendition: Rendition, chunk_set: ChunkSet) -> SourceText:
+        with self._session() as session:
+            record = session.execute_read(
+                lambda tx: tx.run(
+                    """
+                    MATCH (:Document {doi: $doi})-[:HAS_INDEX]->
+                          (i:RenditionIndex {rendition: $rendition, chunk_set: $chunk_set})
+                    RETURN i.text_hash AS text_hash, i.figure_values AS figure_values
+                    """,
+                    doi=doi,
+                    rendition=rendition.value,
+                    chunk_set=chunk_set.id,
+                ).single()
+            )
+        if record is None:
+            return SourceText()
+        return SourceText(
+            text_hash=record["text_hash"], figure_values=bool(record["figure_values"])
+        )
 
     def search(
         self,
@@ -142,6 +169,7 @@ class Neo4jChunkStore:
         error: str | None = None,
     ) -> None:
         # A failure keeps indexed_at and source_hash: they describe the Chunks that survive it.
+        # `replace` writes text_hash and figure_values, together with the Chunks.
         updates = (
             "SET i.chunk_version = $chunk_version, i.chunk_values_json = $chunk_values_json, "
             "i.embedding_model = $embedding_model "

@@ -113,10 +113,13 @@ There is one page for every Run Scope; there is no separate Corpus page.
   runs that did not record them) and JSON schema (on, off, or `?` when not recorded), Documents, Not
   covered (Corpus runs only: the Corpus Documents the run has no Finding for) and Latest. **Select
   latest** ticks the newest completed run per method × Rendition × model × temperature ×
-  max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema
-  within the filter; an unrecorded `use_json_schema` counts as on. Every action needs at least one ticked run:
+  max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema ×
+  settings (so also per Chunk version) × whether any Document had figure values
+  within the filter; an unrecorded `use_json_schema` counts as on, an older run as without figure
+  values. Every action needs at least one ticked run:
   - **Benchmark** (`POST /benchmark`), each row labelled by its method, Rendition, model
-    and the same Model Parameters as in the runs table, with the metrics and per-Document CSV downloads;
+    and the same Model Parameters as in the runs table, its Chunk version, settings and the number
+    of Documents with figure values, with the metrics and per-Document CSV downloads;
     skipped as above when the runs hold no Ground Truth Document;
   - **Findings CSV** and **Reporting Matrix CSV** (`POST /corpus/export`); the Reporting
     Matrix rows are the Documents of the ticked runs, plus the whole Corpus when one of

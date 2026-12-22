@@ -301,6 +301,8 @@ erDiagram
         string status
         int chunk_count
         string source_hash
+        string text_hash
+        bool figure_values
         datetime indexed_at
     }
     PropertyFinding {
@@ -397,6 +399,8 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `status` | string | `indexed` or `failed`. |
 | `chunk_count` | int | Chunks stored by the last successful Indexing. |
 | `source_hash` | string | Hash of the Rendition that was indexed. If it no longer matches, `GET /documents` shows `stale`. |
+| `text_hash` | string | Hash of the text the chunks were cut from, without its frontmatter; written together with the chunks. Null for a text without `text_version`, and for older chunks. |
+| `figure_values` | bool | That text held values read from figures. |
 | `indexed_at` | datetime | Last successful Indexing. A later failure leaves it unchanged. |
 | `error` | string | Why the last Indexing failed. Null after a success. |
 | `failed_at` | datetime | Last failed Indexing. *Written, not read.* |
@@ -406,7 +410,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 
 | Property | Type | Meaning |
 | --- | --- | --- |
-| `key` | string | Hash of the inputs: DOI, Property, method, Rendition, model, Prompt Set version, settings and Model Parameters (`finding_key`). Unique. |
+| `key` | string | Hash of the inputs: DOI, Property, method, Rendition, model, Prompt Set version, settings, Model Parameters and the text's hash (`finding_key`). Unique. |
 | `doi`, `file_name` | string | The Document, repeated on the node. |
 | `property` | string | The Property, e.g. `overpotential`, `stability`. |
 | `method`, `rendition`, `model` | string | Analysis Method, Rendition and chat model. |
@@ -417,6 +421,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `reasoning_effort` | string | Model Parameter. Null as for `temperature`. |
 | `seed`, `top_k` | int | Model Parameters. Null as for `temperature`. This `top_k` is the chat model's sampling parameter, not the number of Chunks in `settings`. |
 | `use_json_schema` | bool | Whether the answer's JSON schema was sent as `response_format` (the prompt always holds it). Null means not recorded; it then counts as on. |
+| `text_hash` | string | Hash of the text the answer comes from; for `retrieval` the text the chunks were cut from. Null for a text without `text_version`. |
 | `reported` | bool | The Document reports the Property. |
 | `verified` | bool | Every evidence quote was found in the text. |
 | `values_json` | string (JSON) | List of `PropertyValue`: quantity, value, unit, normalized value, material, conditions, evidence. |
@@ -441,7 +446,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `started_at`, `finished_at` | string (ISO time) | Start and end. `finished_at` is null while running. |
 | `traced` | bool | Whether the run's model calls were traced in Langfuse, set when it starts. Null for older runs until `migrate-traces` checks them. |
 | `prompt_versions_json` | string (JSON) | Object mapping each Property to its Prompt Set Version tag (`v{number}+{fingerprint}`). |
-| `outcomes_json` | string (JSON) | List of `FindingOutcome`: DOI, Property, status (`analysed`, `reused`, `failed`), Finding key, reported, verified, error, duration. |
+| `outcomes_json` | string (JSON) | List of `FindingOutcome`: DOI, Property, status (`analysed`, `reused`, `failed`), Finding key, reported, verified, error, duration, and whether the text used held figure values (absent, so false, on older runs). |
 
 **`PromptSet`** (one per Property)
 
@@ -580,7 +585,12 @@ Output layout:
 ```
 
 Each file starts with YAML frontmatter (`source`, `method`, `page_count`, `title` or
-`model` where known, `extracted_at`), then `# <stem>` and one `## Page N` section per page.
+`model` where known, `text_version`, `extracted_at`), then `# <stem>` and one `## Page N` section per page.
+
+`text_version` marks a text whose hash is part of the identity of its Findings (see
+[Reuse](#analysis-runs-the-benchmark-and-the-pipeline-cli)); older files don't have it.
+`figure_values: N` is read, but not written yet: how many values read from figures the text holds.
+A run counts the Documents whose text has some.
 
 - **Reruns skip** PDFs that already have a `.md` file unless `overwrite` is set, so
   an interrupted OCR run continues where it stopped.
@@ -836,6 +846,7 @@ python src/analyze_cli.py index --rendition ocr --chunking <name> --embed-base-u
 
 # score the newest completed run per method x Rendition x model x Model Parameters
 # (temperature, max_tokens, top_p, reasoning_effort, seed, presence_penalty, top_k, use_json_schema)
+# x settings (e.g. the Chunk version's values) x whether any Document had figure values
 python src/analyze_cli.py benchmark --latest
 
 # how often retrieval finds known values and quotes (embedding model only, no chat model)
@@ -858,16 +869,23 @@ Options that matter:
   model, Prompt Set version, the method's settings and the Model Parameters: `max_tokens` (the
   requested budget, not the raised one of a length retry), `temperature`, `top_p`,
   `reasoning_effort`, `seed`, `presence_penalty` and `top_k` when sent, and `use_json_schema`
-  when off. `request_timeout` is not part of it. A run reuses a stored Finding
-  with the same key, so an interrupted run continues where it stopped, and two runs
+  when off. `request_timeout` is not part of it. A hash of the text, without its frontmatter, is:
+  after a Text Extraction that changes the text, a run asks again and older runs keep their
+  Findings. The `retrieval` method uses the text its Chunks were cut from, so with Stale
+  Chunks it reuses the old Findings until they are indexed again. A text from before `text_version`
+  has no hash and adds nothing to the key, so its Findings stay reusable. The `prompted`
+  method needs the Rendition for this, also to reuse a Finding. A run reuses a stored
+  Finding with the same key, so an interrupted run continues where it stopped, and two runs
   that share Findings both point to them. `--overwrite` (pipeline:
-  `--overwrite-findings`, `--overwrite-index`, `--overwrite-extraction`) asks again.
+  `--overwrite-findings`, `--overwrite-index`, `--overwrite-extraction`) asks again
+  and replaces the Finding with the same key, also in the older runs that include it.
 - **Output files:** `run` writes `extracted/runs/<id>.csv` (one row per value) and
   `<id>.json`. `benchmark` writes `extracted/benchmarks/benchmark_<time>.json`, `.csv`
   and `_documents.csv`. `pipeline` writes all of these to `extracted/pipeline/`. Every CSV has a
   column for each recorded Model Parameter: `temperature`, `max_tokens`, `top_p`,
   `reasoning_effort`, `seed`, `presence_penalty`, `top_k` and `use_json_schema`, with a dash for
-  "not sent" and an empty cell for "not recorded".
+  "not sent" and an empty cell for "not recorded", and also `settings` and `figure_documents`: in
+  how many of the run's Documents the text held values read from figures.
 
 The pipeline skips work that already exists at every stage. If the OCR container is not
 running, OCR extraction fails fast with the command to start it, the runs for Documents

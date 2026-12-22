@@ -160,6 +160,42 @@ class AnalysisRunServiceTest(RunFixture):
         self.assertEqual(len(self.client.calls), calls)
         self.assertEqual(len(self.store.run_findings(second.id)), 2)
 
+    def write(self, stem, text, *frontmatter):
+        """Write an ocr Rendition; with frontmatter lines, as Text Extraction does."""
+        head = "\n".join(["---", *frontmatter, "---", "", ""]) if frontmatter else ""
+        path = self.root / "extracted" / "ocr" / f"{stem}.md"
+        path.write_text(head + markdown({1: text}), encoding="utf-8")
+
+    def test_a_changed_text_asks_again_and_the_older_run_keeps_its_findings(self):
+        request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL])
+        old = self.service().run(request)  # texts from before text versions
+        before = self.store.run_findings(old.id)
+        self.write("10.1039_D3MH02090H", "nothing now", "text_version: 2")
+        new = self.service().run(request)
+        # Only A's text changed: B is still reused.
+        self.assertEqual([o.status for o in new.outcomes], ["analysed", "reused"])
+        self.assertEqual(self.store.run_findings(old.id), before)
+        self.assertEqual([f.reported for f in before], [True, False])
+        found = self.store.run_findings(new.id)
+        self.assertEqual([f.reported for f in found], [False, False])
+        self.assertIsNotNone(found[0].text_hash)
+        self.assertIsNone(found[1].text_hash)
+
+    def test_extracting_the_same_text_again_reuses_its_findings(self):
+        request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL], dois=[A])
+        for day, status in (("monday", "analysed"), ("tuesday", "reused")):
+            self.write("10.1039_D3MH02090H", "same", "text_version: 2", f'extracted_at: "{day}"')
+            self.assertEqual(self.service().run(request).outcomes[0].status, status)
+
+    def test_a_run_counts_the_documents_whose_text_had_figure_values(self):
+        request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL, Property.STABILITY])
+        self.assertEqual(self.service().run(request).figure_documents, 0)
+        self.write("10.1039_D3MH02090H", "bar chart", "text_version: 2", "figure_values: 8")
+        for _ in range(2):  # reused Findings count too
+            run = self.service().run(request)
+            self.assertEqual(run.figure_documents, 1)
+            self.assertEqual(node_to_run(run_to_node(run)).figure_documents, 1)
+
     def test_a_different_temperature_asks_again_instead_of_reusing(self):
         request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL])
         self.service().run(request)
@@ -546,6 +582,25 @@ class FindingKeyTest(unittest.TestCase):
             self.key(top_p=0.9, reasoning_effort="high", **not_sent, use_json_schema=True),
             "5d349eb25ae1680cbf635cd5",
         )
+
+    def test_a_text_without_a_hash_keeps_the_old_key(self):
+        self.assertEqual(self.key(text_hash=None), "582f679294cde465c878efee")
+        retrieval = finding_key(
+            A,
+            Property.STABILITY,
+            AnalysisMethod.RETRIEVAL,
+            Rendition.PYPDF,
+            "m",
+            "v1",
+            "top_k=8;chunks=1200/150;embedding=nomic",
+            temperature=0.0,
+            max_tokens=2048,
+        )
+        self.assertEqual(retrieval, "a5c0bb0d1670ea3bdbe17c10")
+
+    def test_each_text_hash_gives_its_own_key(self):
+        keys = {self.key(), self.key(text_hash="a"), self.key(text_hash="b")}
+        self.assertEqual(len(keys), 3)
 
     def test_each_new_parameter_and_the_schema_being_off_give_their_own_key(self):
         keys = {

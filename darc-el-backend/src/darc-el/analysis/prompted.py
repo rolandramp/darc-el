@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from corpus import Page, RenditionDocument, RenditionStore
+from corpus import Page, RenditionDocument, RenditionStore, SourceText
 from indexing import RetrievedChunk
 from pydantic import BaseModel, Field
 from vocabulary import Property, Rendition
@@ -126,6 +126,10 @@ class PromptedMethod:
         if cached is None or cached.doi != doi or cached.rendition is not rendition:
             cached = self._document = self.renditions.read(doi, rendition)
         return cached
+
+    def source_text(self, doi: str, rendition: Rendition) -> SourceText:
+        """The text `find` puts to the model. FileNotFoundError without the Rendition."""
+        return self._read(doi, rendition).source_text
 
     def find(
         self,

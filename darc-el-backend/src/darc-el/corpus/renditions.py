@@ -20,6 +20,13 @@ _BACK_MATTER_HEADING = re.compile(
     re.IGNORECASE | re.MULTILINE,
 )
 
+# Written to the frontmatter as `text_version` by Text Extraction. A Rendition without it is from
+# before the text was part of a Finding's identity, and has no text hash.
+TEXT_VERSION = 2
+_TEXT_VERSION_KEY = re.compile(r"^text_version:[ \t]*\d+[ \t]*$", re.MULTILINE)
+# How many values read from figures the text holds.
+_FIGURE_VALUES_KEY = re.compile(r"^figure_values:[ \t]*(\d+)[ \t]*$", re.MULTILINE)
+
 
 def rendition_file(root: Path, rendition: Rendition, file_stem: str) -> Path:
     """Where the Rendition of the Document whose PDF is `<file_stem>.pdf` lives under `root`."""
@@ -36,6 +43,18 @@ class Page(BaseModel):
     text: str
 
 
+class SourceText(BaseModel):
+    """Which text of a Markdown Rendition something was made from."""
+
+    text_hash: str | None = Field(
+        default=None,
+        description="Hash of the text without its frontmatter; None for a text without text_version.",
+    )
+    figure_values: bool = Field(
+        default=False, description="The text holds values read from figures."
+    )
+
+
 class RenditionDocument(BaseModel):
     doi: str
     rendition: Rendition
@@ -45,18 +64,33 @@ class RenditionDocument(BaseModel):
         default=None,
         description="Page where References/Acknowledgements start; text from there on is cut.",
     )
+    source_text: SourceText = Field(
+        default_factory=SourceText, description="The whole text, back matter included."
+    )
 
 
-def _strip_frontmatter(markdown: str) -> str:
+def _split_frontmatter(markdown: str) -> tuple[str, str]:
+    """The frontmatter ("" without one) and the body."""
     if markdown.startswith("---"):
         end = markdown.find("\n---", 3)
         if end != -1:
-            return markdown[end + 4 :]
-    return markdown
+            return markdown[3:end], markdown[end + 4 :]
+    return "", markdown
+
+
+def source_text(markdown: str) -> SourceText:
+    frontmatter, body = _split_frontmatter(markdown)
+    figure_values = _FIGURE_VALUES_KEY.search(frontmatter)
+    return SourceText(
+        text_hash=hashlib.sha256(body.encode("utf-8")).hexdigest()
+        if _TEXT_VERSION_KEY.search(frontmatter)
+        else None,
+        figure_values=figure_values is not None and int(figure_values.group(1)) > 0,
+    )
 
 
 def split_pages(markdown: str) -> list[Page]:
-    body = _strip_frontmatter(markdown)
+    _, body = _split_frontmatter(markdown)
     matches = list(_PAGE_HEADING.finditer(body))
     pages: list[Page] = []
     for index, match in enumerate(matches):
@@ -110,7 +144,8 @@ class RenditionStore(BaseModel):
             raise FileNotFoundError(
                 f"no {rendition.value} Rendition for {doi} in {self.directory(rendition)}"
             )
-        pages = split_pages(path.read_text(encoding="utf-8"))
+        markdown = path.read_text(encoding="utf-8")
+        pages = split_pages(markdown)
         back_matter_from = None
         if cut_back:
             pages, back_matter_from = cut_back_matter(pages)
@@ -120,4 +155,5 @@ class RenditionStore(BaseModel):
             path=str(path),
             pages=[page for page in pages if page.text],
             back_matter_from=back_matter_from,
+            source_text=source_text(markdown),
         )

@@ -277,6 +277,35 @@ class AnalysisPageTest(SimpleTestCase):
             table,
         )
 
+    def test_benchmark_rows_show_the_settings_and_figure_values(self):
+        settings = "top_k=8;chunks=600/150;embedding=nomic"
+        with_figures = {
+            **ROW,
+            "method": "retrieval",
+            "chunk_version": "small",
+            "settings": settings,
+            "figure_documents": 3,
+        }
+        without = {**ROW, "run_id": "run0", "settings": "pages", "figure_documents": 0}
+        self.backend({("POST", "/benchmark"): (200, {**REPORT, "rows": [with_figures, without]})})
+        response = self.client.post(
+            reverse("analysis"), {"action": "benchmark", "run_ids": ["run1", "run0"]}
+        )
+        for cell in (
+            '<td class="chunk-version">small</td>',
+            f'<td class="settings wrap">{settings}</td>',
+            '<td class="figure-documents">3</td>',
+            '<td class="settings wrap">pages</td>',
+            '<td class="figure-documents">none</td>',
+        ):
+            self.assertContains(response, cell, html=True)
+
+    def test_the_start_form_says_that_asking_again_replaces_findings_of_older_runs(self):
+        self.backend()
+        self.assertContains(
+            self.client.get(reverse("analysis")), "also in the older runs that include it"
+        )
+
     def test_benchmark_without_selection_benchmarks_nothing(self):
         self.backend()
         response = self.client.post(reverse("analysis"), {"action": "benchmark", "run_ids": [""]})
@@ -1923,6 +1952,28 @@ class RunsTableTest(SimpleTestCase):
         ]
         rows = self.page(runs).context["runs_shown"]
         self.assertEqual([row["latest"] for row in rows], [True] * 4)
+
+    def test_latest_is_per_settings_and_having_figure_values_too(self):
+        # The same runs as in the backend's test of latest_run_ids.
+        window = {"method": "retrieval", "settings": "top_k=8;chunks=1200/150;embedding=nomic"}
+        small = {"method": "retrieval", "settings": "top_k=8;chunks=600/150;embedding=nomic"}
+        runs = [
+            scoped_run("window-old", "corpus", "2026-12-08T09:00:00+00:00", **window),
+            scoped_run(
+                "window", "corpus", "2026-12-08T10:00:00+00:00", **window, figure_documents=0
+            ),
+            scoped_run("small", "corpus", "2026-12-08T11:00:00+00:00", **small, figure_documents=0),
+            scoped_run(
+                "figures-1", "corpus", "2026-12-08T12:00:00+00:00", **window, figure_documents=1
+            ),
+            scoped_run(
+                "figures-2", "corpus", "2026-12-08T13:00:00+00:00", **window, figure_documents=2
+            ),
+        ]
+        rows = self.page(runs, "?select=latest").context["runs_shown"]
+        self.assertEqual(
+            [row["id"] for row in rows if row["ticked"]], ["window", "small", "figures-2"]
+        )
 
     def test_an_unrecorded_json_schema_groups_with_on_for_latest(self):
         runs = [

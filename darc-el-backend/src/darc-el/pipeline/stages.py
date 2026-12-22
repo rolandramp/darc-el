@@ -108,7 +108,13 @@ class PipelineRequest(BaseModel):
     )
     overwrite_extraction: bool = False
     overwrite_index: bool = False
-    overwrite_findings: bool = False
+    overwrite_findings: bool = Field(
+        default=False,
+        description=(
+            "Ask again even when a matching Finding is stored; the new answer replaces it, also "
+            "in the older runs that include it."
+        ),
+    )
     benchmark: bool = True
 
 

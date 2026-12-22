@@ -21,6 +21,7 @@
         <div class="kv-item"><span class="kv-key">Model</span><span class="kv-value">{{ run.model }}</span></div>
         <div class="kv-item"><span class="kv-key">Chunk version</span><span class="kv-value chunk-version">{% include "webapp/_run_chunk_version.html" %}</span></div>
         <div class="kv-item"><span class="kv-key">Settings</span><span class="kv-value">{{ run.settings|default:"-" }}</span></div>
+        <div class="kv-item"><span class="kv-key">Documents with figure values</span><span class="kv-value">{{ run.figure_documents|default:"none" }}</span></div>
         <div class="kv-item"><span class="kv-key">State</span><span class="kv-value">{{ run.state }} · {{ run.message|default:"" }}</span></div>
         <div class="kv-item"><span class="kv-key">Started / finished</span><span class="kv-value">{{ run.started_at|slice:":19" }} / {{ run.finished_at|slice:":19"|default:"-" }}</span></div>
         <div class="kv-item"><span class="kv-key">Prompt Sets</span><span class="kv-value">{% for prop, version in run.prompt_versions.items %}{{ prop }} {{ version }}{% if not forloop.last %} · {% endif %}{% endfor %}</span></div>

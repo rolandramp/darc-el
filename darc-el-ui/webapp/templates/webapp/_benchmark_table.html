@@ -12,6 +12,9 @@
                 <th>Presence penalty</th>
                 <th>Top K</th>
                 <th>JSON schema</th>
+                <th title="Retrieval Method only">Chunk version</th>
+                <th title="The method's own inputs. Retrieval Method: Chunks per Property, cutting and embedding model">Settings</th>
+                <th title="Documents whose text held values read from figures">Figure values</th>
                 <th>Property</th>
                 <th title="Scored Documents">Docs</th>
                 <th title="Documents without a Finding (the analysis failed)">Missing</th>
@@ -30,6 +33,9 @@
             <tr>
                 <td><a href="{% url 'analysis_run' row.run_id %}">{{ row.method }}/{{ row.rendition }}</a></td>
                 <td class="wrap">{{ row.model }}</td>{% include "webapp/_parameter_cells.html" %}
+                <td class="chunk-version">{% include "webapp/_run_chunk_version.html" with run=row %}</td>
+                <td class="settings wrap">{{ row.settings|default:"-" }}</td>
+                <td class="figure-documents">{{ row.figure_documents|default:"none" }}</td>
                 <td>{{ row.property }}</td>
                 <td>{{ row.documents }}</td>
                 <td>{{ row.missing }}</td>
@@ -48,7 +54,8 @@
 </div>
 <p class="note">
     Runs are grouped by method × Rendition × model × temperature × max_tokens × top_p ×
-    reasoning_effort × seed × presence_penalty × top_k × use_json_schema. "–" means the value was
+    reasoning_effort × seed × presence_penalty × top_k × use_json_schema × settings × whether any
+    Document had figure values. "–" means the value was
     not sent, so the Provider's default applied; "?" means the run did not record it. Runs that
     recorded no Model Parameters are never merged with newer ones; a run with only the JSON schema
     unrecorded counts as having it on.

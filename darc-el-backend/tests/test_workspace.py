@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from analysis import InMemoryAnalysisStore
+from corpus import SourceText
 from indexing import ChunkVersions, InMemoryChunkStore, RenditionChunk
 from infra.errors import NotConfigured
 from text_extraction import BatchExtractionReport, ExtractionMethod, FileOutcome
@@ -95,7 +96,9 @@ class WorkspaceTest(WorkspaceFixture):
         chunk = RenditionChunk(
             doi=doi, rendition=Rendition.OCR, index=0, page=1, text="t", embedding=[1.0]
         )
-        self.chunks.replace(doi, "10.1039_D3MH02090H.pdf", Rendition.OCR, WINDOW_SET, [chunk])
+        self.chunks.replace(
+            doi, "10.1039_D3MH02090H.pdf", Rendition.OCR, WINDOW_SET, [chunk], SourceText()
+        )
         self.store.save_run(make_run("r1", dois=[doi]))
         self.store.save_finding("r1", make_finding(doi, Property.OVERPOTENTIAL, reported=True))
         with self.workspace() as workspace:
