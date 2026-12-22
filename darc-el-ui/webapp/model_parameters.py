@@ -6,9 +6,9 @@ chosen model's registry values. Next to each input a hidden prefilled_<key> inpu
 value it was prefilled with, so the view sends only the values the user changed: an
 unchanged value is left to the backend, which reads it from the registry itself.
 
-A chat model's temperature, top_p and reasoning_effort may be "not sent": a
-<key>_not_sent box next to the number, the blank option of the dropdown. Changed to "not sent",
-such a value is sent as an explicit null.
+A chat model's temperature, top_p, reasoning_effort, seed, presence_penalty and top_k may be
+"not sent": a <key>_not_sent box next to the number, the blank option of the dropdown. Changed
+to "not sent", such a value is sent as an explicit null.
 """
 
 from __future__ import annotations
@@ -35,10 +35,25 @@ FIELDS = {
 # The whole numbers and their lowest value.
 WHOLE_NUMBERS = {"max_tokens": 1, "seed": 0, "top_k": 1}
 # What can be overridden; use_json_schema is set only in the registry.
-CHAT_OVERRIDES = ("temperature", "max_tokens", "top_p", "reasoning_effort")
+CHAT_OVERRIDES = (
+    "temperature",
+    "max_tokens",
+    "top_p",
+    "reasoning_effort",
+    "seed",
+    "presence_penalty",
+    "top_k",
+)
 OCR_OVERRIDES = ("temperature", "max_tokens", "request_timeout")
 # The chat overrides that may be "not sent"; OCR's temperature stays a required number.
-CHAT_NOT_SENT = ("temperature", "top_p", "reasoning_effort")
+CHAT_NOT_SENT = (
+    "temperature",
+    "top_p",
+    "reasoning_effort",
+    "seed",
+    "presence_penalty",
+    "top_k",
+)
 PREFILLED = "prefilled_"
 NOT_SENT = "_not_sent"
 # A blank field: no override, unlike None, which is "not sent".
@@ -61,8 +76,9 @@ def parse_number(post, key: str) -> float | int | None:
         raise ValueError(f"{key} must be a number, not {text!r}.")
     if key == "temperature" and not 0 <= value <= 2:
         raise ValueError("temperature must be from 0 to 2.")
-    if key in WHOLE_NUMBERS:
-        lowest = WHOLE_NUMBERS[key]
+    # The prefilled twin too, or two long seeds could compare equal as floats.
+    lowest = WHOLE_NUMBERS.get(key.removeprefix(PREFILLED))
+    if lowest is not None:
         exact = Decimal(text)  # a seed may have more digits than a float holds
         if exact != exact.to_integral_value() or exact < lowest:
             raise ValueError(f"{key} must be a whole number of at least {lowest}.")
@@ -138,7 +154,7 @@ def _form_value(post, key: str, not_sent: tuple[str, ...], prefix: str = "") -> 
     name = prefix + key
     if "choices" in FIELDS[key]:
         return parse_effort(post, name) if name in post else _BLANK
-    # Bounds are checked on what the user entered, not on the prefilled twin.
+    # Bounds matter for what the user entered; overrides() ignores a prefilled twin that is refused.
     value = parse_number(post, name)
     if _has_not_sent_box(key, not_sent) and post.get(name + NOT_SENT):
         if value is not None:
@@ -171,10 +187,15 @@ def overrides(post, keys: tuple[str, ...], not_sent: tuple[str, ...] = ()) -> di
 
 def parameter_cells(row: dict[str, Any]) -> dict[str, str]:
     """A run's or Benchmark row's Model Parameters as table cells: `?` when not recorded (a
-    run stored before them, max_tokens null), `–` when not sent ."""
+    run stored before them, max_tokens null), `–` when not sent. use_json_schema is no override
+    and never "not sent": on, off, or `?` when the run did not record it."""
     recorded = row.get("max_tokens") is not None
     cells = {}
     for key in CHAT_OVERRIDES:
         value = row.get(key)
         cells[key] = "?" if not recorded else "–" if value is None else str(value)
+    use_json_schema = row.get("use_json_schema")
+    cells["use_json_schema"] = (
+        "?" if use_json_schema is None else "on" if use_json_schema else "off"
+    )
     return cells

@@ -405,6 +405,11 @@ pre {
     max-width: clamp(14rem, 25vw, 32rem);
 }
 
+/* The runs table is wider than the page: it scrolls, rather than squeezing the model names. */
+#runs-form td.wrap {
+    min-width: 12rem;
+}
+
 .data-table td.nowrap {
     white-space: nowrap;
 }
