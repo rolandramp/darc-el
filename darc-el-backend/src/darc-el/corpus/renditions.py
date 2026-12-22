@@ -26,6 +26,8 @@ _BACK_MATTER_HEADING = re.compile(
 # before the text was part of a Finding's identity, and has no text hash.
 TEXT_VERSION = 2
 _TEXT_VERSION_KEY = re.compile(r"^text_version:[ \t]*\d+[ \t]*$", re.MULTILINE)
+# How many pages the PDF has.
+_PAGE_COUNT_KEY = re.compile(r"^page_count:[ \t]*(\d+)[ \t]*$", re.MULTILINE)
 # The title in the PDF's metadata, as a JSON string. Only pypdf writes it.
 _TITLE_KEY = re.compile(r'^title:[ \t]*(".*")[ \t]*$', re.MULTILINE)
 # How many values read from figures the text holds.
@@ -73,6 +75,16 @@ class FiguresRead(BaseModel):
     )
 
 
+class FiguresRead(BaseModel):
+    """How far the figures of an `ocr` Rendition have been read."""
+
+    read: int
+    values: int
+    failed: list[str] = Field(
+        default_factory=list, description="Figures to try again, as `<page>:<box>`."
+    )
+
+
 class RenditionDocument(BaseModel):
     doi: str
     rendition: Rendition
@@ -97,6 +109,19 @@ def _split_frontmatter(markdown: str) -> tuple[str, str]:
         if end != -1:
             return markdown[3:end], markdown[end + 4 :]
     return "", markdown
+
+
+def _read_frontmatter(path: Path) -> str:
+    """The frontmatter of the file, read without the rest of it."""
+    lines: list[str] = []
+    with path.open(encoding="utf-8") as file:
+        if file.readline().rstrip() != "---":
+            return ""
+        for line in file:
+            if line.rstrip() == "---":
+                return "".join(lines)
+            lines.append(line)
+    return ""  # never closed
 
 
 def with_frontmatter(markdown: str, **values: Any) -> str:
@@ -141,6 +166,11 @@ def _pdf_title(markdown: str) -> str | None:
     frontmatter, _ = _split_frontmatter(markdown)
     title = _TITLE_KEY.search(frontmatter)
     return json.loads(title.group(1)) if title else None
+
+
+def page_starts(markdown: str) -> list[tuple[int, int]]:
+    """Where each page's heading starts, and its number."""
+    return [(match.start(), int(match.group(1))) for match in _PAGE_HEADING.finditer(markdown)]
 
 
 def page_starts(markdown: str) -> list[tuple[int, int]]:
@@ -195,6 +225,21 @@ class RenditionStore(BaseModel):
             except ValueError:
                 continue  # not a corpus file, e.g. notes
         return found
+
+    def possibly_incomplete(self) -> dict[str, bool]:
+        """DOI -> whether the Document's PDF has only one page, so may be just a preview.
+
+        Read from the Renditions, as opening every PDF is slow; a Document of which none says how
+        many pages there are is left out. When they disagree, one is left from a PDF since
+        replaced, and the highest number counts.
+        """
+        page_counts: dict[str, int] = {}
+        for rendition in Rendition:
+            for doi, path in self.available(rendition).items():
+                match = _PAGE_COUNT_KEY.search(_read_frontmatter(path))
+                if match:
+                    page_counts[doi] = max(int(match.group(1)), page_counts.get(doi, 0))
+        return {doi: count == 1 for doi, count in page_counts.items()}
 
     def read(self, doi: str, rendition: Rendition, cut_back: bool = True) -> RenditionDocument:
         doi = normalize_doi(doi)

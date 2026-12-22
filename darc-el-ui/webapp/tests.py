@@ -251,6 +251,25 @@ class AnalysisPageTest(SimpleTestCase):
         body = next(c for c in self.calls if c[1] == "/benchmark")[2]
         self.assertEqual(body, {"run_ids": ["run1"]})
 
+    def test_benchmark_warns_about_possibly_incomplete_documents(self):
+        doi = "10.1016/j.jechem.2022.08.019"
+        for names, count in (([doi], 1), ([], 0)):
+            report = {**REPORT, "possibly_incomplete": names}
+            pipeline = {"state": "completed", "benchmark": report}
+            self.backend(
+                {
+                    ("POST", "/benchmark"): (200, report),
+                    ("GET", "/pipeline/status"): (200, pipeline),
+                }
+            )
+            ticked = {"action": "benchmark", "run_ids": ["run1"]}
+            for response in (
+                self.client.post(reverse("analysis"), ticked),
+                self.client.get(reverse("analysis")),  # the last pipeline's
+            ):
+                self.assertContains(response, "Possibly incomplete", count=count)
+                self.assertContains(response, doi, count=count)
+
     def test_benchmark_groups_are_labelled_by_all_their_dimensions(self):
         new = {
             **ROW,
@@ -621,6 +640,47 @@ class DocumentPageTest(SimpleTestCase):
         self.assertEqual(not_ready.count(f'<td class="nowrap">{DOI_B}</td>'), 2)
         self.assertNotIn(f'<td class="nowrap">{DOI_A}</td>', not_ready.split("</table>")[0])
         self.assertIn('name="action" value="delete"', not_ready)
+
+    def incomplete_backend(self):
+        """A is possibly incomplete, B is not, and C is unknown."""
+        documents = [
+            {**corpus_document(doi), "possibly_incomplete": flag}
+            for doi, flag in ((DOI_A, True), (DOI_B, False), ("10.1/c", None))
+        ]
+        self.backend({("GET", "/documents"): (200, {"documents": documents, "count": 3})})
+
+    def test_flags_and_counts_possibly_incomplete_documents(self):
+        self.incomplete_backend()
+        response = self.client.get(reverse("document"))
+        self.assertContains(response, '<span class="status-badge status-warn incomplete"', count=1)
+        self.assertContains(response, "Possibly incomplete (1)")
+        self.assertContains(response, 'href="?show=incomplete"')
+
+    def test_filters_the_possibly_incomplete_documents(self):
+        self.incomplete_backend()
+        response = self.client.get(reverse("document") + "?show=incomplete")
+        table = response.content.decode().split("GET /documents", 1)[1]
+        self.assertIn(DOI_A, table)
+        self.assertNotIn(DOI_B, table)
+        self.assertNotIn("10.1/c", table)
+        # Only the table is filtered: the counts stay about every Document.
+        self.assertContains(response, "All (3)")
+        self.assertContains(response, "3 extracted · 3 indexed")
+
+    def test_the_filter_stays_after_an_action_and_with_a_chunk_version(self):
+        self.incomplete_backend()
+        response = self.client.post(
+            reverse("document") + "?show=incomplete", {"action": "delete", "doi": DOI_A}
+        )
+        self.assertRedirects(
+            response, reverse("document") + "?show=incomplete", fetch_redirect_response=False
+        )
+        response = self.client.get(reverse("document") + "?show=incomplete")
+        self.assertContains(response, '<input type="hidden" name="show" value="incomplete">')
+
+    def test_no_filter_without_possibly_incomplete_documents(self):
+        self.backend()
+        self.assertNotContains(self.client.get(reverse("document")), "ossibly incomplete")
 
     def test_failed_extraction_is_not_counted_as_indexed_and_failed_indexing_is_listed(self):
         document = corpus_document(DOI_A, pypdf=("exists", "failed"), ocr=("failed", "indexed"))
@@ -3243,6 +3303,12 @@ class DocumentPageChunkVersionTest(SimpleTestCase):
         self.assertContains(response, '<option value="small"')
         self.assertContains(response, "Index pypdf for 0 that need it")
         self.assertContains(response, "2 extracted · 2 indexed")
+
+    def test_the_incomplete_filter_keeps_the_chosen_version(self):
+        documents = self.routes[("GET", "/documents")][1]["documents"]
+        documents[0]["possibly_incomplete"] = True
+        response = self.page("?chunking=small")
+        self.assertContains(response, 'href="?chunking=small&amp;show=incomplete"')
 
     def test_index_all_that_need_it_counts_for_the_chosen_version(self):
         response = self.page("?chunking=small")

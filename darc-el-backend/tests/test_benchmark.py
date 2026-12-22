@@ -221,6 +221,25 @@ class BenchmarkServiceTest(unittest.TestCase):
             {"no_ground_truth"},
         )
 
+    def test_names_the_scored_documents_that_are_possibly_incomplete(self):
+        store = populated_store()
+        only_b = make_run("only-b", "2026-12-07T10:00:00")
+        only_b.dois = [B]
+        store.save_run(only_b)
+        # X is a few-shot source and the last one is not in the Ground Truth: neither is scored.
+        incomplete = {C, A, X, "10.1000/not-in-ground-truth"}
+        service = BenchmarkService(
+            store, GROUND_TRUTH, excluded_dois={X}, possibly_incomplete=incomplete
+        )
+        report = service.benchmark(["r1", "only-b"])
+        self.assertEqual(report.possibly_incomplete, [A, C])
+        self.assertIn(f"possibly incomplete (one-page PDF): {A}, {C}", format_report(report))
+        self.assertEqual(report.rows[:3], self.report.rows)  # the scores don't change
+
+        without = service.benchmark(["only-b"])
+        self.assertEqual(without.possibly_incomplete, [])
+        self.assertNotIn("possibly incomplete", format_report(without))
+
     def test_unknown_run_and_empty_selection(self):
         with self.assertRaises(ValueError):
             self.service.benchmark(["nope"])
@@ -546,7 +565,7 @@ class BenchmarkRouteTest(unittest.TestCase):
         store.save_run(custom)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        root = Path(temp.name)
+        self.root = root = Path(temp.name)
         prompts = prompts_with_few_shot(root / "prompts", X)
         main.app.state.workspace = lambda: Workspace(
             source_root=root / "data",
@@ -567,6 +586,15 @@ class BenchmarkRouteTest(unittest.TestCase):
         response = self.http.post("/benchmark", json={})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(len(response.json()["rows"]), 3)
+
+    def test_possibly_incomplete_documents_come_from_the_renditions(self):
+        ocr = self.root / "extracted" / "ocr"
+        ocr.mkdir(parents=True)
+        for doi, count in ((A, 1), (B, 8)):
+            text = f"---\npage_count: {count}\n---\n\n## Page 1\n\nText.\n"
+            (ocr / f"{doi.replace('/', '_')}.md").write_text(text, encoding="utf-8")
+        body = self.http.post("/benchmark", json={"run_ids": ["r1"]}).json()
+        self.assertEqual(body["possibly_incomplete"], [A])
 
     def test_csv_formats(self):
         response = self.http.post("/benchmark?format=csv", json={"run_ids": ["r1"]})

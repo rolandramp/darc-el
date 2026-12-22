@@ -44,6 +44,7 @@ class BenchmarkRequest(BaseModel):
         "Only the runs' Ground Truth Documents are scored, few-shot example Documents left out; "
         "a run with none of them gets no rows, and when no run has any the answer is a 400 "
         "with the detail `No Ground Truth Documents in scope`. "
+        "`possibly_incomplete` names the scored Documents whose PDF has only one page. "
         "`?format=csv` returns the metrics table, "
         "`?format=documents.csv` the per-Document scores."
     ),

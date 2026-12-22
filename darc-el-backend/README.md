@@ -250,7 +250,9 @@ says which Documents exist.
   (`exists`, `missing`, `failed`; from the files and the merged `extracted/_report.json`) and
   `indexing.state` (`indexed`, `not_indexed`, `failed`, `stale` when the Rendition changed
   after it was indexed; `unknown` with `index_error` set when Neo4j is unavailable, or when no
-  embedding model or valid Chunk versions file is configured), and `in_ground_truth`.
+  embedding model or valid Chunk versions file is configured), `in_ground_truth` and
+  `possibly_incomplete`: true when the PDF has only one page, so may be just a preview. It is read from the
+  Renditions' `page_count`, so it is null until one is extracted. Such Documents are still analysed.
   `indexing` is about the default [Chunk version](#chunk-versions) with the current embedding model;
   `other_chunk_sets` lists the Chunks kept beside it, each with its id (`chunk_set`), version name,
   effective values, embedding model and the same state fields.
@@ -1043,7 +1045,10 @@ only when off (`schema=off`).
 Per run x Property, over the Documents that are in the run and in the Ground Truth,
 minus the `source_doi` of the few-shot examples. A run with none of these gets no rows; when
 none of the chosen runs has any, `POST /benchmark` answers 400 "No Ground Truth Documents in
-scope" and the pipeline's Benchmark stage is `skipped` with that message:
+scope" and the pipeline's Benchmark stage is `skipped` with that message. The report's
+`possibly_incomplete` (and a line under the CLI's table) names the scored Documents that are possibly
+incomplete now, whatever they were when the run was made: what they are said not to report may be on the
+missing pages. The scores are the same either way.
 
 | Column | Meaning |
 | --- | --- |

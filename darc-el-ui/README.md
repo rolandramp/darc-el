@@ -78,6 +78,8 @@ Properties it covers. It uploads or replaces the workbook (`PUT /ground-truth`),
 deletes it (`DELETE /ground-truth`); restore and delete ask for confirmation.
 It also counts, per Rendition, the Documents extracted and indexed, and lists the Documents
 not ready (failed Text Extraction, failed Indexing or Stale Chunks), each with Delete.
+A Document whose PDF has only one page (`possibly_incomplete`) has a **possibly incomplete** badge; the page
+counts them and `?show=incomplete` lists only those.
 Actions are disabled while a job runs (the page then reloads every 5 s) and when the OCR server,
 embedding server or Neo4j they need is not up.
 
@@ -122,7 +124,8 @@ There is one page for every Run Scope; there is no separate Corpus page.
   - **Benchmark** (`POST /benchmark`), each row labelled by its method, Rendition, model
     and the same Model Parameters as in the runs table, its Chunk version, settings and the number
     of Documents with figure values, with the metrics and per-Document CSV downloads;
-    skipped as above when the runs hold no Ground Truth Document;
+    skipped as above when the runs hold no Ground Truth Document. A warning names the scored
+    Documents that are possibly incomplete;
   - **Findings CSV** and **Reporting Matrix CSV** (`POST /corpus/export`); the Reporting
     Matrix rows are the Documents of the ticked runs, plus the whole Corpus when one of
     them has scope `corpus`;

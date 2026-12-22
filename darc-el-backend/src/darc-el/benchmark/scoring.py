@@ -182,6 +182,10 @@ class BenchmarkReport(BaseModel):
     ground_truth: str
     tolerance: float
     excluded_dois: list[str]
+    possibly_incomplete: list[str] = Field(
+        description="The scored Documents whose PDF has only one page, so may be just a preview: "
+        "what they are said not to report may be on the missing pages."
+    )
     rows: list[BenchmarkRow]
     documents: list[DocumentScore]
 
@@ -303,11 +307,16 @@ def summarize(
 
 class BenchmarkService:
     def __init__(
-        self, store: AnalysisStore, ground_truth: GroundTruth, excluded_dois: set[str] | None = None
+        self,
+        store: AnalysisStore,
+        ground_truth: GroundTruth,
+        excluded_dois: set[str] | None = None,
+        possibly_incomplete: set[str] | None = None,
     ) -> None:
         self.store = store
         self.ground_truth = ground_truth
         self.excluded_dois = excluded_dois or set()
+        self.possibly_incomplete = possibly_incomplete or set()
 
     def latest_run_ids(self) -> list[str]:
         """The newest completed run per method x Rendition x model x temperature x max_tokens
@@ -380,6 +389,7 @@ class BenchmarkService:
             ground_truth=self.ground_truth.source,
             tolerance=VALUE_TOLERANCE,
             excluded_dois=sorted(self.excluded_dois),
+            possibly_incomplete=sorted(self.possibly_incomplete & {d.doi for d in documents}),
             rows=rows,
             documents=documents,
         )

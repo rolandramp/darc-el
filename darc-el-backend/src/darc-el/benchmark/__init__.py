@@ -2,8 +2,8 @@
 (GLOSSARY.md).
 
 Scoring each Document x Property, the summaries per run x Property, and the CSV and text output.
-Findings are read through Analysis's analysis store; the few-shot Documents to leave out are
-given by the Workspace as plain values. Its HTTP route is in `benchmark.routes`.
+Findings are read through Analysis's analysis store; the few-shot Documents to leave out and
+the possibly incomplete ones are given by the Workspace as plain values. Its HTTP route is in `benchmark.routes`.
 """
 
 from __future__ import annotations

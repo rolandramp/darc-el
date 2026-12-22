@@ -8,6 +8,7 @@ The page is about one Chunk version, the default or the one picked in ?chunking=
 starts with it, and the Indexing states and counts are its. Every Chunk set kept is listed too.
 It also counts, per Rendition, the Documents extracted and indexed, and lists the
 Documents not ready (failed Text Extraction, failed Indexing or Stale Chunks) with Delete.
+A Document that is possibly incomplete (a one-page PDF) has a badge; ?show=incomplete lists only those.
 Only one backend job runs at a time; the page reloads while one does.
 
 The page also manages the Ground Truth workbook: upload or replace it, download it,
@@ -466,9 +467,20 @@ def _cells(
     return cells
 
 
+def _page_query(chunking: str, incomplete_only: bool) -> str:
+    """The page's query string for the picked Chunk version and filter, "" for the defaults."""
+    query = {}
+    if chunking:
+        query["chunking"] = chunking
+    if incomplete_only:
+        query["show"] = "incomplete"
+    return f"?{urlencode(query)}" if query else ""
+
+
 def document_page(request):
     versions = chunk_version_choices()
-    # The page's forms post to its own URL, so the picked version stays in the query.
+    # The page's forms post to its own URL, so the picked version and filter stay in the query.
+    incomplete_only = request.GET.get("show") == "incomplete"
     chunking = str(request.GET.get("chunking", "")).strip()
     names = [version["name"] for version in versions["options"]]
     unknown = chunking and not versions["error"] and chunking not in names
@@ -482,8 +494,7 @@ def document_page(request):
     if request.method == "POST":
         _handle_post(request, versions, chunking)
         # Redirect, so the automatic reload does not post the form again.
-        query = f"?{urlencode({'chunking': chunking})}" if chunking else ""
-        return redirect(reverse("document") + query)
+        return redirect(reverse("document") + _page_query(chunking, incomplete_only))
 
     listing, documents_error = _call("GET", "/documents")
     ground_truth, ground_truth_error = _call("GET", "/ground-truth")
@@ -498,6 +509,7 @@ def document_page(request):
 
     documents = _of_chunk_version((listing or {}).get("documents", []), versions, chunking)
     rows = [{**document, "cells": _cells(document, busy, health)} for document in documents]
+    incomplete = [row for row in rows if row.get("possibly_incomplete")]
     readiness, not_ready = _readiness(documents)
     pending = []
     for key, label in RENDITIONS:
@@ -536,6 +548,11 @@ def document_page(request):
         "chunk_versions": versions,
         "chunking": chunking,
         "rows": rows,
+        "shown_rows": incomplete if incomplete_only else rows,
+        "incomplete_count": len(incomplete),
+        "incomplete_only": incomplete_only,
+        "all_url": _page_query(chunking, False) or reverse("document"),
+        "incomplete_url": _page_query(chunking, True),
         "pending": pending,
         "readiness": readiness,
         "not_ready": not_ready,

@@ -533,7 +533,13 @@ class Workspace:
         truth = self.ground_truth
         if truth is None:
             raise FileNotFoundError(f"no Ground Truth at {self.ground_truth_source}")
-        return BenchmarkService(self.analysis_store(), truth, self.few_shot_dois())
+        flags = self.renditions().possibly_incomplete()
+        return BenchmarkService(
+            self.analysis_store(),
+            truth,
+            self.few_shot_dois(),
+            possibly_incomplete={doi for doi, incomplete in flags.items() if incomplete},
+        )
 
     def pipeline(self, retrieval: bool | None = None) -> Pipeline:
         """The Pipeline, with the slices that do its stages."""

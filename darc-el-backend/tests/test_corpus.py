@@ -1,3 +1,4 @@
+import io
 import tempfile
 import time
 import unittest
@@ -21,6 +22,7 @@ from indexing import (
     RenditionChunk,
     RenditionIndexService,
 )
+from pypdf import PdfWriter
 from text_extraction import (
     BatchExtractionReport,
     ExtractionMethod,
@@ -247,6 +249,53 @@ class ListDocumentsTest(CorpusFixture):
         listing = corpus.list_documents()
         self.assertEqual(listing.index_error, "Neo4j password missing")
         self.assertEqual(listing.documents[0].renditions["pypdf"].indexing.state, "unknown")
+
+
+class PossiblyIncompleteTest(CorpusFixture):
+    def flags(self):
+        return {doi: d.possibly_incomplete for doi, d in self.documents().items()}
+
+    def store_pdf(self, pages):
+        """Upload DOI_A as a real PDF with this many pages."""
+        writer = PdfWriter()
+        for _ in range(pages):
+            writer.add_blank_page(width=100, height=100)
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        _, path = self.corpus.store_upload("10.1002_adfm.202107862.pdf", buffer.getvalue())
+        return path
+
+    def extract(self, pdf):
+        MarkdownExtractionService().extract_files([pdf], self.extracted, [ExtractionMethod.PYPDF])
+
+    def test_a_one_page_pdf_is_flagged_until_it_is_replaced_and_extracted(self):
+        self.corpus.delete(DOI_A)
+        self.extract(self.store_pdf(pages=1))
+        self.assertIs(self.flags()[DOI_A], True)
+
+        self.corpus.delete(DOI_A)
+        full = self.store_pdf(pages=2)
+        self.assertIsNone(self.flags()[DOI_A])
+        self.extract(full)
+        self.assertIs(self.flags()[DOI_A], False)
+
+    def test_unknown_without_a_page_count(self):
+        # One page of text, but the frontmatter doesn't say how many the PDF has.
+        self.write_rendition("10.1002_adfm.202107862", "ocr")
+        self.assertEqual(self.flags(), {DOI_A: None, DOI_B: None})
+
+    def test_a_rendition_of_the_full_pdf_outweighs_one_left_from_the_one_page_pdf(self):
+        for rendition, count in (("pypdf", 12), ("ocr", 1)):
+            path = self.write_rendition("10.1002_adfm.202107862", rendition)
+            text = path.read_text(encoding="utf-8")
+            path.write_text(
+                text.replace("---\n", f"---\npage_count: {count}\n", 1), encoding="utf-8"
+            )
+        self.assertIs(self.flags()[DOI_A], False)
+
+    def test_a_page_count_in_the_text_is_not_the_pdfs(self):
+        self.write_rendition("10.1002_adfm.202107862", "ocr", {1: "page_count: 1"})
+        self.assertIsNone(self.flags()[DOI_A])
 
 
 class IndexOutcomeTest(CorpusFixture):

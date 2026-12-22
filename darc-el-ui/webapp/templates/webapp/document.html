@@ -177,6 +177,7 @@
     </div>
     <form method="get" class="form-actions">
         {% include "webapp/_chunk_version_select.html" with id="chunking" selected=chunking reload=True %}
+        {% if incomplete_only %}<input type="hidden" name="show" value="incomplete">{% endif %}
         <noscript><button class="btn" type="submit">Show</button></noscript>
         <span class="note">Indexing on this page uses it, and the Indexing states below are its.</span>
     </form>
@@ -313,7 +314,14 @@
     {% if documents_error %}<p class="error">{{ documents_error }}</p>{% endif %}
     {% if index_error %}<p class="error">Indexing states unknown: {{ index_error }}</p>{% endif %}
 
-    {% if rows %}
+    {% if incomplete_count or incomplete_only %}
+    <nav class="form-actions" aria-label="Filter the Documents">
+        <a class="btn btn-link" href="{{ all_url }}"{% if not incomplete_only %} aria-current="page"{% endif %}>All ({{ rows|length }})</a>
+        <a class="btn btn-link" href="{{ incomplete_url }}"{% if incomplete_only %} aria-current="page"{% endif %}>Possibly incomplete ({{ incomplete_count }})</a>
+        <span class="note">The PDF has only one page, so it may be just a preview: a Property found "not reported" may be on the missing pages.</span>
+    </nav>
+    {% endif %}
+    {% if shown_rows %}
     <div class="table-wrap">
         <table class="data-table">
             <thead>
@@ -325,9 +333,9 @@
                 </tr>
             </thead>
             <tbody>
-                {% for row in rows %}
+                {% for row in shown_rows %}
                 <tr>
-                    <td class="nowrap" title="{{ row.file_name }}">{{ row.doi }}</td>
+                    <td class="nowrap" title="{{ row.file_name }}">{{ row.doi }}{% if row.possibly_incomplete %} <span class="status-badge status-warn incomplete" title="The PDF has only one page">possibly incomplete</span>{% endif %}</td>
                     <td>{% if row.in_ground_truth %}<span class="status-badge status-ok">yes</span>{% else %}<span class="muted">no</span>{% endif %}</td>
                     {% for cell in row.cells %}
                     <td class="rendition-cell">
@@ -406,6 +414,8 @@
             </tbody>
         </table>
     </div>
+    {% elif rows %}
+    <p>No Document is possibly incomplete.</p>
     {% elif not documents_error %}
     <p>No Documents yet. Upload PDFs above.</p>
     {% endif %}

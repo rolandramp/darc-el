@@ -93,4 +93,6 @@ def format_report(report: BenchmarkReport) -> str:
     lines.append(f"value tolerance ±{report.tolerance:.0%}")
     if report.excluded_dois:
         lines.append(f"excluded (few-shot sources): {', '.join(report.excluded_dois)}")
+    if report.possibly_incomplete:
+        lines.append(f"possibly incomplete (one-page PDF): {', '.join(report.possibly_incomplete)}")
     return "\n".join(lines)

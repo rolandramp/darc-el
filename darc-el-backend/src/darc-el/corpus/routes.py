@@ -64,7 +64,9 @@ def upload_status(request: Request) -> dict[str, object | None]:
         "(pypdf, ocr) it gives the Text Extraction state (exists, missing, failed) and the "
         "Indexing state (indexed, not_indexed, failed, stale; unknown when Neo4j is unavailable or "
         "no embedding model is configured) of the default Chunk version with the current "
-        "embedding model. `other_chunk_sets` gives the state of the Chunks kept beside those."
+        "embedding model. `other_chunk_sets` gives the state of the Chunks kept beside those. "
+        "`possibly_incomplete` is true when the PDF has only one page, null when no Rendition "
+        "says how many it has."
     ),
     response_description="Documents, their count, and why indexing states are unknown (if so).",
 )

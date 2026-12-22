@@ -98,6 +98,11 @@ class CorpusDocument(BaseModel):
     size_bytes: int
     added_at: str
     in_ground_truth: bool
+    possibly_incomplete: bool | None = Field(
+        default=None,
+        description="Its PDF has only one page, so may be just a preview; null when no Rendition "
+        "says how many pages there are.",
+    )
     renditions: dict[str, RenditionStatus]
 
 
@@ -255,6 +260,7 @@ class CorpusService:
             for (doi, rendition, chunk_set), record in index_states.items():
                 records.setdefault((doi, rendition), {})[chunk_set] = record
         last_outcomes = self.outcomes.last()
+        incomplete = self.renditions.possibly_incomplete()
         available = {rendition: self.renditions.available(rendition) for rendition in Rendition}
 
         documents: list[CorpusDocument] = []
@@ -287,6 +293,7 @@ class CorpusService:
                     size_bytes=stat.st_size,
                     added_at=_iso(stat.st_mtime),
                     in_ground_truth=doi in self.ground_truth_dois,
+                    possibly_incomplete=incomplete.get(doi),
                     renditions=renditions,
                 )
             )
