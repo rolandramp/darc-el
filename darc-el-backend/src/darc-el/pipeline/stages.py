@@ -81,6 +81,27 @@ class PipelineRequest(BaseModel):
     reasoning_effort: ReasoningEffort | None = Field(
         default=None, description="Missing = the chat model's registry value; null = not sent."
     )
+    seed: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Tells repeated runs apart; identical output is not promised. "
+            "Missing = the chat model's registry value; null = not sent."
+        ),
+    )
+    presence_penalty: float | None = Field(
+        default=None,
+        ge=-2.0,
+        le=2.0,
+        description=(
+            "Missing = the chat model's registry value; null = not sent. 0 is a sent value."
+        ),
+    )
+    top_k: int | None = Field(
+        default=None,
+        ge=1,
+        description="Missing = the chat model's registry value; null = not sent.",
+    )
     overwrite_extraction: bool = False
     overwrite_index: bool = False
     overwrite_findings: bool = False

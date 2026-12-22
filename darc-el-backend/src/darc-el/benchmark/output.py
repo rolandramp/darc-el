@@ -19,10 +19,7 @@ def _csv(models: list[BenchmarkRow] | list[DocumentScore], columns: list[str]) -
     for item in models:
         data = item.model_dump(mode="json")
         for name in NULLABLE_PARAMETERS:
-            if name in data:
-                data[name] = parameter_display(
-                    data[name], max_tokens=item.max_tokens, not_recorded=""
-                )
+            data[name] = parameter_display(data[name], max_tokens=item.max_tokens, not_recorded="")
         writer.writerow({c: "" if data.get(c) is None else data[c] for c in columns})
     return buffer.getvalue()
 
@@ -41,17 +38,29 @@ def _cell(value: float | None) -> str:
 
 def _group_label(row: BenchmarkRow) -> str:
     """All of a group's dimensions: method/rendition/model and the Model Parameters, with `?`
-    for "not recorded" and a dash for "not sent", e.g. `T=0.0 max=2048 p=– effort=high`."""
+    for "not recorded" and a dash for "not sent", e.g. `T=0.0 max=2048 p=– effort=high`.
+    To keep it short, seed, presence_penalty and top_k are shown only when sent, and
+    use_json_schema only when off (not recorded counts as on), e.g. ` seed=1 schema=off`."""
 
     def parameter(value: object) -> object:
         return parameter_display(value, max_tokens=row.max_tokens, not_recorded="?")
 
     max_tokens = row.max_tokens if parameters_recorded(row.max_tokens) else "?"
-    return (
+    label = (
         f"{row.method}/{row.rendition}/{row.model} "
         f"T={parameter(row.temperature)} max={max_tokens} "
         f"p={parameter(row.top_p)} effort={parameter(row.reasoning_effort)}"
     )
+    for name, value in (
+        ("seed", row.seed),
+        ("presence", row.presence_penalty),
+        ("top_k", row.top_k),
+    ):
+        if value is not None:
+            label += f" {name}={value}"
+    if row.use_json_schema is False:
+        label += " schema=off"
+    return label
 
 
 def format_report(report: BenchmarkReport) -> str:

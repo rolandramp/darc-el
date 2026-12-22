@@ -26,9 +26,10 @@ class BenchmarkRequest(BaseModel):
         default=None,
         description=(
             "Runs to score; empty = the newest completed run per method x Rendition x model x "
-            "temperature x max_tokens x top_p x reasoning_effort. Runs stored before the Model "
-            "Parameters were recorded form their own group; runs stored before top_p and "
-            "reasoning_effort group with new runs that do not send them."
+            "temperature x max_tokens x top_p x reasoning_effort x seed x presence_penalty x "
+            "top_k x use_json_schema. Runs stored before the Model Parameters were recorded form "
+            "their own group; runs stored before a later parameter group with new runs that do "
+            "not send it, and those stored before use_json_schema with runs that have it on."
         ),
     )
 

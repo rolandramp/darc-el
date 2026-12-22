@@ -270,6 +270,36 @@ class PipelineRouteTest(PipelineFixture):
         )
         self.assertEqual(len(status["benchmark"]["rows"]), 1)
 
+    def test_sampling_overrides_null_and_missing_reach_every_run(self):
+        names = ("seed", "presence_penalty", "top_k")
+        registry = {"seed": 7, "presence_penalty": 1.5, "top_k": 40}
+        for overrides, expected in (
+            ({"seed": 0, "presence_penalty": 0.0, "top_k": 20}, (0, 0.0, 20)),
+            (dict.fromkeys(names), (None, None, None)),
+            ({}, (7, 1.5, 40)),
+            ({"seed": 1, "top_k": None}, (1, 1.5, None)),
+        ):
+            with (
+                self.subTest(overrides=overrides),
+                patch.dict("tests.fakes.CHAT_PARAMETERS", registry),
+                self.http,
+            ):
+                response = self.http.post(
+                    "/pipeline", json={"properties": ["overpotential"], **overrides}
+                )
+                self.assertEqual(response.status_code, 202, response.text)
+                status = self.wait_until_done()
+                runs = [self.store.get_run(run_id) for run_id in status["run_ids"]]
+                self.assertEqual(
+                    [(r.seed, r.presence_penalty, r.top_k) for r in runs], [expected] * 2
+                )
+
+    def test_out_of_range_sampling_overrides_are_refused(self):
+        for overrides in ({"seed": -1}, {"presence_penalty": 2.1}, {"top_k": 0}):
+            with self.subTest(overrides=overrides):
+                response = self.http.post("/pipeline", json=overrides)
+                self.assertEqual(response.status_code, 422, response.text)
+
     def test_conflicts_and_bad_scope(self):
         main.app.state.operations.status("analysis")["state"] = "running"
         self.assertEqual(self.http.post("/pipeline", json={}).status_code, 409)

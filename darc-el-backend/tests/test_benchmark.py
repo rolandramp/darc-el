@@ -1,3 +1,5 @@
+import csv
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -86,6 +88,10 @@ def make_run(
     max_tokens=2048,
     top_p=None,
     reasoning_effort=None,
+    seed=None,
+    presence_penalty=None,
+    top_k=None,
+    use_json_schema=True,
 ):
     return AnalysisRun(
         id=run_id,
@@ -96,6 +102,10 @@ def make_run(
         max_tokens=max_tokens,
         top_p=top_p,
         reasoning_effort=reasoning_effort,
+        seed=seed,
+        presence_penalty=presence_penalty,
+        top_k=top_k,
+        use_json_schema=use_json_schema,
         properties=[
             Property.OVERPOTENTIAL,
             Property.ECONOMIC_VIABILITY,
@@ -279,6 +289,38 @@ class BenchmarkServiceTest(unittest.TestCase):
         service = BenchmarkService(store, GROUND_TRUTH)
         self.assertEqual(service.latest_run_ids(), ["newer"])
 
+    def test_latest_separates_runs_by_seed_presence_penalty_top_k_and_json_schema(self):
+        store = InMemoryAnalysisStore()
+        for run in (
+            make_run("unsent", "2026-12-08T09:00:00"),
+            make_run("seed-1", "2026-12-08T10:00:00", seed=1),
+            make_run("seed-2", "2026-12-08T11:00:00", seed=2),
+            make_run("seed-1-newer", "2026-12-08T12:00:00", seed=1),
+            make_run("no-penalty", "2026-12-08T13:00:00", presence_penalty=0.0),
+            make_run("top-20", "2026-12-08T14:00:00", top_k=20),
+            make_run("schema-off", "2026-12-08T15:00:00", use_json_schema=False),
+        ):
+            store.save_run(run)
+        service = BenchmarkService(store, GROUND_TRUTH)
+        self.assertEqual(
+            sorted(service.latest_run_ids()),
+            ["no-penalty", "schema-off", "seed-1-newer", "seed-2", "top-20", "unsent"],
+        )
+
+    def test_latest_merges_runs_stored_before_seed_with_new_runs_not_sending_it(self):
+        # A run node stored before these existed has none of them; its schema counts as on.
+        older = run_to_node(make_run("older", "2026-12-08T09:00:00"))
+        for name in ("seed", "presence_penalty", "top_k", "use_json_schema"):
+            older.pop(name, None)
+        older = node_to_run(older)
+        self.assertIsNone(older.use_json_schema)
+        store = InMemoryAnalysisStore()
+        store.save_run(older)
+        store.save_run(make_run("newer", "2026-12-08T10:00:00", use_json_schema=True))
+        store.save_run(make_run("schema-off", "2026-12-08T11:00:00", use_json_schema=False))
+        service = BenchmarkService(store, GROUND_TRUTH)
+        self.assertEqual(sorted(service.latest_run_ids()), ["newer", "schema-off"])
+
     def test_runs_differing_only_in_top_p_or_effort_get_separate_rows(self):
         store = populated_store()
         for run in (
@@ -296,6 +338,71 @@ class BenchmarkServiceTest(unittest.TestCase):
         self.assertEqual(
             {(s.run_id, s.top_p, s.reasoning_effort) for s in report.documents}, expected
         )
+
+    def test_rows_and_document_scores_carry_the_sampling_parameters_and_json_schema(self):
+        store = populated_store()
+        run = make_run(
+            "sampled",
+            "2026-12-08T11:00:00",
+            seed=1,
+            presence_penalty=0.0,
+            top_k=20,
+            use_json_schema=False,
+        )
+        store.save_run(run)
+        report = BenchmarkService(store, GROUND_TRUTH, excluded_dois={X}).benchmark(
+            ["r1", "sampled"]
+        )
+        for items in (report.rows, report.documents):
+            self.assertEqual(
+                {(i.run_id, i.seed, i.presence_penalty, i.top_k, i.use_json_schema) for i in items},
+                {("r1", None, None, None, True), ("sampled", 1, 0.0, 20, False)},
+            )
+
+    def test_csv_writes_a_dash_for_not_sent_and_nothing_for_an_unrecorded_json_schema(self):
+        columns = ("seed", "presence_penalty", "top_k", "use_json_schema")
+        store = populated_store()
+        for run in (
+            make_run("unsent", "2026-12-08T11:00:00"),
+            make_run("before", "2026-12-08T10:00:00", use_json_schema=None),
+            make_run(
+                "sampled",
+                "2026-12-08T12:00:00",
+                seed=0,
+                presence_penalty=0.0,
+                top_k=20,
+                use_json_schema=False,
+            ),
+        ):
+            store.save_run(run)
+        service = BenchmarkService(store, GROUND_TRUTH, excluded_dois={X})
+        for run_id, expected in (
+            ("unsent", ["–", "–", "–", "True"]),
+            ("before", ["–", "–", "–", ""]),
+            ("sampled", ["0", "0.0", "20", "False"]),
+        ):
+            report = service.benchmark([run_id])
+            for text in (rows_to_csv(report), documents_to_csv(report)):
+                first = next(csv.DictReader(io.StringIO(text)))
+                self.assertEqual([first[c] for c in columns], expected, run_id)
+
+    def test_label_shows_the_new_parameters_only_when_sent_and_the_schema_only_when_off(self):
+        plain = "prompted/ocr/m T=0.0 max=2048 p=– effort=–"
+        store = populated_store()
+        for run_id, parameters, label in (
+            ("unsent", {}, plain),
+            ("before", {"use_json_schema": None}, plain),
+            ("seeded", {"seed": 0}, f"{plain} seed=0"),
+            (
+                "all",
+                {"seed": 1, "presence_penalty": 0.0, "top_k": 20, "use_json_schema": False},
+                f"{plain} seed=1 presence=0.0 top_k=20 schema=off",
+            ),
+        ):
+            store.save_run(make_run(run_id, "2026-12-08T11:00:00", **parameters))
+            table = format_report(BenchmarkService(store, GROUND_TRUTH).benchmark([run_id]))
+            first_row = table.splitlines()[2]
+            self.assertEqual(first_row.split(" overpotential ")[0].rstrip(), label)
 
     def test_runs_differing_only_in_temperature_get_separate_rows(self):
         store = populated_store()
@@ -353,13 +460,14 @@ class BenchmarkServiceTest(unittest.TestCase):
         self.assertTrue(
             rows_csv[0].startswith(
                 "run_id,method,rendition,model,temperature,max_tokens,top_p,reasoning_effort,"
-                "settings"
+                "seed,presence_penalty,top_k,use_json_schema,settings"
             )
         )
         documents_csv = documents_to_csv(self.report).splitlines()
         self.assertTrue(
             documents_csv[0].startswith(
                 "run_id,method,rendition,model,temperature,max_tokens,top_p,reasoning_effort,"
+                "seed,presence_penalty,top_k,use_json_schema,property"
             )
         )
         self.assertIn(",0.0,2048,–,–,", documents_csv[1])

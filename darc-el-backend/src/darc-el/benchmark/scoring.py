@@ -1,10 +1,11 @@
 """Benchmark: score the Property Findings of Analysis Runs against the Ground Truth.
 
 Runs are grouped by method x Rendition x model x temperature x max_tokens x top_p x
-reasoning_effort. Runs stored before the Model Parameters were recorded (max_tokens None) form
-their own group, with every parameter "not recorded". Otherwise a None temperature, top_p or
-reasoning_effort was not sent, so runs stored before top_p and reasoning_effort existed group
-with new runs that do not send them.
+reasoning_effort x seed x presence_penalty x top_k x use_json_schema. Runs stored before the
+Model Parameters were recorded (max_tokens None) form their own group, with every parameter
+"not recorded". Otherwise a None in a nullable parameter was not sent, so runs stored before
+that parameter existed group with new runs that do not send it. A None use_json_schema is "not
+recorded" and groups with True.
 
 Per run x Property, over the scored Documents (in the run and in the Ground Truth,
 minus few-shot example sources):
@@ -72,6 +73,19 @@ class DocumentScore(BaseModel):
     reasoning_effort: ReasoningEffort | None = Field(
         default=None, description="None when not sent, or for runs stored before reasoning_effort."
     )
+    seed: int | None = Field(
+        default=None, description="None when not sent, or for runs stored before seed."
+    )
+    presence_penalty: float | None = Field(
+        default=None,
+        description="None when not sent, or for runs stored before presence_penalty.",
+    )
+    top_k: int | None = Field(
+        default=None, description="None when not sent, or for runs stored before top_k."
+    )
+    use_json_schema: bool | None = Field(
+        default=None, description="None (not recorded) for runs stored before use_json_schema."
+    )
     property: Property
     doi: str
     status: str = Field(description="scored, missing (no Finding in the run) or no_ground_truth")
@@ -105,6 +119,19 @@ class BenchmarkRow(BaseModel):
     )
     reasoning_effort: ReasoningEffort | None = Field(
         default=None, description="None when not sent, or for runs stored before reasoning_effort."
+    )
+    seed: int | None = Field(
+        default=None, description="None when not sent, or for runs stored before seed."
+    )
+    presence_penalty: float | None = Field(
+        default=None,
+        description="None when not sent, or for runs stored before presence_penalty.",
+    )
+    top_k: int | None = Field(
+        default=None, description="None when not sent, or for runs stored before top_k."
+    )
+    use_json_schema: bool | None = Field(
+        default=None, description="None (not recorded) for runs stored before use_json_schema."
     )
     settings: str
     prompt_version: str
@@ -158,6 +185,10 @@ def score_document(
         max_tokens=run.max_tokens,
         top_p=run.top_p,
         reasoning_effort=run.reasoning_effort,
+        seed=run.seed,
+        presence_penalty=run.presence_penalty,
+        top_k=run.top_k,
+        use_json_schema=run.use_json_schema,
         property=prop,
         doi=doi,
         status="scored" if expected.known else "no_ground_truth",
@@ -207,6 +238,10 @@ def summarize(
         max_tokens=run.max_tokens,
         top_p=run.top_p,
         reasoning_effort=run.reasoning_effort,
+        seed=run.seed,
+        presence_penalty=run.presence_penalty,
+        top_k=run.top_k,
+        use_json_schema=run.use_json_schema,
         settings=run.settings,
         prompt_version=run.prompt_versions.get(prop, ""),
         property=prop,
@@ -254,15 +289,13 @@ class BenchmarkService:
 
     def latest_run_ids(self) -> list[str]:
         """The newest completed run per method x Rendition x model x temperature x max_tokens
-        x top_p x reasoning_effort.
+        x top_p x reasoning_effort x seed x presence_penalty x top_k x use_json_schema.
 
         Runs stored before the Model Parameters were recorded (None) form their own group; a
-        None top_p or reasoning_effort is "not sent", whether the run predates them or not.
+        None in a later nullable parameter is "not sent", whether the run predates it or not.
+        A None use_json_schema (not recorded) counts as on, as in `finding_key`.
         """
-        chosen: dict[
-            tuple[str, str, str, float | None, int | None, float | None, ReasoningEffort | None],
-            str,
-        ] = {}
+        chosen: dict[tuple[object, ...], str] = {}
         for run in self.store.list_runs():  # newest first
             group = (
                 run.method.value,
@@ -272,6 +305,10 @@ class BenchmarkService:
                 run.max_tokens,
                 run.top_p,
                 run.reasoning_effort,
+                run.seed,
+                run.presence_penalty,
+                run.top_k,
+                run.use_json_schema is not False,
             )
             if run.state == "completed" and group not in chosen:
                 chosen[group] = run.id
