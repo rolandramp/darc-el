@@ -39,7 +39,7 @@ models:
     role: chat
     parameters:
       temperature: 0.0
-      max_tokens: 2048
+      max_tokens: 4096
       use_json_schema: true
       top_p: null
       reasoning_effort: null
