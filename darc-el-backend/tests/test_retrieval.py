@@ -19,7 +19,7 @@ from analysis import (
 )
 from corpus import RenditionStore
 from fastapi.testclient import TestClient
-from indexing import InMemoryChunkStore, RenditionChunk, RenditionIndexService, chunk_document
+from indexing import InMemoryChunkStore, RenditionIndexService, chunk_document
 from infra.neo4j import Neo4jConnection, doi_for_file_name, ensure_schema, reset_applied
 from vocabulary import AnalysisMethod, Property, Rendition
 from workspace import MemoryStorage, Workspace
@@ -29,6 +29,7 @@ from tests.fakes import (
     CHAT_PARAMETERS,
     CHUNK_VERSIONS,
     WINDOW,
+    WINDOW_SET,
     FakeChatClient,
     FakeModels,
     answer_timeout,
@@ -147,19 +148,6 @@ class IndexingTest(RetrievalFixture):
         self.assertEqual([o.doi for o in indexer.index_many(Rendition.OCR)], [DOI])
 
 
-class InMemoryChunkStoreTest(unittest.TestCase):
-    def test_search_ranks_by_cosine_within_document(self):
-        store = InMemoryChunkStore()
-        chunk = lambda i, vector: RenditionChunk(  # noqa: E731
-            doi=DOI, rendition=Rendition.OCR, index=i, page=1, text=str(i), embedding=vector
-        )
-        store.replace(DOI, "x.pdf", Rendition.OCR, [chunk(0, [1, 0]), chunk(1, [0, 1])])
-        store.replace("10.1000/other", "y.pdf", Rendition.OCR, [chunk(5, [0, 1])])
-        results = store.search(DOI, Rendition.OCR, [0.1, 1], top_k=5)
-        self.assertEqual([r.index for r in results], [1, 0])
-        self.assertEqual(store.count(DOI, Rendition.PYPDF), 0)
-
-
 class RetrievalMethodTest(RetrievalFixture):
     def method(self, top_k=2):
         return RetrievalMethod(
@@ -167,19 +155,54 @@ class RetrievalMethodTest(RetrievalFixture):
             self.embedder,
             self.chunks,
             self.renditions,
+            WINDOW,
             indexer=self.methods.indexer(),
             top_k=top_k,
         )
 
     def test_indexes_on_demand_and_finds_with_page(self):
         result = self.method().find(DOI, Rendition.OCR, PROMPT_SETS[Property.OVERPOTENTIAL])
-        self.assertEqual(self.chunks.count(DOI, Rendition.OCR), 3)
+        self.assertEqual(self.chunks.count(DOI, Rendition.OCR, WINDOW_SET), 3)
         self.assertEqual(result.calls, 1)
         self.assertEqual(result.file_name, "10.1039_D3MH02090H.pdf")
         value = result.finding.values[0]
         self.assertTrue(value.evidence.verified)
         self.assertEqual(value.evidence.page, 2)
         self.assertIn(2, [c.page for c in result.retrieved])
+
+    def test_a_missing_set_is_created_beside_the_others_and_an_existing_one_is_used_as_it_is(self):
+        prompt_set = PROMPT_SETS[Property.OVERPOTENTIAL]
+        self.method().retrieve(DOI, Rendition.OCR, prompt_set)
+        self.assertEqual(self.embedder.documents, 3)
+        (self.root / "ocr" / "10.1039_D3MH02090H.md").write_text(
+            markdown({1: "Rewritten: overpotential 200 mV."}), encoding="utf-8"
+        )
+
+        # Another version cuts today's text; the Stale set of the first is still searched.
+        self.methods.version = WINDOW.model_copy(update={"name": "small", "size": 600})
+        other = self.methods.build(AnalysisMethod.RETRIEVAL, self.asker())
+        texts = [c.text for c in other.retrieve(DOI, Rendition.OCR, prompt_set)]
+        self.assertEqual(texts, ["Rewritten: overpotential 200 mV."])
+        self.assertEqual(self.embedder.documents, 4)
+
+        self.methods.version = WINDOW
+        first = self.method(top_k=3).retrieve(DOI, Rendition.OCR, prompt_set)
+        self.assertEqual([c.page for c in first], [1, 2, 3])
+        self.assertEqual(self.embedder.documents, 4)
+
+    def test_another_embedding_model_never_searches_the_first_ones_chunks(self):
+        prompt_set = PROMPT_SETS[Property.OVERPOTENTIAL]
+        self.method().retrieve(DOI, Rendition.OCR, prompt_set)
+
+        class Wider(FakeEmbedder):
+            model_name = "wider-embed"
+
+            def _vector(self, text):
+                return [*super()._vector(text), 0.2, 0.3]
+
+        self.embedder = self.methods.embedder = Wider()
+        retrieved = self.method(top_k=3).retrieve(DOI, Rendition.OCR, prompt_set)
+        self.assertEqual((len(retrieved), self.embedder.documents), (3, 3))
 
     def test_retrieved_chunks_in_reading_order_with_page_labels(self):
         retrieved = self.method(top_k=3).retrieve(
@@ -196,7 +219,7 @@ class RetrievalMethodTest(RetrievalFixture):
         self.assertNotIn("Introduction", shown)
 
     def test_without_indexer_a_missing_index_is_an_error(self):
-        method = RetrievalMethod(self.asker(), self.embedder, self.chunks, self.renditions)
+        method = RetrievalMethod(self.asker(), self.embedder, self.chunks, self.renditions, WINDOW)
         with self.assertRaises(FileNotFoundError):
             method.find(DOI, Rendition.OCR, PROMPT_SETS[Property.OVERPOTENTIAL])
 
@@ -373,6 +396,7 @@ class SchemaTest(unittest.TestCase):
         self.assertTrue(any("DocumentMetadata" in s for s in statements))
         # Documents an earlier DELETE /documents/{doi} left without relationships are removed.
         self.assertIn("MATCH (d:Document) WHERE NOT (d)--() DELETE d", statements)
+        self.assertIn("DROP INDEX document_chunk_embedding IF EXISTS", statements)
         doi_updates = [p for s, p in session.statements if "SET d.doi = $doi" in s]
         self.assertEqual(doi_updates, [{"id": "a", "doi": DOI}])
         self.assertTrue(any("document_doi" in s for s in statements))

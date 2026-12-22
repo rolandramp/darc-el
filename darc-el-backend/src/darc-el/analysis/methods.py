@@ -47,8 +47,7 @@ class MethodBuilder:
         """Inputs besides model and Prompt Set that change what the method finds."""
         if method is AnalysisMethod.RETRIEVAL:
             self.check(method)
-            embedding_model = getattr(self.embedder, "model_name", "?")
-            return retrieval_settings(embedding_model, self.version, self.top_k)
+            return retrieval_settings(self.embedder.model_name, self.version, self.top_k)
         return PROMPTED_SETTINGS
 
     def indexer(self) -> RenditionIndexService:
@@ -65,6 +64,7 @@ class MethodBuilder:
                 self.embedder,
                 self.chunks,
                 self.renditions,
+                self.version,
                 indexer=self.indexer(),
                 top_k=self.top_k,
             )

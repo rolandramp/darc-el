@@ -1,13 +1,16 @@
-"""Chunks cut from Markdown Renditions, and searching them within one Document."""
+"""Chunks cut from Markdown Renditions, kept side by side per Chunk set, and searching one set
+within one Document."""
 
 from __future__ import annotations
 
 import math
 from datetime import datetime, timezone
-from typing import Literal, Protocol
+from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, Field
 from vocabulary import Rendition
+
+from .versions import ChunkSet
 
 
 class RenditionChunk(BaseModel):
@@ -20,7 +23,7 @@ class RenditionChunk(BaseModel):
 
 
 class IndexRecord(BaseModel):
-    """The last Indexing outcome of one Document's Rendition."""
+    """The last Indexing outcome of one Chunk set of a Document's Rendition."""
 
     status: Literal["indexed", "failed"]
     chunk_count: int = 0
@@ -29,6 +32,13 @@ class IndexRecord(BaseModel):
         default=None, description="Fingerprint of the Markdown Rendition the Chunks were cut from."
     )
     error: str | None = None
+    chunk_version: str | None = Field(
+        default=None, description="The Chunk version's name at that Indexing."
+    )
+    chunk_values: dict[str, Any] | None = Field(
+        default=None, description="The Chunk version's effective values."
+    )
+    embedding_model: str | None = None
 
 
 class RetrievedChunk(BaseModel):
@@ -39,40 +49,51 @@ class RetrievedChunk(BaseModel):
 
 
 class ChunkStore(Protocol):
-    def count(self, doi: str, rendition: Rendition) -> int:
-        """Number of embedded Chunks of the Document for this Rendition."""
+    def count(self, doi: str, rendition: Rendition, chunk_set: ChunkSet) -> int:
+        """Number of embedded Chunks the Document has in this set for this Rendition."""
 
     def replace(
-        self, doi: str, file_name: str, rendition: Rendition, chunks: list[RenditionChunk]
+        self,
+        doi: str,
+        file_name: str,
+        rendition: Rendition,
+        chunk_set: ChunkSet,
+        chunks: list[RenditionChunk],
     ) -> None:
-        """Replace the Document's Chunks for this Rendition."""
+        """Replace the Document's Chunks of this set for this Rendition; other sets stay."""
 
     def search(
-        self, doi: str, rendition: Rendition, vector: list[float], top_k: int
+        self,
+        doi: str,
+        rendition: Rendition,
+        chunk_set: ChunkSet,
+        vector: list[float],
+        top_k: int,
     ) -> list[RetrievedChunk]:
-        """The top_k Chunks of this Document and Rendition closest to `vector` (cosine)."""
+        """The top_k Chunks of this Document, Rendition and set closest to `vector` (cosine)."""
 
     def record_index(
         self,
         doi: str,
         file_name: str,
         rendition: Rendition,
+        chunk_set: ChunkSet,
         status: Literal["indexed", "failed"],
         chunk_count: int = 0,
         source_hash: str | None = None,
         error: str | None = None,
     ) -> None:
-        """Remember the outcome of Indexing this Document's Rendition."""
+        """Remember the outcome of Indexing this set of the Document's Rendition."""
 
-    def index_states(self) -> dict[tuple[str, Rendition], IndexRecord]:
-        """Per (DOI, Rendition): embedded Chunk count and last Indexing outcome.
+    def index_states(self) -> dict[tuple[str, Rendition, str], IndexRecord]:
+        """Per (DOI, Rendition, Chunk set id): embedded Chunk count and last Indexing outcome.
 
-        Documents with Chunks but no recorded outcome (indexed before outcomes were
-        kept) are included as `indexed` without date or fingerprint.
+        Chunks without a recorded outcome (indexed before outcomes were kept) are
+        included as `indexed` without date, fingerprint or version.
         """
 
     def delete_document(self, doi: str) -> int:
-        """Remove every Chunk and Indexing outcome of the Document, and the Document itself
+        """Remove every Chunk and Indexing outcome of the Document, in every set, and the Document itself
         unless Findings remain; return the Chunks removed."""
 
 
@@ -84,25 +105,38 @@ def cosine(a: list[float], b: list[float]) -> float:
 
 class InMemoryChunkStore:
     def __init__(self) -> None:
-        self.chunks: dict[tuple[str, Rendition], list[RenditionChunk]] = {}
-        self.records: dict[tuple[str, Rendition], IndexRecord] = {}
+        self.chunks: dict[tuple[str, Rendition, str], list[RenditionChunk]] = {}
+        self.records: dict[tuple[str, Rendition, str], IndexRecord] = {}
 
-    def count(self, doi: str, rendition: Rendition) -> int:
-        return sum(1 for c in self.chunks.get((doi, rendition), []) if c.embedding is not None)
+    def count(self, doi: str, rendition: Rendition, chunk_set: ChunkSet) -> int:
+        return self._count((doi, rendition, chunk_set.id))
+
+    def _count(self, key: tuple[str, Rendition, str]) -> int:
+        return sum(1 for c in self.chunks.get(key, []) if c.embedding is not None)
 
     def replace(
-        self, doi: str, file_name: str, rendition: Rendition, chunks: list[RenditionChunk]
+        self,
+        doi: str,
+        file_name: str,
+        rendition: Rendition,
+        chunk_set: ChunkSet,
+        chunks: list[RenditionChunk],
     ) -> None:
-        self.chunks[(doi, rendition)] = list(chunks)
+        self.chunks[(doi, rendition, chunk_set.id)] = list(chunks)
 
     def search(
-        self, doi: str, rendition: Rendition, vector: list[float], top_k: int
+        self,
+        doi: str,
+        rendition: Rendition,
+        chunk_set: ChunkSet,
+        vector: list[float],
+        top_k: int,
     ) -> list[RetrievedChunk]:
         scored = [
             RetrievedChunk(
                 index=c.index, page=c.page, text=c.text, score=cosine(c.embedding, vector)
             )
-            for c in self.chunks.get((doi, rendition), [])
+            for c in self.chunks.get((doi, rendition, chunk_set.id), [])
             if c.embedding is not None
         ]
         return sorted(scored, key=lambda c: c.score, reverse=True)[:top_k]
@@ -112,30 +146,39 @@ class InMemoryChunkStore:
         doi: str,
         file_name: str,
         rendition: Rendition,
+        chunk_set: ChunkSet,
         status: Literal["indexed", "failed"],
         chunk_count: int = 0,
         source_hash: str | None = None,
         error: str | None = None,
     ) -> None:
-        previous = self.records.get((doi, rendition))
+        key = (doi, rendition, chunk_set.id)
+        previous = self.records.get(key)
         if status == "failed" and previous is not None:
             # Keep when and from what the surviving Chunks were indexed.
-            self.records[(doi, rendition)] = previous.model_copy(
-                update={"status": "failed", "error": error}
+            self.records[key] = previous.model_copy(
+                update={
+                    "status": "failed",
+                    "error": error,
+                    "chunk_version": chunk_set.version.name,
+                }
             )
             return
-        self.records[(doi, rendition)] = IndexRecord(
+        self.records[key] = IndexRecord(
             status=status,
             chunk_count=chunk_count,
             indexed_at=datetime.now(timezone.utc).isoformat() if status == "indexed" else None,
             source_hash=source_hash,
             error=error,
+            chunk_version=chunk_set.version.name,
+            chunk_values=chunk_set.version.effective_values(),
+            embedding_model=chunk_set.embedding_model,
         )
 
-    def index_states(self) -> dict[tuple[str, Rendition], IndexRecord]:
-        states: dict[tuple[str, Rendition], IndexRecord] = {}
+    def index_states(self) -> dict[tuple[str, Rendition, str], IndexRecord]:
+        states: dict[tuple[str, Rendition, str], IndexRecord] = {}
         for key in set(self.chunks) | set(self.records):
-            count = self.count(*key)
+            count = self._count(key)
             record = self.records.get(key)
             if record is None:
                 if count:

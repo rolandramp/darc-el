@@ -14,7 +14,14 @@ from vocabulary import Rendition
 from workspace import MemoryStorage, Workspace
 
 import analyze_cli
-from tests.fakes import CHUNK_VERSIONS, FakeModels, RecordingOperation, cli_workspace, markdown
+from tests.fakes import (
+    CHUNK_VERSIONS,
+    WINDOW_SET,
+    FakeModels,
+    RecordingOperation,
+    cli_workspace,
+    markdown,
+)
 from tests.test_retrieval import PAGES, FakeEmbedder
 
 DOI = "10.1039/d3mh02090h"
@@ -80,7 +87,7 @@ class IndexingOperationTest(IndexingFixture):
         self.assertEqual(result["summary"], {"indexed": 1, "skipped": 0, "failed": 1})
         self.assertEqual(result["message"], "ocr: 1 indexed, 0 skipped, 1 failed.")
         self.assertNotIn("state", result)
-        self.assertEqual(self.chunks.count(DOI, Rendition.OCR), 3)
+        self.assertEqual(self.chunks.count(DOI, Rendition.OCR, WINDOW_SET), 3)
 
     def test_indexed_documents_are_skipped_unless_overwrite(self):
         self.launch().work(RecordingOperation())

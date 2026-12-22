@@ -37,6 +37,7 @@ from corpus import (
 )
 from ground_truth import GroundTruth, GroundTruthFile, load_ground_truth, resolve_ground_truth_path
 from indexing import (
+    ChunkSet,
     ChunkStore,
     ChunkVersion,
     ChunkVersions,
@@ -391,6 +392,7 @@ class Workspace:
             ground_truth_dois=self.ground_truth_dois(),
             outcomes=self.text_extraction_outcomes(),
             chunk_records=self.chunk_store,
+            default_chunk_set_id=self.default_chunk_set_id,
         )
 
     def renditions(self) -> RenditionStore:
@@ -433,6 +435,12 @@ class Workspace:
         if self._chunk_store is None:
             self._chunk_store = self.storage.chunk_store(self.doi_overrides)
         return self._chunk_store
+
+    def default_chunk_set_id(self) -> str:
+        """The id of the default Chunk version's set with the current embedding model.
+        ValueError when either is not configured."""
+        embedding_model = self.models.embedder().model_name
+        return ChunkSet(version=self.chunk_versions.get(), embedding_model=embedding_model).id
 
     def prompt_set_repository(self) -> PromptSetRepository:
         if self.borrowed_prompt_sets is not None:

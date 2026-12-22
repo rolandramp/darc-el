@@ -62,7 +62,9 @@ def upload_status(request: Request) -> dict[str, object | None]:
     description=(
         "Every Document: a PDF in EXTRACTION_SOURCE_ROOT named after its DOI. Per Rendition "
         "(pypdf, ocr) it gives the Text Extraction state (exists, missing, failed) and the "
-        "Indexing state (indexed, not_indexed, failed, stale; unknown when Neo4j is unavailable)."
+        "Indexing state (indexed, not_indexed, failed, stale; unknown when Neo4j is unavailable or "
+        "no embedding model is configured) of the default Chunk version with the current "
+        "embedding model. `other_chunk_sets` gives the state of the Chunks kept beside those."
     ),
     response_description="Documents, their count, and why indexing states are unknown (if so).",
 )

@@ -40,6 +40,7 @@ import main
 from tests import test_pipeline
 from tests.fakes import (
     CHUNK_VERSIONS,
+    WINDOW_SET,
     FakeModels,
     InMemoryPromptSetRepository,
     markdown,
@@ -48,6 +49,7 @@ from tests.fakes import (
 from tests.paths import REPO_ROOT
 from tests.test_analysis_run_service import RunFixture
 from tests.test_pipeline import PROPERTIES, PipelineFixture, stages
+from tests.test_retrieval import FakeEmbedder
 
 A, B, C = "10.1000/a", "10.1000/b", "10.1000/c"
 OP, ST = Property.OVERPOTENTIAL, Property.STABILITY
@@ -315,8 +317,10 @@ class CorpusRouteTest(unittest.TestCase):
             chunk = RenditionChunk(
                 doi=doi, rendition=Rendition.OCR, index=0, page=1, text="text", embedding=[1.0]
             )
-            chunks.replace(doi, text.name, Rendition.OCR, [chunk])
-            chunks.record_index(doi, text.name, Rendition.OCR, "indexed", 1, fingerprint(text))
+            chunks.replace(doi, text.name, Rendition.OCR, WINDOW_SET, [chunk])
+            chunks.record_index(
+                doi, text.name, Rendition.OCR, WINDOW_SET, "indexed", 1, fingerprint(text)
+            )
         self.store = InMemoryAnalysisStore()
         prompts = prompts_with_few_shot(root / "prompts", B)
         main.app.state.workspace = lambda: Workspace(
@@ -326,7 +330,7 @@ class CorpusRouteTest(unittest.TestCase):
             ground_truth=SimpleNamespace(dois=lambda: {A}),
             doi_overrides={},
             chunk_versions=CHUNK_VERSIONS,
-            models=FakeModels(client=None),
+            models=FakeModels(client=None, embedder=FakeEmbedder()),
             storage=MemoryStorage(self.store, chunks),
         )
         target = patch("main.load_dotenv")

@@ -17,8 +17,9 @@ router = APIRouter()
     summary="Index Markdown Renditions for the Retrieval Method",
     description=(
         "Starts a background job that cuts each Document's Markdown Rendition into page-bound "
-        "Chunks (back matter removed), embeds them and stores them in Neo4j, replacing that "
-        "Rendition's earlier Chunks. Already indexed Documents are skipped unless `overwrite` is "
+        "Chunks (back matter removed), embeds them and stores them in Neo4j, replacing "
+        "the Rendition's earlier Chunks of the same Chunk version and embedding model; others "
+        "stay. Already indexed Documents are skipped unless `overwrite` is "
         "true. Analysis Runs with the retrieval method also index missing Documents on their "
         "own. Poll GET /renditions/index/status."
     ),

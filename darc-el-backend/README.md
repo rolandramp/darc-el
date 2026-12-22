@@ -246,8 +246,11 @@ says which Documents exist.
 - `GET /documents` lists every Document with, per Rendition, `extraction.state`
   (`exists`, `missing`, `failed`; from the files and the merged `extracted/_report.json`) and
   `indexing.state` (`indexed`, `not_indexed`, `failed`, `stale` when the Rendition changed
-  after it was indexed; `unknown` with `index_error` set when Neo4j is unavailable), and
-  `in_ground_truth`.
+  after it was indexed; `unknown` with `index_error` set when Neo4j is unavailable, or when no
+  embedding model or valid Chunk versions file is configured), and `in_ground_truth`.
+  `indexing` is about the default [Chunk version](#chunk-versions) with the current embedding model;
+  `other_chunk_sets` lists the Chunks kept beside it, each with its id (`chunk_set`), version name,
+  effective values, embedding model and the same state fields.
 - `DELETE /documents/{doi}` removes the PDF, its Markdown Renditions, its report entries and
   its Chunks. Property Findings of past Analysis Runs are kept, and so is the Document node
   while they point to it; otherwise the node is deleted too.
@@ -266,7 +269,7 @@ time and memory: a 234 MB stream of 58M tokens takes about two minutes to read.
 
 Inside Docker the backend connects to `bolt://darc-el-neo4j-kg:7687`, with the credentials
 in `NEO4J_USER` and `NEO4J_PASS`. Neo4j holds the Rendition Chunks, the Indexing outcome
-per Rendition, the Property Findings, the Analysis Runs and the Prompt Set Versions. The PDFs, the Markdown
+per Rendition and Chunk set, the Property Findings, the Analysis Runs and the Prompt Set Versions. The PDFs, the Markdown
 Renditions and the Ground Truth live in files. A `Document` node is created when it is first
 indexed or analysed.
 
@@ -283,6 +286,7 @@ erDiagram
     }
     DocumentChunk {
         string rendition
+        string chunk_set
         int index
         int page
         string text
@@ -290,6 +294,9 @@ erDiagram
     }
     RenditionIndex {
         string rendition
+        string chunk_set
+        string chunk_version
+        string embedding_model
         string status
         int chunk_count
         string source_hash
@@ -312,8 +319,8 @@ erDiagram
 ```
 
 ```
-(:Document {doi})-[:HAS_CHUNK]->(:DocumentChunk {rendition, index, page})
-(:Document {doi})-[:HAS_INDEX]->(:RenditionIndex {rendition})
+(:Document {doi})-[:HAS_CHUNK]->(:DocumentChunk {rendition, chunk_set, index, page})
+(:Document {doi})-[:HAS_INDEX]->(:RenditionIndex {rendition, chunk_set})
 (:Document {doi})-[:HAS_FINDING]->(:PropertyFinding {key})<-[:INCLUDES]-(:AnalysisRun {id})
 (:PromptSet {property})-[:HAS_VERSION]->(:PromptSetVersion {property, number})
 (:AnalysisRun {id})-[:USED_PROMPT {property}]->(:PromptSetVersion {property, number})
@@ -324,8 +331,12 @@ from 1 without gaps; the highest number is the live version. A run links to the 
 used for every Property it asks about. Findings do not link to versions (one Finding is
 shared by many runs); they carry the tag in `prompt_version`.
 
-A Document has one `RenditionIndex` per Rendition (`pypdf`, `ocr`), and its chunks for each
-Rendition. A Finding belongs to exactly one Document but can be included in many runs, because
+**Chunk sets.** Chunks are kept side by side, one set per [Chunk version](#chunk-versions) and
+embedding model. A set's id is a hash of the version's effective values and the embedding model's
+name; the version's own name is only a label. A Document has one `RenditionIndex` per Rendition
+(`pypdf`, `ocr`) and set, and its chunks for each of them. Neo4j grows with every set indexed.
+
+A Finding belongs to exactly one Document but can be included in many runs, because
 runs reuse stored Findings (see [Analysis Runs](#analysis-runs-the-benchmark-and-the-pipeline-cli)).
 
 ### Constraints and indexes
@@ -337,18 +348,17 @@ runs reuse stored Findings (see [Analysis Runs](#analysis-runs-the-benchmark-and
 | `analysis_run_id` | `AnalysisRun.id` | unique |
 | `prompt_set_property` | `PromptSet.property` | unique |
 | `prompt_set_version_number` | `(PromptSetVersion.property, PromptSetVersion.number)` | unique |
-| `document_chunk_embedding` | `DocumentChunk.embedding` | vector, cosine |
 
 The backend creates the constraints the first time it connects to a database
-([`src/darc-el/infra/neo4j.py`](src/darc-el/infra/neo4j.py)). It creates the vector index
-the first time it stores embedded chunks
-([`src/darc-el/indexing/neo4j_store.py`](src/darc-el/indexing/neo4j_store.py)), and the index
-takes its dimensions from those first embeddings. So changing the embedding model means
-re-embedding: vectors from different models cannot be compared, and the index keeps its
-original dimensions. Drop it with `DROP INDEX document_chunk_embedding` and index the
-Renditions again (`POST /renditions/index`). The Retrieval Method does not use the vector
-index itself. It scores the few dozen chunks of one Document and Rendition exactly, with
-`vector.similarity.cosine`.
+([`src/darc-el/infra/neo4j.py`](src/darc-el/infra/neo4j.py)). There is no vector index: the
+Retrieval Method scores the few dozen chunks of one Document, Rendition and set exactly, with
+`vector.similarity.cosine`. Vectors from different models cannot be compared, so another
+embedding model gets sets of its own, also with other dimensions.
+
+At the same moment it migrates a database from before Chunk sets, once and without re-embedding:
+existing chunks and index records join the set of `window-1200-150` with
+`nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0` (assumed: the model was never recorded), and the unused
+vector index `document_chunk_embedding` is dropped.
 
 ### Properties
 
@@ -368,16 +378,21 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | Property | Type | Meaning |
 | --- | --- | --- |
 | `rendition` | string | `pypdf` or `ocr`. |
+| `chunk_set` | string | Id of the Chunk set it belongs to. |
 | `index` | int | Position of the chunk in the Rendition, from 0. |
 | `page` | int | Page the chunk was cut from. |
 | `text` | string | The chunk's text. |
 | `embedding` | list of float | Its embedding (`search_document: ` prefix). |
 
-**`RenditionIndex`** (the last Indexing outcome of one Rendition)
+**`RenditionIndex`** (the last Indexing outcome of one Rendition and Chunk set)
 
 | Property | Type | Meaning |
 | --- | --- | --- |
 | `rendition` | string | `pypdf` or `ocr`. |
+| `chunk_set` | string | Id of the Chunk set. |
+| `chunk_version` | string | The Chunk version's name at the last Indexing. |
+| `chunk_values_json` | string (JSON) | The version's effective values: cutter, revision, size, overlap, cleanup, context. |
+| `embedding_model` | string | The embedding model's name. |
 | `status` | string | `indexed` or `failed`. |
 | `chunk_count` | int | Chunks stored by the last successful Indexing. |
 | `source_hash` | string | Hash of the Rendition that was indexed. If it no longer matches, `GET /documents` shows `stale`. |
@@ -445,13 +460,13 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 ### Writes and deletes
 
 - **Indexing a Rendition** (`POST /renditions/index`, a `retrieval` run, the pipeline)
-  replaces all of that Rendition's chunks of the Document in one transaction, and updates its
-  `RenditionIndex`. A failure updates only `status`, `error` and `failed_at`, and the old chunks
-  stay.
+  replaces the Rendition's chunks of one Chunk set of the Document in one transaction, and updates
+  that set's `RenditionIndex`. Other sets stay. A failure updates only `status`, `error`, `failed_at` and the
+  version's name, and the old chunks stay.
 - **Storing a Finding** merges the `Document` and the `PropertyFinding` by key, overwrites the
   Finding's properties, and adds `INCLUDES` from the run. A run that **reuses** a stored
   Finding only adds `INCLUDES`.
-- **`DELETE /documents/{doi}`** deletes the Document's chunks and `RenditionIndex` nodes, then
+- **`DELETE /documents/{doi}`** deletes the Document's chunks and `RenditionIndex` nodes of every set, then
   the `Document` node if it has no relationships left. A Document with Findings is kept, with
   its Findings. At startup, `Document` nodes without relationships are deleted.
 - **`DELETE /analysis/runs/{id}`** deletes the run and the Findings that no other run
@@ -468,15 +483,15 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 For Neo4j Browser (`http://localhost:7474`):
 
 ```cypher
-// Indexing state per Document and Rendition
+// Indexing state per Document, Rendition and Chunk set
 MATCH (d:Document)-[:HAS_INDEX]->(i:RenditionIndex)
-RETURN d.doi, i.rendition, i.status, i.chunk_count, i.indexed_at, i.error
-ORDER BY d.doi, i.rendition;
+RETURN d.doi, i.rendition, i.chunk_version, i.embedding_model, i.status, i.chunk_count, i.indexed_at, i.error
+ORDER BY d.doi, i.rendition, i.chunk_version;
 
-// Chunks per Document and Rendition
+// Chunks per Document, Rendition and Chunk set
 MATCH (d:Document)-[:HAS_CHUNK]->(c:DocumentChunk)
-RETURN d.doi, c.rendition, count(c) AS chunks
-ORDER BY d.doi, c.rendition;
+RETURN d.doi, c.rendition, c.chunk_set, count(c) AS chunks
+ORDER BY d.doi, c.rendition, c.chunk_set;
 
 // Every Finding for one Document and Property, with the runs that include it
 MATCH (d:Document {doi: '10.1039/d3mh02090h'})-[:HAS_FINDING]->(f:PropertyFinding {property: 'overpotential'})
@@ -489,11 +504,14 @@ OPTIONAL MATCH (r)-[:INCLUDES]->(f:PropertyFinding)
 RETURN r.id, r.method, r.rendition, r.model, r.state, r.started_at, count(f) AS findings
 ORDER BY r.started_at DESC;
 
-// The 5 chunks nearest to a chunk's embedding, across all Documents
+// The 5 chunks nearest to a chunk's embedding, across all Documents, within its Chunk set
 MATCH (:Document {doi: '10.1039/d3mh02090h'})-[:HAS_CHUNK]->(q:DocumentChunk {rendition: 'ocr', index: 0})
-CALL db.index.vector.queryNodes('document_chunk_embedding', 5, q.embedding) YIELD node, score
-MATCH (d:Document)-[:HAS_CHUNK]->(node)
-RETURN d.doi, node.rendition, node.page, score, left(node.text, 120) AS text;
+WITH q LIMIT 1
+MATCH (d:Document)-[:HAS_CHUNK]->(c:DocumentChunk {chunk_set: q.chunk_set})
+WHERE c.embedding IS NOT NULL
+RETURN d.doi, c.rendition, c.page, vector.similarity.cosine(c.embedding, q.embedding) AS score,
+       left(c.text, 120) AS text
+ORDER BY score DESC LIMIT 5;
 ```
 
 ## OCR
@@ -617,7 +635,7 @@ works:
   prompt; the values from all pages are merged.
 - **`retrieval`**: the Rendition is cut into page-bound chunks (by the default
   [Chunk version](#chunk-versions)), embedded and stored in Neo4j (see [Neo4j schema](#neo4j-schema)). For each Property, its retrieval queries
-  pick the 8 most similar chunks *of that Document and Rendition*. These go to the model
+  pick the 8 most similar chunks *of that Document, Rendition and Chunk version*. These go to the model
   in reading order, with their page numbers, in one call with the same prompt.
 
 Both methods ask for JSON that matches a schema, with the evidence quote first. Each
@@ -682,9 +700,10 @@ with the cutter's revision (`CUTTERS` in `indexing/chunks.py`, raised when a cod
 alters its Chunks); `window` keeps the short form
 `chunks=1200/150` as long as its code is unchanged.
 
-**After changing the default, index again with `--overwrite`:** Neo4j holds one set of Chunks per
-Document and Rendition, so until then a run searches the old Chunks but records the new version, and later runs
-reuse those Findings.
+**Changing the default** or the embedding model leaves the Chunks already in Neo4j as they are (see
+[Chunk sets](#neo4j-schema)). A `retrieval` run indexes what the new version doesn't have yet; an
+existing set is searched as it is, also when it is Stale, until it is indexed again with
+`overwrite`. Renaming a version keeps its Chunks, editing its values makes a new set.
 
 ### Prompt Sets
 
@@ -997,7 +1016,7 @@ ahead of the editable install, which points at the main checkout:
 `"<main checkout>/darc-el-backend/.venv/Scripts/python" -m pytest -q`. The repo path contains a
 space: quote every path.
 
-**Neo4j tests.** The Analysis store and Prompt Set repository tests also run against Neo4j when
+**Neo4j tests.** The Analysis store, chunk store and Prompt Set repository tests also run against Neo4j when
 `NEO4J_TEST_URI` (with `NEO4J_TEST_USER`, `NEO4J_TEST_PASS`) names a **throwaway** database; they
 wipe it. Otherwise they are skipped. Never point them at the live `darc-el-neo4j-kg`. The
 throwaway one comes from `compose.test.yml` (compose project `darc-el-test`, own volumes, host

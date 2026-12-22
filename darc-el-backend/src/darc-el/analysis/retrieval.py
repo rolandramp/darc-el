@@ -1,7 +1,7 @@
 """Retrieval Method: prompts over the Chunks retrieved for each Property.
 
 The Prompt Set's retrieval queries are embedded and matched against the Document's
-Chunks of one Rendition; the best `top_k` Chunks, in reading order and labelled with
+Chunks of one Rendition and Chunk version; the best `top_k` Chunks, in reading order and labelled with
 their page, go to the model in a single call.
 """
 
@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from corpus import RenditionStore
-from indexing import ChunkStore, ChunkVersion, RenditionIndexService, RetrievedChunk
+from indexing import ChunkSet, ChunkStore, ChunkVersion, RenditionIndexService, RetrievedChunk
 from vocabulary import Rendition
 
 from .asker import PropertyAsker
@@ -40,12 +40,17 @@ def query_vectors(embedder: Any, prompt_set: PromptSet) -> list[list[float]]:
 
 
 def rank_chunks(
-    chunks: ChunkStore, doi: str, rendition: Rendition, vectors: list[list[float]], top_k: int
+    chunks: ChunkStore,
+    doi: str,
+    rendition: Rendition,
+    chunk_set: ChunkSet,
+    vectors: list[list[float]],
+    top_k: int,
 ) -> list[RetrievedChunk]:
-    """The top_k Chunks, best first, each scored by the query it matches best."""
+    """The top_k Chunks of the set, best first, each scored by the query it matches best."""
     best: dict[int, RetrievedChunk] = {}
     for vector in vectors:
-        for chunk in chunks.search(doi, rendition, vector, top_k):
+        for chunk in chunks.search(doi, rendition, chunk_set, vector, top_k):
             if chunk.index not in best or chunk.score > best[chunk.index].score:
                 best[chunk.index] = chunk
     return sorted(best.values(), key=lambda c: c.score, reverse=True)[:top_k]
@@ -58,13 +63,15 @@ class RetrievalMethod:
         embedder: Any,
         chunks: ChunkStore,
         renditions: RenditionStore,
+        version: ChunkVersion,
         indexer: RenditionIndexService | None = None,
         top_k: int = DEFAULT_TOP_K,
     ) -> None:
         self.asker = asker
-        self.embedder = embedder  # EmbeddingService or anything with embed_query()
+        self.embedder = embedder  # EmbeddingService or anything with embed_query() and model_name
         self.chunks = chunks
         self.renditions = renditions
+        self.chunk_set = ChunkSet(version=version, embedding_model=embedder.model_name)
         self.indexer = indexer
         self.top_k = top_k
 
@@ -73,11 +80,12 @@ class RetrievalMethod:
     ) -> list[RetrievedChunk]:
         self._ensure_indexed(doi, rendition)
         vectors = query_vectors(self.embedder, prompt_set)
-        top = rank_chunks(self.chunks, doi, rendition, vectors, self.top_k)
+        top = rank_chunks(self.chunks, doi, rendition, self.chunk_set, vectors, self.top_k)
         return sorted(top, key=lambda c: c.index)  # reading order
 
     def _ensure_indexed(self, doi: str, rendition: Rendition) -> None:
-        if self.chunks.count(doi, rendition):
+        """Create a missing Chunk set. An existing one is used as it is, also a Stale one."""
+        if self.chunks.count(doi, rendition, self.chunk_set):
             return
         if self.indexer is None:
             raise FileNotFoundError(f"{doi} has no {rendition.value} Chunks: index it first")

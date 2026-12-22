@@ -189,6 +189,7 @@ class _OneAtATime:
 
     def __init__(self, embedder: Any) -> None:
         self._embedder = embedder
+        self.model_name = embedder.model_name
 
     def embed_documents(self, texts: list[str]) -> list[list[float]]:
         return [self._embedder.embed_documents([text])[0] for text in texts]
@@ -275,7 +276,7 @@ class RetrievalCheck:
         return RetrievalCheckReport(
             chunk_version=self.version.name,
             chunks=self.version.settings,
-            embedding_model=getattr(self.embedder, "model_name", "?"),
+            embedding_model=self.embedder.model_name,
             prompt_versions={prop: self._prompt_set(prop).tag for prop in used},
             queries={prop: self._prompt_set(prop).prompt_set.retrieval_queries for prop in used},
             without_neo4j=self.without_neo4j,
@@ -311,7 +312,12 @@ class RetrievalCheck:
             if not looked_for:
                 continue
             ranked = rank_chunks(
-                store, doi, rendition, self._query_vectors(prop), top_k=outcome.chunk_count
+                store,
+                doi,
+                rendition,
+                indexer.chunk_set,
+                self._query_vectors(prop),
+                top_k=outcome.chunk_count,
             )
             chunks = [_Text(chunk.text) for chunk in ranked]
             budget = [_Text(text) for text in within_budget(ranked, BUDGET_CHARACTERS)]

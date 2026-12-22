@@ -16,6 +16,7 @@ from indexing import Neo4jChunkStore, RenditionChunk
 from infra.neo4j import Neo4jConnection
 from vocabulary import Property, Rendition
 
+from tests.fakes import WINDOW_SET
 from tests.paths import REPO_ROOT
 from tests.test_analysis_run_service import A, B, RunFixture, save_stricter
 from tests.test_trace_migration import FakeLookup, trace
@@ -190,8 +191,8 @@ class Neo4jStoreTest(StoreContract, RunFixture):
 
     def index(self, chunks, doi):
         chunk = RenditionChunk(doi=doi, rendition=Rendition.OCR, index=0, page=1, text="x")
-        chunks.replace(doi, "x.pdf", Rendition.OCR, [chunk])
-        chunks.record_index(doi, "x.pdf", Rendition.OCR, "indexed", chunk_count=1)
+        chunks.replace(doi, "x.pdf", Rendition.OCR, WINDOW_SET, [chunk])
+        chunks.record_index(doi, "x.pdf", Rendition.OCR, WINDOW_SET, "indexed", chunk_count=1)
 
     def test_deleting_a_document_without_findings_drops_its_node(self):
         chunks = self.chunk_store()

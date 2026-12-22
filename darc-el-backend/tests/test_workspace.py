@@ -14,6 +14,7 @@ from tests.fakes import (
     CHAT_PARAMETERS,
     CHUNK_VERSIONS,
     WINDOW,
+    WINDOW_SET,
     BrokenStorage,
     FakeChatClient,
     FakeModels,
@@ -94,7 +95,7 @@ class WorkspaceTest(WorkspaceFixture):
         chunk = RenditionChunk(
             doi=doi, rendition=Rendition.OCR, index=0, page=1, text="t", embedding=[1.0]
         )
-        self.chunks.replace(doi, "10.1039_D3MH02090H.pdf", Rendition.OCR, [chunk])
+        self.chunks.replace(doi, "10.1039_D3MH02090H.pdf", Rendition.OCR, WINDOW_SET, [chunk])
         self.store.save_run(make_run("r1", dois=[doi]))
         self.store.save_finding("r1", make_finding(doi, Property.OVERPOTENTIAL, reported=True))
         with self.workspace() as workspace:
@@ -153,6 +154,32 @@ class WorkspaceTest(WorkspaceFixture):
         self.assertEqual(workspace.indexer().version, structure)
         settings = workspace.methods().settings(AnalysisMethod.RETRIEVAL)
         self.assertIn("chunks=structure;revision=1;size=900;", settings)
+
+    def test_the_document_list_shows_the_default_versions_state_and_the_other_sets(self):
+        structure = WINDOW.model_copy(update={"name": "s", "cutter": "structure"})
+        versions = ChunkVersions(default="s", versions={"s": structure, WINDOW.name: WINDOW})
+        doi = "10.1039/d3mh02090h"
+        self.workspace(embedder=FakeEmbedder()).indexer().index(doi, Rendition.OCR)
+
+        def ocr():
+            workspace = self.workspace(embedder=FakeEmbedder(), chunk_versions=versions)
+            return workspace.corpus().list_documents().documents[0].renditions["ocr"]
+
+        self.assertEqual(ocr().indexing.state, "not_indexed")
+        self.assertEqual(
+            [(s.chunk_version, s.state) for s in ocr().other_chunk_sets],
+            [("window-1200-150", "indexed")],
+        )
+        self.workspace(embedder=FakeEmbedder(), chunk_versions=versions).indexer().index(
+            doi, Rendition.OCR
+        )
+        self.assertEqual(ocr().indexing.state, "indexed")
+        self.assertEqual(len(ocr().other_chunk_sets), 1)
+
+    def test_without_an_embedding_model_the_indexing_state_is_unknown_and_says_why(self):
+        listing = self.workspace(embedder=None).corpus().list_documents()
+        self.assertIn("No embedding model configured", listing.index_error)
+        self.assertEqual(listing.documents[0].renditions["ocr"].indexing.state, "unknown")
 
     def test_an_invalid_chunk_versions_file_stops_only_retrieval_and_says_why(self):
         workspace = self.workspace(

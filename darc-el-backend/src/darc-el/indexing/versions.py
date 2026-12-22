@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -68,6 +70,24 @@ class ChunkVersion(_VersionEntry):
         return ";".join(
             [cutter] + [f"{k}={shown[v] if isinstance(v, bool) else v}" for k, v in values.items()]
         )
+
+
+class ChunkSet(BaseModel):
+    """Which Chunks of a Document's Rendition are meant: those one version cut and one embedding
+    model embedded. Sets are stored side by side."""
+
+    model_config = ConfigDict(frozen=True)
+
+    version: ChunkVersion
+    embedding_model: str
+
+    @property
+    def id(self) -> str:
+        """Hash of the version's effective values and the embedding model, not of its name.
+        Stored with the Chunks: when it changes, they are no longer found."""
+        identity = self.version.effective_values() | {"embedding_model": self.embedding_model}
+        canonical = json.dumps(identity, sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
 
 
 class _VersionsFile(BaseModel):

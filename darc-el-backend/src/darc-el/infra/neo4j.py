@@ -2,7 +2,10 @@
 
 The schema is applied idempotently:
 - every Document that has a DOI is unique by it;
-- every DocumentChunk says which Rendition it was cut from;
+- every DocumentChunk says which Rendition it was cut from and which Chunk set it belongs to;
+- Chunks and Indexing outcomes written before there were Chunk sets join the set of the only
+  Chunk version used until then and its embedding model (assumed: it was never recorded);
+- the vector index over Chunks, which nothing searched, is dropped;
 - Documents written before this schema get their DOI from their file name;
 - what the old POST /upload wrote (Chunks of its own parse, tagged `upload`, metadata
   nodes, the parsed text) is removed, and so are Documents left with no DOI and
@@ -84,6 +87,28 @@ UPLOAD_CLEANUP = (
     "MATCH (d:Document) WHERE NOT (d)--() DELETE d",
 )
 
+# The Chunk set of everything indexed before there were sets: the version `window-1200-150` with
+# the embedding model of that time. Fixed values, whatever the config says now; infra imports no
+# slice, so a test checks that they are what `indexing.ChunkSet` gives.
+LEGACY_CHUNK_SET = {
+    "chunk_set": "b9c0bdc1e5a2cbf01fcc417b",
+    "chunk_version": "window-1200-150",
+    "chunk_values_json": (
+        '{"cutter": "window", "revision": 1, "size": 1200, "overlap": 150, '
+        '"cleanup": false, "context": false}'
+    ),
+    "embedding_model": "nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0",
+}
+
+# After UPLOAD_CLEANUP, so that only Rendition Chunks are left.
+CHUNK_SET_MIGRATION = (
+    "DROP INDEX document_chunk_embedding IF EXISTS",
+    "MATCH (c:DocumentChunk) WHERE c.chunk_set IS NULL SET c.chunk_set = $chunk_set",
+    "MATCH (i:RenditionIndex) WHERE i.chunk_set IS NULL "
+    "SET i.chunk_set = $chunk_set, i.chunk_version = $chunk_version, "
+    "i.chunk_values_json = $chunk_values_json, i.embedding_model = $embedding_model",
+)
+
 CONSTRAINTS = (
     "CREATE CONSTRAINT document_doi IF NOT EXISTS FOR (d:Document) REQUIRE d.doi IS UNIQUE",
     "CREATE CONSTRAINT property_finding_key IF NOT EXISTS "
@@ -136,6 +161,8 @@ def ensure_schema(
             ).consume()
         for statement in UPLOAD_CLEANUP:
             session.run(statement, upload=UPLOAD_RENDITION).consume()
+        for statement in CHUNK_SET_MIGRATION:
+            session.run(statement, **LEGACY_CHUNK_SET).consume()
         for statement in CONSTRAINTS:
             session.run(statement).consume()
         _applied.add(database_key)

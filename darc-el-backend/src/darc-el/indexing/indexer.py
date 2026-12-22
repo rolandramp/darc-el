@@ -18,7 +18,7 @@ from vocabulary import Rendition
 
 from .chunks import CUTTERS
 from .store import ChunkStore, RenditionChunk
-from .versions import ChunkVersion
+from .versions import ChunkSet, ChunkVersion
 
 
 class IndexOutcome(BaseModel):
@@ -52,6 +52,8 @@ def chunk_document(document: RenditionDocument, version: ChunkVersion) -> list[R
 
 
 class RenditionIndexService:
+    """Indexes one Chunk version with one embedding model; other Chunk sets are left alone."""
+
     def __init__(
         self,
         renditions: RenditionStore,
@@ -60,15 +62,18 @@ class RenditionIndexService:
         version: ChunkVersion,
     ) -> None:
         self.renditions = renditions
-        self.embedder = embedder  # EmbeddingService or anything with embed_documents()
+        self.embedder = (
+            embedder  # EmbeddingService or anything with embed_documents() and model_name
+        )
         self.chunks = chunks
         self.version = version
+        self.chunk_set = ChunkSet(version=version, embedding_model=embedder.model_name)
 
     def index(self, doi: str, rendition: Rendition, overwrite: bool = False) -> IndexOutcome:
         doi = normalize_doi(doi)
         started = time.monotonic()
         if not overwrite:
-            existing = self.chunks.count(doi, rendition)
+            existing = self.chunks.count(doi, rendition, self.chunk_set)
             if existing:
                 return IndexOutcome(
                     doi=doi, rendition=rendition, status="skipped", chunk_count=existing
@@ -85,7 +90,7 @@ class RenditionIndexService:
             vectors = self.embedder.embed_documents([c.text for c in chunks]) if chunks else []
             for chunk, vector in zip(chunks, vectors, strict=True):
                 chunk.embedding = vector
-            self.chunks.replace(doi, file_name, rendition, chunks)
+            self.chunks.replace(doi, file_name, rendition, self.chunk_set, chunks)
         except Exception as exc:  # embedding server or Neo4j unavailable
             error = f"indexing failed: {exc}"
             self._record(doi, file_name, rendition, "failed", error=error)
@@ -110,7 +115,7 @@ class RenditionIndexService:
     def _record(self, doi: str, file_name: str, rendition: Rendition, status, **details) -> None:
         # Losing the bookkeeping must not turn a finished Indexing into a failure.
         try:
-            self.chunks.record_index(doi, file_name, rendition, status, **details)
+            self.chunks.record_index(doi, file_name, rendition, self.chunk_set, status, **details)
         except Exception:  # pragma: no cover - Neo4j went away between the two writes
             pass
 

@@ -11,10 +11,11 @@ from __future__ import annotations
 from .chunks import CUTTERS, chunk_text
 from .embedding import EmbeddingService
 from .indexer import IndexOutcome, RenditionIndexService, chunk_document, cut_page
-from .neo4j_store import Neo4jChunkStore, vector_index_statement
+from .neo4j_store import Neo4jChunkStore
 from .operation import KIND, IndexingWorkspace, RenditionIndexRequest, start
 from .store import ChunkStore, IndexRecord, InMemoryChunkStore, RenditionChunk, RetrievedChunk
 from .versions import (
+    ChunkSet,
     ChunkVersion,
     ChunkVersions,
     load_chunk_versions,
@@ -24,6 +25,7 @@ from .versions import (
 __all__ = [
     "CUTTERS",
     "KIND",
+    "ChunkSet",
     "ChunkStore",
     "ChunkVersion",
     "ChunkVersions",
@@ -43,5 +45,4 @@ __all__ = [
     "load_chunk_versions",
     "resolve_chunk_versions_path",
     "start",
-    "vector_index_statement",
 ]

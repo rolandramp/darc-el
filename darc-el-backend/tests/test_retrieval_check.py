@@ -270,7 +270,9 @@ class RetrievalCheckTest(unittest.TestCase):
         renditions, chunks = RenditionStore(root=self.root), InMemoryChunkStore()
         indexer = RenditionIndexService(renditions, self.embedder, chunks, WINDOW)
         for top_k in (4, 8, 12, 16):
-            method = RetrievalMethod(None, self.embedder, chunks, renditions, indexer, top_k=top_k)
+            method = RetrievalMethod(
+                None, self.embedder, chunks, renditions, WINDOW, indexer, top_k=top_k
+            )
             retrieved = method.retrieve(DOI, Rendition.OCR, PROMPT_SETS[Property.OVERPOTENTIAL])
             _, _, _, report = self.check("--renditions", "ocr", ground_truth=truth)
             self.assertEqual(

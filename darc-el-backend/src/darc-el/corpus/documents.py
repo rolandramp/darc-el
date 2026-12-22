@@ -64,9 +64,28 @@ class IndexingStatus(BaseModel):
     error: str | None = None
 
 
+class ChunkSetStatus(IndexingStatus):
+    """The Indexing state of one Chunk set."""
+
+    chunk_set: str = Field(description="The set's id.")
+    chunk_version: str | None = Field(
+        default=None, description="The Chunk version's name at the last Indexing."
+    )
+    chunk_values: dict[str, Any] | None = Field(
+        default=None, description="The Chunk version's effective values."
+    )
+    embedding_model: str | None = None
+
+
 class RenditionStatus(BaseModel):
     extraction: ExtractionStatus
-    indexing: IndexingStatus
+    indexing: IndexingStatus = Field(
+        description="Of the default Chunk version with the current embedding model."
+    )
+    other_chunk_sets: list[ChunkSetStatus] = Field(
+        default_factory=list,
+        description="The Chunks of other versions or embedding models kept beside it.",
+    )
 
 
 class CorpusDocument(BaseModel):
@@ -82,7 +101,8 @@ class DocumentList(BaseModel):
     documents: list[CorpusDocument]
     index_error: str | None = Field(
         default=None,
-        description="Why the chunk store could not be reached; Indexing states are then unknown.",
+        description="Why the chunk store could not be reached, or which Chunk set is the default "
+        "could not be told; Indexing states are then unknown.",
     )
 
 
@@ -156,6 +176,24 @@ def indexing_status(markdown: Path | None, record: IndexingRecord | None) -> Ind
     return IndexingStatus(state="indexed", **base)
 
 
+def other_chunk_sets(
+    markdown: Path | None, records: Mapping[str, IndexingRecord], default: str
+) -> list[ChunkSetStatus]:
+    """The state of every Chunk set in `records` (set id -> record) but the default one."""
+    others = [
+        ChunkSetStatus(
+            chunk_set=chunk_set,
+            chunk_version=record.chunk_version,
+            chunk_values=record.chunk_values,
+            embedding_model=record.embedding_model,
+            **indexing_status(markdown, record).model_dump(),
+        )
+        for chunk_set, record in records.items()
+        if chunk_set != default
+    ]
+    return sorted(others, key=lambda other: (other.chunk_version or "", other.chunk_set))
+
+
 class CorpusService:
     def __init__(
         self,
@@ -166,9 +204,12 @@ class CorpusService:
         *,
         outcomes: TextExtractionOutcomes,
         chunk_records: Callable[[], ChunkRecords],
+        default_chunk_set_id: Callable[[], str],
     ) -> None:
         """`chunk_records` gives the chunk store when it is first needed; it may raise when the
-        store can't be reached, and the Corpus then reports why instead of failing."""
+        store can't be reached, and the Corpus then reports why instead of failing.
+        `default_chunk_set_id` gives the id of the Chunk set whose state is a Rendition's Indexing
+        state; it may raise too, when no embedding model or Chunk version is configured."""
         self.source_root = source_root
         self.extracted_root = extracted_root
         self.doi_overrides = dict(doi_overrides or {})
@@ -176,6 +217,7 @@ class CorpusService:
         self.renditions = RenditionStore(root=extracted_root, doi_overrides=self.doi_overrides)
         self.outcomes = outcomes
         self._chunk_records = chunk_records
+        self._default_chunk_set_id = default_chunk_set_id
 
     def _with_chunks(self, action: Callable[[ChunkRecords], Any]) -> tuple[Any, str | None]:
         """(result, None), or (None, why) when the chunk store can't be reached or fails."""
@@ -196,10 +238,18 @@ class CorpusService:
     def list_documents(self) -> DocumentList:
         """Every Document with its Text Extraction and Indexing state per Rendition.
 
-        When the chunk store can't be reached, every Indexing state is `unknown` and
-        `index_error` says why.
+        The Indexing state is the default Chunk set's; the other sets are listed beside it.
+        When the chunk store can't be reached or the default set can't be told, every Indexing
+        state is `unknown` and `index_error` says why.
         """
-        index_states, index_error = self._with_chunks(lambda chunks: chunks.index_states())
+        found, index_error = self._with_chunks(
+            lambda chunks: (chunks.index_states(), self._default_chunk_set_id())
+        )
+        records: dict[tuple[str, Rendition], dict[str, IndexingRecord]] = {}
+        if found is not None:
+            index_states, default = found
+            for (doi, rendition, chunk_set), record in index_states.items():
+                records.setdefault((doi, rendition), {})[chunk_set] = record
         last_outcomes = self.outcomes.last()
         available = {rendition: self.renditions.available(rendition) for rendition in Rendition}
 
@@ -208,15 +258,19 @@ class CorpusService:
             renditions: dict[str, RenditionStatus] = {}
             for rendition in Rendition:
                 markdown = available[rendition].get(doi)
-                if index_states is None:
+                others: list[ChunkSetStatus] = []
+                if found is None:
                     indexing = IndexingStatus(state="unknown")
                 else:
-                    indexing = indexing_status(markdown, index_states.get((doi, rendition)))
+                    sets = records.get((doi, rendition), {})
+                    indexing = indexing_status(markdown, sets.get(default))
+                    others = other_chunk_sets(markdown, sets, default)
                 renditions[rendition.value] = RenditionStatus(
                     extraction=extraction_status(
                         markdown, last_outcomes.get((pdf.name, rendition.value))
                     ),
                     indexing=indexing,
+                    other_chunk_sets=others,
                 )
             stat = pdf.stat()
             documents.append(
