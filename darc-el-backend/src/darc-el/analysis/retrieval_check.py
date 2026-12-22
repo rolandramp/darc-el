@@ -1,4 +1,4 @@
-"""The retrieval check: how often retrieval finds a passage we know, without a chat model.
+"""The retrieval check: how often retrieval finds a value or quote we know, without a chat model.
 
 It looks for two kinds of target, per Document and Property: Ground Truth values, written with
 their unit, and the Verified quotes of stored Prompted Findings of the same Rendition. A target is
@@ -11,7 +11,7 @@ Chunks are cut and embedded in memory, and ranked by the Retrieval Method's own 
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
@@ -41,7 +41,7 @@ BUDGET_CHARACTERS = DEFAULT_TOP_K * CHUNK_SIZE
 
 TargetKind = Literal["value", "quote"]
 
-_UNITS = {
+_UNIT_LABELS = {
     Quantity.OVERPOTENTIAL_MV: "mV",
     Quantity.ACTIVATION_ENERGY_KJ_MOL: "kJ/mol",
     Quantity.DURATION_H: "h",
@@ -52,7 +52,7 @@ _UNITS = {
 
 
 class Target(BaseModel):
-    """A passage retrieval should find, and where it was found."""
+    """What retrieval should find, and where it was found."""
 
     rendition: Rendition
     doi: str
@@ -72,7 +72,7 @@ class Target(BaseModel):
     def describe(self) -> str:
         if self.kind == "quote":
             return f'"{" ".join((self.quote or "").split())}"'
-        return f"{self.value:g} {_UNITS[self.quantity]}"
+        return f"{self.value:g} {_UNIT_LABELS[self.quantity]}"
 
     def found_in_top(self, top_k: int) -> bool:
         return self.rank is not None and self.rank <= top_k
@@ -108,10 +108,15 @@ class RetrievalCheckReport(BaseModel):
     without_neo4j: str | None = Field(
         default=None, description="Why Neo4j could not be read; the targets then have no quotes."
     )
+    seeded_prompt_sets: list[Property] = Field(
+        description="Properties whose queries come from config/prompts, not from Neo4j."
+    )
     left_out: dict[Rendition, list[str]] = Field(
         description="Ground Truth Documents, and Documents with quotes, without the Rendition."
     )
-    one_page_pdfs: list[str]
+    one_page_pdfs: list[str] = Field(
+        description="Among the Ground Truth Documents and the checked ones, left out or not."
+    )
     documents: list[CheckedDocument]
     rows: list[CheckRow]
     targets: list[Target]
@@ -177,6 +182,17 @@ class _Text:
         return self._values.contains(target.quantity, target.value)
 
 
+class _OneAtATime:
+    """Embeds every Chunk in a request of its own. Texts the embedding server works on together
+    change each other's vectors slightly, differently each time, and that swaps close ranks."""
+
+    def __init__(self, embedder: Any) -> None:
+        self._embedder = embedder
+
+    def embed_documents(self, texts: list[str]) -> list[list[float]]:
+        return [self._embedder.embed_documents([text])[0] for text in texts]
+
+
 def within_budget(ranked: Sequence[RetrievedChunk], characters: int) -> list[str]:
     """The best Chunks' text up to `characters`, the last one cut off there, so that every
     Chunk size gets exactly the same amount of text."""
@@ -199,6 +215,7 @@ class RetrievalCheck:
         findings: Sequence[StoredFinding] = (),
         pdfs: Mapping[str, Path] | None = None,
         without_neo4j: str | None = None,
+        seeded: Collection[Property] = (),
     ) -> None:
         self.renditions = renditions
         self.embedder = embedder
@@ -207,6 +224,7 @@ class RetrievalCheck:
         self.findings = findings
         self.pdfs = pdfs or {}
         self.without_neo4j = without_neo4j
+        self.seeded = seeded
         self._vectors: dict[Property, list[list[float]]] = {}
 
     def run(
@@ -220,6 +238,7 @@ class RetrievalCheck:
         chosen = {normalize_doi(doi) for doi in dois} if dois else None
         work: list[tuple[Rendition, str, list[Target]]] = []
         left_out: dict[Rendition, list[str]] = {}
+        considered: set[str] = set()
         for rendition in renditions:
             by_document: dict[str, list[Target]] = {}
             if self.ground_truth:
@@ -230,6 +249,7 @@ class RetrievalCheck:
                 by_document.setdefault(target.doi, []).append(target)
             available = self.renditions.available(rendition)
             wanted = sorted(d for d in by_document if chosen is None or d in chosen)
+            considered.update(wanted)
             left_out[rendition] = [doi for doi in wanted if doi not in available]
             work += [
                 (rendition, doi, by_document[doi])
@@ -255,10 +275,11 @@ class RetrievalCheck:
             prompt_versions={prop: self._prompt_set(prop).tag for prop in used},
             queries={prop: self._prompt_set(prop).prompt_set.retrieval_queries for prop in used},
             without_neo4j=self.without_neo4j,
+            seeded_prompt_sets=[prop for prop in used if prop in self.seeded],
             left_out=left_out,
             one_page_pdfs=[
                 doi
-                for doi in sorted({document.doi for document in documents})
+                for doi in sorted(considered)
                 if doi in self.pdfs and pdf_page_count(self.pdfs[doi]) == 1
             ],
             documents=documents,
@@ -271,7 +292,8 @@ class RetrievalCheck:
         document = self.renditions.read(doi, rendition)
         source = fingerprint(Path(document.path))
         store = InMemoryChunkStore()
-        outcome = RenditionIndexService(self.renditions, self.embedder, store).index(doi, rendition)
+        indexer = RenditionIndexService(self.renditions, _OneAtATime(self.embedder), store)
+        outcome = indexer.index(doi, rendition)
         if outcome.status == "failed":
             raise Unavailable(f"{doi}: {outcome.error}")
         pages = [(page.number, _Text(page.text)) for page in document.pages]
@@ -343,10 +365,10 @@ def format_retrieval_check(report: RetrievalCheckReport) -> str:
     """The table, what it leaves out, and the targets missed at the Retrieval Method's top k."""
     lines = [f"Chunks {report.chunks}, {report.embedding_model}"]
     if report.without_neo4j:
-        lines.append(
-            "Ground Truth only, with the queries of config/prompts: Neo4j could not be read "
-            f"({report.without_neo4j})"
-        )
+        lines.append(f"Ground Truth only: Neo4j could not be read ({report.without_neo4j})")
+    if report.seeded_prompt_sets:
+        names = ", ".join(prop.value for prop in report.seeded_prompt_sets)
+        lines.append(f"Queries from config/prompts, not from Neo4j: {names}")
     header = f"{'rendition':10}{'property':20}{'kind':7}{'in text':>8}"
     header += "".join(f"{f'top {k}':>8}" for k in TOP_KS)
     lines += ["", header + f"{f'{report.budget_characters} chars':>12}{'not in text':>13}"]

@@ -181,7 +181,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     check = commands.add_parser(
         "retrieval-check",
-        help="How often retrieval finds known passages: Ground Truth values and Verified "
+        help="How often retrieval finds what is known to be in the text: Ground Truth values and Verified "
         "quotes. Needs the embedding model, no chat model; writes nothing to Neo4j",
     )
     _add_common(check)
@@ -300,9 +300,7 @@ def workspace_from_args(args: argparse.Namespace):
         from infra.neo4j import Neo4jConnection
 
         load_dotenv(REPO_ROOT / ".env", override=False)
-        return Neo4jConnection(
-            uri=args.neo4j_uri, doi_overrides=doi_overrides, read_only=not writes
-        )
+        return Neo4jConnection(uri=args.neo4j_uri, doi_overrides=doi_overrides, apply_schema=writes)
 
     neo4j_storage = Neo4jStorage(neo4j, prompt_seed_dir=PROMPT_SEED_DIR if writes else None)
     storage = (

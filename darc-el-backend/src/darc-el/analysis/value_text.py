@@ -20,16 +20,18 @@ _TAG = re.compile(r"<[^<>]+>")
 _LATEX_COMMAND = re.compile(r"\\(?:[a-zA-Z]+|[^a-zA-Z])")
 _LATEX_SYNTAX = re.compile(r"[\s$^_{}~]+")
 
-_THOUSANDS = r"\d{1,3}(?:,\d{3})+(?!\d)"
+_THOUSANDS = r"\d{1,3}(?:(?:,\d{3})+|(?: 000)+)(?!\d)"
 _NUMBER = rf"(?:{_THOUSANDS}|\d+(?:\.\d+)?)"
-_SEPARATOR = r"\s*(?:,\s*(?:and|or)\b|,|;|/|-|\band\b|\bor\b|\bto\b)\s*[≈∼<>]?\s*"
-_LIST = rf"(?<![\d.])(?<!\d,)({_NUMBER}(?:{_SEPARATOR}{_NUMBER})*)"
+_MARGIN = rf"\s*(?:±|\+/-)\s*{_NUMBER}"
+_SEPARATOR = r"\s*(?:,\s*(?:and|or)\b|,|;|/|&|-|\band\b|\bor\b|\bto\b)\s*[≈∼<>]?\s*"
+_LIST = rf"(?<![\d.])(?<!\d,)({_NUMBER}(?:{_MARGIN})?(?:{_SEPARATOR}{_NUMBER}(?:{_MARGIN})?)*)"
 
 # What follows a voltage that is a slope, a scan rate or another "per" quantity.
-_PER = r"(?!\s*(?:/|per\b|dec(?:ade)?\b|s\s?-\s?1))"
+_PER = r"(?!\s*(?:/\s*[A-Za-z]|per\b|dec(?:ade)?\b|[sh]\s?-\s?1))"
 _NOT_INVERSE = r"(?!\s?-\s?1)"
 _ACTIVATION_ENERGY_UNIT = r"(?:kJ|kcal|J)\s?(?:/\s?mol\b|mol\s?-\s?1)|m?eV\b"
-_UNITS: dict[Quantity, str] = {
+# How each unit `normalize_value` converts is written in a text.
+_UNIT_PATTERNS: dict[Quantity, str] = {
     Quantity.OVERPOTENTIAL_MV: rf"\s?(mV|V)\b{_PER}",
     Quantity.ACTIVATION_ENERGY_KJ_MOL: rf"\s?({_ACTIVATION_ENERGY_UNIT})",
     Quantity.DURATION_H: (
@@ -38,24 +40,26 @@ _UNITS: dict[Quantity, str] = {
     Quantity.CYCLES: (
         r"(?:th|st|nd|rd)?[\s-]?(?:(?:CV|cyclic voltammetry|voltammetric|potential)\s)?(cycles?)\b"
     ),
-    Quantity.PERFORMANCE_LOSS_PCT: r"\s?(%)",
-    Quantity.CATALYST_LOSS_PCT: r"\s?(%)",
+    Quantity.PERFORMANCE_LOSS_PCT: r"\s?(%|percent\b)",
+    Quantity.CATALYST_LOSS_PCT: r"\s?(%|percent\b)",
 }
-_PATTERNS = {q: re.compile(_LIST + unit) for q, unit in _UNITS.items()}
+_PATTERNS = {q: re.compile(_LIST + unit) for q, unit in _UNIT_PATTERNS.items()}
 _NUMBERS = re.compile(_NUMBER)
+_MARGINS = re.compile(_MARGIN)
 
 
 def _plain(text: str) -> str:
     """Without HTML tags and LaTeX markup, with one kind of minus sign and single spaces."""
-    text = _TAG.sub(" ", text)
+    text = _TAG.sub(" ", text).replace(r"\pm", "±")
     text = unicodedata.normalize("NFKC", _LATEX_COMMAND.sub(" ", text))
     text = re.sub(r"[‐‑‒–—−]", "-", text)
+    text = re.sub(r"[·⋅∙•]", " ", text)
     return _LATEX_SYNTAX.sub(" ", text)
 
 
 def _readings(number: str) -> list[float]:
     """ "5,000" is 5000; "310,350" may also be a list that lost its space."""
-    parts = number.split(",")
+    parts = number.replace(" ", "").split(",")
     readings = [float("".join(parts))]
     if len(parts) > 1 and not any(part.startswith("0") for part in parts):
         readings.extend(float(part) for part in parts)
@@ -78,7 +82,7 @@ class ValueFinder:
         """Every value of the Quantity in the text, in its normalized unit."""
         found = []
         for match in _PATTERNS[quantity].finditer(self._text):
-            for number in _NUMBERS.findall(match.group(1)):
+            for number in _NUMBERS.findall(_MARGINS.sub("", match.group(1))):
                 for reading in _readings(number):
                     normalized = normalize_value(quantity, reading, match.group(2))
                     if normalized is not None:

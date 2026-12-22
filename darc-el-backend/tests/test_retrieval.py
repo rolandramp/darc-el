@@ -374,9 +374,9 @@ class SchemaTest(unittest.TestCase):
         ensure_schema(session, "bolt://test")
         self.assertEqual(len(session.statements), count)
 
-    def test_a_read_only_connection_leaves_the_schema_alone(self):
+    def test_a_connection_can_leave_the_schema_alone(self):
         session = FakeSession([{"id": "a", "file_name": "10.1039_D3MH02090H.pdf"}])
-        connection = Neo4jConnection(uri="bolt://test", password="x", read_only=True)
+        connection = Neo4jConnection(uri="bolt://test", password="x", apply_schema=False)
         connection.ensure_schema(session)
         self.assertEqual(session.statements, [])
 

@@ -477,17 +477,17 @@ class Workspace:
         except (NotConfigured, ServiceUnavailable, Unavailable, DriverError, Neo4jError) as exc:
             stored, findings, without_neo4j = [], [], str(exc)
         prompt_sets = {version.property: version for version in stored}
-        for prop in Property:
-            if prop not in prompt_sets and (seed := read_seed(prompt_seed_dir, prop)):
-                prompt_sets[prop] = seed
+        seeds = {p: read_seed(prompt_seed_dir, p) for p in Property if p not in prompt_sets}
+        seeds = {prop: seed for prop, seed in seeds.items() if seed}
         return RetrievalCheck(
             self.renditions(),
             self.models.embedder(),
             self.ground_truth,
-            prompt_sets,
-            findings,
-            document_pdfs(self.source_root, self.doi_overrides),
-            without_neo4j,
+            prompt_sets | seeds,
+            findings=findings,
+            pdfs=document_pdfs(self.source_root, self.doi_overrides),
+            without_neo4j=without_neo4j,
+            seeded=seeds.keys(),
         )
 
     def benchmark_service(self) -> BenchmarkService:

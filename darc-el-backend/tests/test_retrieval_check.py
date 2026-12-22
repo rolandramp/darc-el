@@ -86,6 +86,21 @@ def filler(length):
     return ("nothing of note here. " * length)[:length]
 
 
+class BatchingEmbedder(FakeEmbedder):
+    """Like the llama.cpp server: texts embedded together change each other's vectors a little,
+    differently each time."""
+
+    batches = 0
+
+    def embed_documents(self, texts):
+        self.batches += 1
+        vectors = super().embed_documents(texts)
+        if len(texts) > 1:
+            for n, vector in enumerate(vectors):
+                vector[1] += 7 * n * self.batches % 11
+        return vectors
+
+
 class RetrievalCheckTest(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -265,11 +280,29 @@ class RetrievalCheckTest(unittest.TestCase):
         self.assertIn(NO_RENDITION, stdout)
         self.assertRegex(stdout, rf"one-page PDF.*{DOI}")
 
+    def test_a_one_page_ground_truth_document_is_named_also_when_left_out(self):
+        self.pdf("10.1000_none", pages=1)
+        _, _, _, report = self.check("--renditions", "ocr")
+        self.assertEqual(report["one_page_pdfs"], [NO_RENDITION])
+
     def test_the_same_result_twice(self):
         storage = MemoryStorage(analysis=stored(finding("a", "310, 350 and 390 mV")))
         first = self.check("--renditions", "ocr", storage=storage)
         second = self.check("--renditions", "ocr", storage=storage)
         self.assertEqual(first[3], second[3])
+
+    def test_the_same_result_twice_from_a_server_that_batches(self):
+        embedder = BatchingEmbedder()
+        self.write({n: "overpotential " * n + f"stability {300 + n} mV" for n in range(1, 9)})
+        truth = parse_ground_truth_rows(
+            [("doi", "Material", "Overpotential (mV)")]
+            + [(DOI, str(n), 300 + n) for n in range(1, 9)]
+        )
+        first, second = (
+            self.check("--renditions", "ocr", embedder=embedder, ground_truth=truth)[3]
+            for _ in range(2)
+        )
+        self.assertEqual(first, second)
 
     def test_stores_no_chunks(self):
         chunks = InMemoryChunkStore()
@@ -293,6 +326,8 @@ class RetrievalCheckTest(unittest.TestCase):
         self.assertEqual(self.row(report)["in_text"], 2)
         self.assertIn("Ground Truth only", stdout)
         self.assertIn("Missing Neo4j password", report["without_neo4j"])
+        self.assertIn("overpotential", report["seeded_prompt_sets"])
+        self.assertIn("config/prompts", stdout)
 
     def test_records_what_the_result_depends_on(self):
         _, _, _, report = self.check("--renditions", "ocr")

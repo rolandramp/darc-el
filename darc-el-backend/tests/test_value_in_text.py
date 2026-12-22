@@ -36,6 +36,17 @@ class ValueInTextTest(unittest.TestCase):
             self.found(MV, value, "0.31, 0.35, or 0.39 V")
             self.found(MV, value, "310/350/390 mV")
         self.found(MV, 310, "310 mV, 350 mV")
+        self.found(MV, 310, "310 mV / 350 mV")
+        self.found(MV, 310, "310 & 350 mV")
+
+    def test_an_error_margin_is_not_the_value(self):
+        for text in ("310 ± 5 mV", r"$310 \pm 5$ mV", "310 ± 5 and 350 ± 6 mV"):
+            self.found(MV, 310, text)
+            self.missing(MV, 5, text)
+
+    def test_activation_energy_units(self):
+        for text in ("50 kJ mol-1", "50 kJ·mol⁻¹", "50 kJ/mol"):
+            self.found(Quantity.ACTIVATION_ENERGY_KJ_MOL, 50, text)
 
     def test_a_list_without_its_unit_does_not_count(self):
         self.missing(MV, 310, "310, 350 and")
@@ -56,6 +67,9 @@ class ValueInTextTest(unittest.TestCase):
             "92 mV s⁻¹",
             "92 mV s $^{-1}$",
             "92 mV/s",
+            "92 mV·dec⁻¹",
+            "92 mV·s-1",
+            "92 mV h⁻¹",
         ):
             self.missing(MV, 92, text)
         self.found(MV, 92, "92 mV smaller")
@@ -74,10 +88,12 @@ class ValueInTextTest(unittest.TestCase):
         self.found(CYCLES, 5000, "after 5,000 CV cycles")
         self.found(CYCLES, 2000, "1,000 and 2,000 cycles")
         self.found(CYCLES, 2000, "the 2000th cycle")
+        self.found(CYCLES, 15000, "15 000 cycles")
         self.missing(CYCLES, 5000, "5000 rpm")
 
     def test_percentages(self):
         self.found(LOSS, 8.7, "a loss of 8.7%")
+        self.found(LOSS, 8.7, "a loss of 8.7 percent")
         self.missing(LOSS, 8.7, "a loss of 8.7")
 
 

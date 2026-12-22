@@ -753,7 +753,8 @@ and `--ocr-base-url` point to the host ports of the model containers. Without th
 URLs come from `config/llm_models.yaml`, whose host names only resolve inside compose.
 Findings, runs and chunks go to Neo4j at `bolt://localhost:7687` (see
 [Neo4j schema](#neo4j-schema)), with the credentials read from `.env`; `--no-store` keeps Findings, runs and chunks in
-memory. Prompt Sets are always read from Neo4j, also with `--no-store`.
+memory. Prompt Sets are always read from Neo4j, also with `--no-store`; only
+[`retrieval-check`](#the-retrieval-check) can do without.
 
 ```bash
 # which Ground Truth Documents have which Rendition
@@ -771,7 +772,7 @@ python src/analyze_cli.py index --rendition ocr --embed-base-url http://localhos
 # (temperature, max_tokens, top_p, reasoning_effort, seed, presence_penalty, top_k, use_json_schema)
 python src/analyze_cli.py benchmark --latest
 
-# how often retrieval finds known passages (embedding model only, no chat model)
+# how often retrieval finds known values and quotes (embedding model only, no chat model)
 python src/analyze_cli.py retrieval-check --embed-base-url http://localhost:8201
 
 # everything: PDFs -> Markdown -> Chunks -> 4 runs -> Benchmark
@@ -817,14 +818,17 @@ A target is found when one retrieved Chunk contains it: a quote cut in two by a 
 miss. A target the Rendition doesn't contain is counted under `not in text`, not as a miss. The
 table gives the targets found in the top 4, 8, 12 and 16 Chunks, and within the best 9,600
 characters (the last Chunk is cut off there), so that larger Chunks gain nothing from their size.
-Below it are the Ground Truth Documents left out, the Documents with a one-page PDF, and the
+Below it are the Documents left out, those with a one-page PDF, and the
 targets missed in the top 8, with their pages.
 
 It cuts and embeds in memory and only reads from Neo4j. Without Neo4j it uses the Ground Truth
-only, with the queries of `config/prompts`, and says so. The JSON in `extracted/retrieval_checks/`
+only and says so. A Property without a Prompt Set in Neo4j takes its queries from `config/prompts`,
+which is also named in the result. The JSON in `extracted/retrieval_checks/`
 holds every target with its rank, the queries, the embedding model and each Rendition's
 fingerprint, but no time, so two files can be compared directly. New Prompted Findings add quotes,
-so compare results made from the same Findings. Embedding both Renditions of the whole Corpus takes
+so compare results made from the same Findings. Chunks are embedded one at a time, because the
+embedding server gives slightly different vectors when it works on several texts at once; for the same
+reason, let nothing else use it during the check. Embedding both Renditions of the whole Corpus takes
 about 15 minutes on the CPU server; `--dois` and `--renditions` narrow it.
 
 ### Via the API

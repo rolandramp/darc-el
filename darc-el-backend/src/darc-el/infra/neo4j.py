@@ -35,8 +35,8 @@ class Neo4jConnection(BaseModel):
     user: str = DEFAULT_USER
     password: str = ""
     doi_overrides: dict[str, str] = Field(default_factory=dict)
-    read_only: bool = Field(
-        default=False, description="Leave the schema as it is: for commands that write nothing."
+    apply_schema: bool = Field(
+        default=True, description="Off for commands that write nothing: the schema stays as it is."
     )
 
     @model_validator(mode="before")
@@ -66,7 +66,7 @@ class Neo4jConnection(BaseModel):
         return GraphDatabase.driver(self.uri, auth=(self.user, self.password))
 
     def ensure_schema(self, session: Any) -> None:
-        if not self.read_only:
+        if self.apply_schema:
             ensure_schema(session, self.uri, self.doi_overrides)
 
 
