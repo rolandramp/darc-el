@@ -110,6 +110,18 @@ def document_pdfs(source_root: Path, doi_overrides: Mapping[str, str]) -> dict[s
     return found
 
 
+def pdf_page_count(path: Path) -> int | None:
+    """How many pages the PDF has; None when it can't be read."""
+    from pypdf import PdfReader
+    from pypdf.errors import PyPdfError
+
+    try:
+        with path.open("rb") as file:
+            return len(PdfReader(file).pages)
+    except (OSError, PyPdfError):
+        return None
+
+
 def extraction_status(
     markdown: Path | None, last_outcome: TextExtractionOutcome | None
 ) -> ExtractionStatus:
@@ -314,4 +326,5 @@ __all__ = [
     "file_stem_for_doi",
     "folder_inside",
     "indexing_status",
+    "pdf_page_count",
 ]

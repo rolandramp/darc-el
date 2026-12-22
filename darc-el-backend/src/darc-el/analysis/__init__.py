@@ -58,6 +58,7 @@ from .prompt_sets import (
     SaveResult,
     excluded_dois,
     parse_prompt_set,
+    read_seed,
 )
 from .prompt_store import Neo4jPromptSetRepository
 from .prompted import (
@@ -68,11 +69,18 @@ from .prompted import (
     merge_findings,
 )
 from .retrieval import DEFAULT_TOP_K, RetrievalMethod, passage, retrieval_settings
+from .retrieval_check import (
+    RetrievalCheck,
+    RetrievalCheckReport,
+    format_retrieval_check,
+    prompted_findings,
+)
 from .runs import FINDING_ERRORS, AnalysisRunService, RunCancelled
 from .store import AnalysisStore, InMemoryAnalysisStore
 from .trace_migration import MigrationSummary, TraceLookup, migrate_traces
 from .trial import PromptTrialRequest, PromptTrialResult, PromptTrialService, format_trial
 from .units import normalize_unit, normalize_value
+from .value_text import ValueFinder, value_in_text
 
 __all__ = [
     "ANSWER_FORMAT",
@@ -117,6 +125,8 @@ __all__ = [
     "PropertyAsker",
     "PropertyFinding",
     "PropertyValue",
+    "RetrievalCheck",
+    "RetrievalCheckReport",
     "RetrievalMethod",
     "RunCancelled",
     "RunScope",
@@ -125,6 +135,7 @@ __all__ = [
     "Statement",
     "StoredFinding",
     "TraceLookup",
+    "ValueFinder",
     "answer_schema",
     "answer_to_finding",
     "build_messages",
@@ -134,6 +145,7 @@ __all__ = [
     "finding_rows",
     "finding_to_node",
     "findings_to_csv",
+    "format_retrieval_check",
     "format_trial",
     "json_schema_display",
     "merge_findings",
@@ -147,9 +159,12 @@ __all__ = [
     "parse_answer",
     "parse_prompt_set",
     "passage",
+    "prompted_findings",
     "quote_in_text",
+    "read_seed",
     "retrieval_settings",
     "run_payload",
     "run_to_node",
     "start",
+    "value_in_text",
 ]

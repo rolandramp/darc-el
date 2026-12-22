@@ -21,7 +21,10 @@ from analysis import (
     PromptSetRepository,
     PromptTrialService,
     PropertyAsker,
+    RetrievalCheck,
     excluded_dois,
+    prompted_findings,
+    read_seed,
 )
 from analysis.prompt_store import SEED_DIR
 from benchmark import BenchmarkService
@@ -30,13 +33,15 @@ from corpus import (
     EXTRACTION_SOURCE_ROOT_ENV,
     CorpusService,
     RenditionStore,
+    document_pdfs,
 )
 from ground_truth import GroundTruth, GroundTruthFile, load_ground_truth, resolve_ground_truth_path
 from indexing import ChunkStore, InMemoryChunkStore, RenditionIndexService
 from infra.doi import load_doi_overrides, resolve_doi_overrides_path
-from infra.errors import NotConfigured
+from infra.errors import NotConfigured, ServiceUnavailable, Unavailable
 from pipeline import Pipeline
 from text_extraction import ExtractionMethod, MarkdownExtractionService, TextExtractionOutcomes
+from vocabulary import Property
 
 if TYPE_CHECKING:
     from infra.neo4j import Neo4jConnection
@@ -181,13 +186,13 @@ class Neo4jStorage:
     """Neo4j. `connection` builds the connection from the Workspace's DOI overrides; it
     raises ValueError without a password. `prompt_seed_dir` is the folder the Prompt Set
     repository seeds a Property without a version from (default: the image's config/prompts,
-    `analysis.prompt_store.SEED_DIR`)."""
+    `analysis.prompt_store.SEED_DIR`); None turns seeding off."""
 
     def __init__(
         self,
         connection: Callable[[dict[str, str]], Neo4jConnection] | None = None,
         *,
-        prompt_seed_dir: Path = SEED_DIR,
+        prompt_seed_dir: Path | None = SEED_DIR,
     ) -> None:
         self._connection = connection
         self._prompt_seed_dir = prompt_seed_dir
@@ -458,6 +463,31 @@ class Workspace:
             store=self.analysis_store(),
             ground_truth=self.ground_truth,
             methods=self.methods(retrieval),
+        )
+
+    def retrieval_check(self, prompt_seed_dir: Path = SEED_DIR) -> RetrievalCheck:
+        """The retrieval check, with the stored Prompt Sets and Prompted Findings. Without Neo4j
+        it has no Findings; a Property without a stored Prompt Set takes its seed file."""
+        from neo4j.exceptions import DriverError, Neo4jError
+
+        without_neo4j = None
+        try:
+            stored = self.prompt_set_repository().list_latest()
+            findings = prompted_findings(self.analysis_store())
+        except (NotConfigured, ServiceUnavailable, Unavailable, DriverError, Neo4jError) as exc:
+            stored, findings, without_neo4j = [], [], str(exc)
+        prompt_sets = {version.property: version for version in stored}
+        for prop in Property:
+            if prop not in prompt_sets and (seed := read_seed(prompt_seed_dir, prop)):
+                prompt_sets[prop] = seed
+        return RetrievalCheck(
+            self.renditions(),
+            self.models.embedder(),
+            self.ground_truth,
+            prompt_sets,
+            findings,
+            document_pdfs(self.source_root, self.doi_overrides),
+            without_neo4j,
         )
 
     def benchmark_service(self) -> BenchmarkService:

@@ -1,0 +1,326 @@
+"""The retrieval check: how often the passage with a known value or quote is retrieved."""
+
+import contextlib
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from analysis import (
+    AnalysisRun,
+    Evidence,
+    InMemoryAnalysisStore,
+    PropertyValue,
+    RetrievalMethod,
+    StoredFinding,
+)
+from ground_truth import parse_ground_truth_rows
+from indexing import InMemoryChunkStore, RenditionIndexService
+from pypdf import PdfWriter
+from vocabulary import AnalysisMethod, Property, Quantity, Rendition
+from workspace import MemoryStorage
+
+import analyze_cli
+from tests.fakes import BrokenStorage, FakeModels, cli_workspace, config_prompt_sets, markdown
+from tests.test_retrieval import PROMPT_SETS, FakeEmbedder
+
+DOI, OTHER, NO_RENDITION = "10.1039/d3mh02090h", "10.1002/adfm.202204086", "10.1000/none"
+STEM, OTHER_STEM = "10.1039_D3MH02090H", "10.1002_adfm.202204086"
+
+# Ranked below every Chunk about the overpotential.
+OFF_TOPIC = "cost cost cost: 310 mV."
+
+GROUND_TRUTH = parse_ground_truth_rows(
+    [
+        ("doi", "Material", "Overpotential (mV)", "Stability test (h)"),
+        (DOI, "A", 310, 275),
+        (DOI, "B", 350, None),
+        (DOI, "C", 999, None),
+        (NO_RENDITION, "D", 1, None),
+    ]
+)
+
+
+def finding(key, quote, *, verified=True, method="prompted", rendition="ocr", doi=DOI):
+    return StoredFinding(
+        key=key,
+        doi=doi,
+        property=Property.OVERPOTENTIAL,
+        reported=True,
+        values=[
+            PropertyValue(
+                quantity=Quantity.OVERPOTENTIAL_MV,
+                value=1,
+                unit="mV",
+                evidence=Evidence(quote=quote, page=1, verified=verified),
+            )
+        ],
+        method=AnalysisMethod(method),
+        rendition=Rendition(rendition),
+        model="m",
+        prompt_version="v1",
+    )
+
+
+def stored(*findings):
+    """An analysis store holding each Finding in a run of its method and Rendition."""
+    store = InMemoryAnalysisStore()
+    for number, item in enumerate(findings):
+        run = AnalysisRun(
+            id=f"r{number}",
+            method=item.method,
+            rendition=item.rendition,
+            model="m",
+            properties=[item.property],
+            prompt_versions={},
+            dois=[item.doi],
+            started_at=f"2026-01-01T00:00:0{number}",
+        )
+        store.save_run(run)
+        store.save_finding(run.id, item)
+    return store
+
+
+def filler(length):
+    return ("nothing of note here. " * length)[:length]
+
+
+class RetrievalCheckTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.source = self.root / "data"
+        self.source.mkdir()
+        self.embedder = FakeEmbedder()
+        self.write({1: "Intro.", 2: "The overpotentials are 310, 350 and 390 mV.", 3: "For 275 h."})
+        self.pdf(STEM, pages=3)
+
+    def write(self, pages, stem=STEM, rendition="ocr"):
+        folder = self.root / rendition
+        folder.mkdir(exist_ok=True)
+        (folder / f"{stem}.md").write_text(markdown(pages), encoding="utf-8")
+
+    def pdf(self, stem, pages):
+        writer = PdfWriter()
+        for _ in range(pages):
+            writer.add_blank_page(100, 100)
+        writer.write(self.source / f"{stem}.pdf")
+
+    def check(self, *args, storage=None, ground_truth=GROUND_TRUTH, embedder=None, prompts=True):
+        """Run the command; return (exit code, stdout, stderr, the JSON written or None)."""
+        out = Path(tempfile.mkdtemp(dir=self.root))
+        stdout, stderr = io.StringIO(), io.StringIO()
+        changes = {
+            "models": FakeModels(client=None, embedder=embedder or self.embedder),
+            "storage": storage or MemoryStorage(),
+            "ground_truth": ground_truth,
+            "source_root": self.source,
+        }
+        if prompts:
+            changes["prompt_sets"] = config_prompt_sets()
+        with (
+            cli_workspace(**changes),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = analyze_cli.main(
+                ["retrieval-check", "--extracted-root", str(self.root), "--out", str(out), *args]
+            )
+        files = list(out.glob("*.json"))
+        report = json.loads(files[0].read_text(encoding="utf-8")) if files else None
+        return code, stdout.getvalue(), stderr.getvalue(), report
+
+    def row(self, report, prop="overpotential", kind="value", rendition="ocr"):
+        [row] = [
+            r
+            for r in report["rows"]
+            if (r["property"], r["kind"], r["rendition"]) == (prop, kind, rendition)
+        ]
+        return row
+
+    def test_counts_ground_truth_values_per_property(self):
+        code, _, _, report = self.check("--renditions", "ocr")
+
+        self.assertEqual(code, 0)
+        row = self.row(report)
+        self.assertEqual((row["targets"], row["not_in_text"], row["in_text"]), (3, 1, 2))
+        self.assertEqual(row["found_in_top"], {"4": 2, "8": 2, "12": 2, "16": 2})
+        self.assertEqual(row["found_in_budget"], 2)
+        self.assertEqual(self.row(report, "stability")["in_text"], 1)
+
+    def test_both_renditions_by_default(self):
+        self.write({1: "Only 310 mV here."}, rendition="pypdf")
+        _, _, _, report = self.check()
+
+        self.assertEqual(self.row(report, rendition="pypdf")["in_text"], 1)
+        self.assertEqual(self.row(report, rendition="ocr")["in_text"], 2)
+
+    def test_a_quote_cut_in_two_by_a_chunk_border_is_a_miss(self):
+        quote = "overpotential " + "q" * 200 + " of 310 mV"  # longer than the overlap of 150
+        whole = quote + "."
+        cut = filler(1030) + " " + quote + "."
+        for text, rank, found in ((whole, 1, 1), (cut, None, 0)):
+            self.write({1: text})
+            storage = MemoryStorage(analysis=stored(finding("k", quote)))
+            _, stdout, _, report = self.check("--renditions", "ocr", storage=storage)
+
+            row = self.row(report, kind="quote")
+            self.assertEqual((row["in_text"], row["not_in_text"]), (1, 0))
+            self.assertEqual(row["found_in_top"]["16"], found)
+            [target] = [t for t in report["targets"] if t["kind"] == "quote"]
+            self.assertEqual((target["rank"], target["pages"]), (rank, [1]))
+            self.assertEqual("cut by a Chunk border" in stdout, not found)
+
+    def test_quotes_are_verified_prompted_ones_of_the_same_rendition_once(self):
+        self.write({1: "η of 310 mV, then η of 350 mV."})
+        storage = MemoryStorage(
+            analysis=stored(
+                finding("a", "η of 310 mV"),
+                finding("b", "η of  310 mV,"),  # the same quote, as evidence is compared
+                finding("c", "η of 350 mV", verified=False),
+                finding("d", "η of 350 mV", method="retrieval"),
+                finding("e", "η of 350 mV", rendition="pypdf"),
+                finding("f", "no longer in the text"),
+            )
+        )
+        _, _, _, report = self.check("--renditions", "ocr", storage=storage)
+
+        row = self.row(report, kind="quote")
+        self.assertEqual((row["targets"], row["not_in_text"], row["in_text"]), (2, 1, 1))
+
+    def test_quotes_of_documents_without_ground_truth_count(self):
+        self.write({1: "η of 200 mV"}, stem=OTHER_STEM)
+        storage = MemoryStorage(analysis=stored(finding("a", "η of 200 mV", doi=OTHER)))
+        _, _, _, report = self.check("--renditions", "ocr", storage=storage)
+
+        self.assertEqual(self.row(report, kind="quote")["in_text"], 1)
+
+    def test_a_value_ranked_below_the_top_chunks_counts_only_further_down(self):
+        # Five Chunks on topic outrank the one with the value.
+        pages = {n: "overpotential " * 20 for n in range(1, 6)}
+        self.write(pages | {6: OFF_TOPIC})
+        _, _, _, report = self.check("--renditions", "ocr")
+
+        row = self.row(report)
+        self.assertEqual(row["found_in_top"], {"4": 0, "8": 1, "12": 1, "16": 1})
+        [target] = [t for t in report["targets"] if t["value"] == 310]
+        self.assertEqual(target["rank"], 6)
+
+    def test_missed_targets_are_listed_with_their_page(self):
+        pages = {n: "overpotential " * 20 for n in range(1, 10)}
+        self.write(pages | {10: OFF_TOPIC})
+        _, stdout, _, _ = self.check("--renditions", "ocr")
+
+        self.assertRegex(stdout, rf"{DOI} +p\. 10 .*310 mV.*rank 10")
+
+    def test_the_budget_ends_within_the_chunk_that_exceeds_it(self):
+        # 8 full Chunks fill the 9,600 characters; the ninth is in the top 12 but outside.
+        pages = {n: ("overpotential " * 100)[:1200].strip("o ") for n in range(1, 9)}
+        pages = {n: text.ljust(1200, "x") for n, text in pages.items()}
+        self.write(pages | {9: OFF_TOPIC})
+        _, _, _, report = self.check("--renditions", "ocr")
+
+        row = self.row(report)
+        self.assertEqual(report["budget_characters"], 9600)
+        self.assertEqual((row["found_in_top"]["12"], row["found_in_budget"]), (1, 0))
+
+    def test_short_chunks_leave_room_in_the_budget_for_more_than_eight(self):
+        pages = {n: "overpotential " * 20 for n in range(1, 10)}
+        self.write(pages | {10: OFF_TOPIC})
+        _, _, _, report = self.check("--renditions", "ocr")
+
+        row = self.row(report)
+        self.assertEqual((row["found_in_top"]["8"], row["found_in_budget"]), (0, 1))
+
+    def test_ranks_agree_with_what_the_retrieval_method_retrieves(self):
+        topics = ("overpotential", "stability", "cost", "neutral words")
+        self.write(
+            {n: f"{topics[n % 4]} " * (n % 7 + 1) + f"value {300 + n} mV" for n in range(1, 21)}
+        )
+        truth = parse_ground_truth_rows(
+            [("doi", "Material", "Overpotential (mV)")]
+            + [(DOI, str(n), 300 + n) for n in range(1, 21)]
+        )
+        from corpus import RenditionStore
+
+        renditions, chunks = RenditionStore(root=self.root), InMemoryChunkStore()
+        indexer = RenditionIndexService(renditions, self.embedder, chunks)
+        for top_k in (4, 8, 12, 16):
+            method = RetrievalMethod(None, self.embedder, chunks, renditions, indexer, top_k=top_k)
+            retrieved = method.retrieve(DOI, Rendition.OCR, PROMPT_SETS[Property.OVERPOTENTIAL])
+            _, _, _, report = self.check("--renditions", "ocr", ground_truth=truth)
+            self.assertEqual(
+                {t["pages"][0] for t in report["targets"] if t["rank"] <= top_k},
+                {c.page for c in retrieved},
+            )
+
+    def test_names_documents_left_out_and_one_page_pdfs(self):
+        self.pdf(STEM, pages=1)
+        _, stdout, _, report = self.check("--renditions", "ocr")
+
+        self.assertEqual(report["left_out"], {"ocr": [NO_RENDITION]})
+        self.assertEqual(report["one_page_pdfs"], [DOI])
+        self.assertIn(NO_RENDITION, stdout)
+        self.assertRegex(stdout, rf"one-page PDF.*{DOI}")
+
+    def test_the_same_result_twice(self):
+        storage = MemoryStorage(analysis=stored(finding("a", "310, 350 and 390 mV")))
+        first = self.check("--renditions", "ocr", storage=storage)
+        second = self.check("--renditions", "ocr", storage=storage)
+        self.assertEqual(first[3], second[3])
+
+    def test_stores_no_chunks(self):
+        chunks = InMemoryChunkStore()
+        self.check("--renditions", "ocr", storage=MemoryStorage(chunks=chunks))
+        self.assertEqual((chunks.chunks, chunks.records), ({}, {}))
+
+    def test_without_neo4j_it_uses_the_ground_truth_only_and_says_so(self):
+        class NoNeo4j(BrokenStorage):
+            def analysis_store(self, doi_overrides):
+                from infra.errors import NotConfigured
+
+                raise NotConfigured("Missing Neo4j password")
+
+            prompt_set_repository = analysis_store
+
+        code, stdout, _, report = self.check(
+            "--renditions", "ocr", storage=NoNeo4j(), prompts=False
+        )
+
+        self.assertEqual(code, 0)
+        self.assertEqual(self.row(report)["in_text"], 2)
+        self.assertIn("Ground Truth only", stdout)
+        self.assertIn("Missing Neo4j password", report["without_neo4j"])
+
+    def test_records_what_the_result_depends_on(self):
+        _, _, _, report = self.check("--renditions", "ocr")
+
+        self.assertEqual(report["chunks"], "1200/150")
+        self.assertEqual(report["embedding_model"], "fake-embed")
+        self.assertEqual(
+            report["queries"]["overpotential"],
+            PROMPT_SETS[Property.OVERPOTENTIAL].retrieval_queries,
+        )
+        [document] = report["documents"]
+        self.assertEqual((document["doi"], document["chunks"]), (DOI, 3))
+        self.assertTrue(document["fingerprint"])
+
+    def test_an_unreachable_embedding_model_fails_without_a_report(self):
+        code, _, stderr, report = self.check(
+            "--renditions", "ocr", embedder=FakeEmbedder(fail=True)
+        )
+
+        self.assertEqual(code, 1)
+        self.assertIn("embed server down", stderr)
+        self.assertIsNone(report)
+
+    def test_nothing_to_look_for_is_an_error(self):
+        code, _, stderr, _ = self.check("--renditions", "ocr", ground_truth=None)
+        self.assertEqual(code, 2)
+        self.assertIn("nothing to look for", stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -771,6 +771,9 @@ python src/analyze_cli.py index --rendition ocr --embed-base-url http://localhos
 # (temperature, max_tokens, top_p, reasoning_effort, seed, presence_penalty, top_k, use_json_schema)
 python src/analyze_cli.py benchmark --latest
 
+# how often retrieval finds known passages (embedding model only, no chat model)
+python src/analyze_cli.py retrieval-check --embed-base-url http://localhost:8201
+
 # everything: PDFs -> Markdown -> Chunks -> 4 runs -> Benchmark
 python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \
   --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
@@ -800,6 +803,29 @@ Options that matter:
 The pipeline skips work that already exists at every stage. If the OCR container is not
 running, OCR extraction fails fast with the command to start it, the runs for Documents
 without OCR Markdown are skipped, and the pipeline ends `partial`.
+
+### The retrieval check
+
+`retrieval-check` measures retrieval without a chat model, to compare ways of cutting Chunks. It
+looks for two kinds of target, per Rendition, Document and Property:
+
+- `value`: each distinct Ground Truth value, written with its unit, also in a list
+  ("310, 350 and 390 mV") or in another unit ("0.31 V"). The material it belongs to is not checked.
+- `quote`: each Verified quote of the stored Prompted Findings of the same Rendition, once.
+
+A target is found when one retrieved Chunk contains it: a quote cut in two by a Chunk border is a
+miss. A target the Rendition doesn't contain is counted under `not in text`, not as a miss. The
+table gives the targets found in the top 4, 8, 12 and 16 Chunks, and within the best 9,600
+characters (the last Chunk is cut off there), so that larger Chunks gain nothing from their size.
+Below it are the Ground Truth Documents left out, the Documents with a one-page PDF, and the
+targets missed in the top 8, with their pages.
+
+It cuts and embeds in memory and only reads from Neo4j. Without Neo4j it uses the Ground Truth
+only, with the queries of `config/prompts`, and says so. The JSON in `extracted/retrieval_checks/`
+holds every target with its rank, the queries, the embedding model and each Rendition's
+fingerprint, but no time, so two files can be compared directly. New Prompted Findings add quotes,
+so compare results made from the same Findings. Embedding both Renditions of the whole Corpus takes
+about 15 minutes on the CPU server; `--dois` and `--renditions` narrow it.
 
 ### Via the API
 
@@ -892,7 +918,7 @@ scope" and the pipeline's Benchmark stage is `skipped` with that message:
 | `corpus/` | Corpus: the Documents, upload, the Document list and delete, reading Markdown Renditions (pages, back matter, fingerprints), and the `/documents` and `/upload` routes |
 | `text_extraction/` | Text Extraction: pypdf and OCR, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation, and the `/extract` and `/ocr` routes |
 | `indexing/` | Indexing: Chunk cutting, the embedding model, the indexer, the chunk store (Neo4j and in memory), its Background Operation and `/renditions/index` routes |
-| `analysis/` | Analysis: the models (answers, Findings, runs, Finding keys), Prompt Sets (checking, fingerprints, the versioned repository in Neo4j and in memory, seeding), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |
+| `analysis/` | Analysis: the models (answers, Findings, runs, Finding keys), Prompt Sets (checking, fingerprints, the versioned repository in Neo4j and in memory, seeding), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, the retrieval check, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |
 | `ground_truth/` | Ground Truth: reading the workbook, the expected values, the workbook file and its previous version (replace, restore, delete), and the `/ground-truth` routes |
 | `benchmark/` | Benchmark: scoring Findings against the Ground Truth, the summaries, the CSV and text output, and the `/benchmark` route |
 | `corpus_analysis/` | Corpus Analysis: the Reporting Matrix, readiness, export, and the `/corpus` and `/corpus/export` routes |

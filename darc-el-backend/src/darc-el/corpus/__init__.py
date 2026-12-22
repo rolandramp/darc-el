@@ -25,6 +25,7 @@ from .documents import (
     file_stem_for_doi,
     folder_inside,
     indexing_status,
+    pdf_page_count,
 )
 from .records import ChunkRecords, IndexingRecord, TextExtractionOutcome, TextExtractionOutcomes
 from .renditions import (
@@ -62,6 +63,7 @@ __all__ = [
     "fingerprint",
     "folder_inside",
     "indexing_status",
+    "pdf_page_count",
     "rendition_file",
     "split_pages",
 ]

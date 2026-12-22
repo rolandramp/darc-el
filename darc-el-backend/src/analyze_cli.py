@@ -9,6 +9,7 @@ Examples (from darc-el-backend/, with the gpu compose profile up):
     python src/analyze_cli.py run --method retrieval --rendition ocr \\
         --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
     python src/analyze_cli.py benchmark --latest
+    python src/analyze_cli.py retrieval-check --embed-base-url http://localhost:8201
     python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \\
         --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
     python src/analyze_cli.py migrate-traces
@@ -27,6 +28,7 @@ if str(PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(PACKAGE_ROOT))
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+PROMPT_SEED_DIR = REPO_ROOT / "config" / "prompts"
 
 
 def _add_common(parser: argparse.ArgumentParser) -> None:
@@ -177,6 +179,43 @@ def build_parser() -> argparse.ArgumentParser:
     )
     benchmark.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
+    check = commands.add_parser(
+        "retrieval-check",
+        help="How often retrieval finds known passages: Ground Truth values and Verified "
+        "quotes. Needs the embedding model, no chat model; writes nothing to Neo4j",
+    )
+    _add_common(check)
+    check.add_argument(
+        "--renditions",
+        default=",".join(r.value for r in Rendition),
+        help="Comma-separated: pypdf, ocr (default: both)",
+    )
+    check.add_argument(
+        "--dois",
+        default="",
+        help="Comma-separated DOIs (default: every Document with a Ground Truth value or quote)",
+    )
+    check.add_argument("--source", default=str(REPO_ROOT / "data"), help="Folder with the PDFs")
+    check.add_argument(
+        "--neo4j-uri",
+        default="bolt://localhost:7687",
+        help="Neo4j to read Prompted Findings and Prompt Sets from "
+        "(user/password from NEO4J_USER/NEO4J_PASS or .env); without it, only the Ground "
+        "Truth is looked for",
+    )
+    check.add_argument(
+        "--embed-base-url",
+        default=None,
+        help="Embedding server URL, e.g. http://localhost:8201. "
+        "Without it the URL comes from --llm-config-path.",
+    )
+    check.add_argument("--llm-config-path", default=str(REPO_ROOT / "config" / "llm_models.yaml"))
+    check.add_argument(
+        "--out",
+        default=str(REPO_ROOT / "extracted" / "retrieval_checks"),
+        help="Folder for retrieval_check_<time>.json",
+    )
+
     migrate = commands.add_parser(
         "migrate-traces",
         help="One-off: record which stored Analysis Runs were traced in Langfuse and link "
@@ -248,6 +287,7 @@ def workspace_from_args(args: argparse.Namespace):
     ground_truth = Path(args.ground_truth)
     if args.command not in ("index", "migrate-traces") and not ground_truth.exists():
         print(f"(no Ground Truth at {ground_truth}: results are not compared)", file=sys.stderr)
+    writes = args.command != "retrieval-check"
     config_path = getattr(args, "llm_config_path", str(REPO_ROOT / "config" / "llm_models.yaml"))
 
     def registry():
@@ -260,9 +300,11 @@ def workspace_from_args(args: argparse.Namespace):
         from infra.neo4j import Neo4jConnection
 
         load_dotenv(REPO_ROOT / ".env", override=False)
-        return Neo4jConnection(uri=args.neo4j_uri, doi_overrides=doi_overrides)
+        return Neo4jConnection(
+            uri=args.neo4j_uri, doi_overrides=doi_overrides, read_only=not writes
+        )
 
-    neo4j_storage = Neo4jStorage(neo4j, prompt_seed_dir=REPO_ROOT / "config" / "prompts")
+    neo4j_storage = Neo4jStorage(neo4j, prompt_seed_dir=PROMPT_SEED_DIR if writes else None)
     storage = (
         MemoryStorage(prompt_sets=neo4j_storage.prompt_set_repository)
         if getattr(args, "no_store", False)
@@ -456,6 +498,42 @@ def cmd_benchmark(args: argparse.Namespace, workspace) -> int:
     return 0
 
 
+def cmd_retrieval_check(args: argparse.Namespace, workspace) -> int:
+    from analysis import format_retrieval_check
+    from infra.errors import Unavailable
+    from vocabulary import Rendition
+
+    def on_progress(document, done: int, total: int) -> None:
+        print(
+            f"[{done}/{total}] {document.rendition.value} {document.doi} {document.chunks} chunks",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    try:
+        report = workspace.retrieval_check(PROMPT_SEED_DIR).run(
+            [Rendition(name) for name in _split(args.renditions)],
+            _split(args.dois) or None,
+            on_progress,
+        )
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    except Unavailable as exc:
+        print(exc, file=sys.stderr)
+        return 1
+
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    path = out / f"retrieval_check_{stamp}.json"
+    path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    print(format_retrieval_check(report))
+    print()
+    print(f"Report: {path}")
+    return 0
+
+
 def cmd_migrate_traces(args: argparse.Namespace, workspace) -> int:
     from analysis import migrate_traces
     from infra import tracing
@@ -568,6 +646,7 @@ def main(argv: list[str] | None = None) -> int:
         "index": cmd_index,
         "benchmark": cmd_benchmark,
         "pipeline": cmd_pipeline,
+        "retrieval-check": cmd_retrieval_check,
         "migrate-traces": cmd_migrate_traces,
     }
     from infra.tracing import load_tracing_env, tracing_active

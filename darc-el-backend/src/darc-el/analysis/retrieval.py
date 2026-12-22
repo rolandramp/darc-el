@@ -32,6 +32,25 @@ def passage(chunks: list[RetrievedChunk]) -> str:
     return "\n\n".join(f"[page {c.page}]\n{c.text}" for c in chunks)
 
 
+def query_vectors(embedder: Any, prompt_set: PromptSet) -> list[list[float]]:
+    """The Prompt Set's retrieval queries, embedded."""
+    if not prompt_set.retrieval_queries:
+        raise ValueError(f"Prompt Set {prompt_set.property.value} has no retrieval_queries")
+    return [embedder.embed_query(query) for query in prompt_set.retrieval_queries]
+
+
+def rank_chunks(
+    chunks: ChunkStore, doi: str, rendition: Rendition, vectors: list[list[float]], top_k: int
+) -> list[RetrievedChunk]:
+    """The top_k Chunks, best first, each scored by the query it matches best."""
+    best: dict[int, RetrievedChunk] = {}
+    for vector in vectors:
+        for chunk in chunks.search(doi, rendition, vector, top_k):
+            if chunk.index not in best or chunk.score > best[chunk.index].score:
+                best[chunk.index] = chunk
+    return sorted(best.values(), key=lambda c: c.score, reverse=True)[:top_k]
+
+
 class RetrievalMethod:
     def __init__(
         self,
@@ -52,16 +71,9 @@ class RetrievalMethod:
     def retrieve(
         self, doi: str, rendition: Rendition, prompt_set: PromptSet
     ) -> list[RetrievedChunk]:
-        if not prompt_set.retrieval_queries:
-            raise ValueError(f"Prompt Set {prompt_set.property.value} has no retrieval_queries")
         self._ensure_indexed(doi, rendition)
-        best: dict[int, RetrievedChunk] = {}
-        for query in prompt_set.retrieval_queries:
-            vector = self.embedder.embed_query(query)
-            for chunk in self.chunks.search(doi, rendition, vector, self.top_k):
-                if chunk.index not in best or chunk.score > best[chunk.index].score:
-                    best[chunk.index] = chunk
-        top = sorted(best.values(), key=lambda c: c.score, reverse=True)[: self.top_k]
+        vectors = query_vectors(self.embedder, prompt_set)
+        top = rank_chunks(self.chunks, doi, rendition, vectors, self.top_k)
         return sorted(top, key=lambda c: c.index)  # reading order
 
     def _ensure_indexed(self, doi: str, rendition: Rendition) -> None:
