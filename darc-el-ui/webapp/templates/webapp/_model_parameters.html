@@ -3,8 +3,9 @@ Model Parameters inputs for one model form. `role` is the model's role ("" for a
 its values as _shown_parameters gives them. Every field is rendered; those of other roles are
 hidden and disabled, so they are not sent. models.html switches them when the role changes.
 request_timeout and top_p must be more than 0, which HTML cannot say: the view refuses 0.
-A chat model's temperature, top_p and reasoning_effort have a "not sent" choice, saved as null:
-a <key>_not_sent box for the numbers, the blank option of the dropdown. OCR's temperature has none.
+A chat model's temperature, top_p, reasoning_effort, seed, presence_penalty and top_k have a "not
+sent" choice, saved as null: a <key>_not_sent box for the numbers, the blank option of the dropdown.
+OCR's temperature has none. A value of 0 arrives as text, so the `if` around value shows it.
 {% endcomment %}
 {% with r=role|default:"" %}
 <span class="param" data-roles="chat ocr any"{% if r == "embedding" %} hidden{% endif %}><label>Temperature
@@ -23,6 +24,15 @@ a <key>_not_sent box for the numbers, the blank option of the dropdown. OCR's te
         <option value=""{% if parameters.reasoning_effort_not_sent %} selected{% endif %}>not sent</option>
         {% for effort in reasoning_efforts %}<option value="{{ effort }}"{% if parameters.reasoning_effort == effort %} selected{% endif %}>{{ effort }}</option>{% endfor %}
     </select></label></span>
-<span class="param" data-roles="ocr"{% if r != "ocr" %} hidden{% endif %}><label>Request timeout (s)
-    <input class="input input-narrow" type="number" name="request_timeout"{% if parameters.request_timeout %} value="{{ parameters.request_timeout }}"{% endif %} min="0" step="any"{% if r != "ocr" %} disabled{% endif %}></label></span>
+<span class="param" data-roles="chat any"{% if r == "embedding" or r == "ocr" %} hidden{% endif %}><label>Seed
+    <input class="input input-narrow" type="number" name="seed"{% if parameters.seed %} value="{{ parameters.seed }}"{% endif %} min="0" step="1"{% if r == "embedding" or r == "ocr" %} disabled{% endif %}></label>
+    <label><input type="checkbox" name="seed_not_sent"{% if parameters.seed_not_sent %} checked{% endif %}{% if r == "embedding" or r == "ocr" %} disabled{% endif %}> not sent</label></span>
+<span class="param" data-roles="chat any"{% if r == "embedding" or r == "ocr" %} hidden{% endif %}><label>Presence penalty
+    <input class="input input-narrow" type="number" name="presence_penalty"{% if parameters.presence_penalty %} value="{{ parameters.presence_penalty }}"{% endif %} min="-2" max="2" step="any"{% if r == "embedding" or r == "ocr" %} disabled{% endif %}></label>
+    <label><input type="checkbox" name="presence_penalty_not_sent"{% if parameters.presence_penalty_not_sent %} checked{% endif %}{% if r == "embedding" or r == "ocr" %} disabled{% endif %}> not sent</label></span>
+<span class="param" data-roles="chat any"{% if r == "embedding" or r == "ocr" %} hidden{% endif %}><label>Top K
+    <input class="input input-narrow" type="number" name="top_k"{% if parameters.top_k %} value="{{ parameters.top_k }}"{% endif %} min="1" step="1"{% if r == "embedding" or r == "ocr" %} disabled{% endif %}></label>
+    <label><input type="checkbox" name="top_k_not_sent"{% if parameters.top_k_not_sent %} checked{% endif %}{% if r == "embedding" or r == "ocr" %} disabled{% endif %}> not sent</label></span>
+<span class="param" data-roles="chat ocr any"{% if r == "embedding" %} hidden{% endif %}><label>Request timeout (s)
+    <input class="input input-narrow" type="number" name="request_timeout"{% if parameters.request_timeout %} value="{{ parameters.request_timeout }}"{% endif %} min="0" step="any"{% if r == "embedding" %} disabled{% endif %}></label></span>
 {% endwith %}

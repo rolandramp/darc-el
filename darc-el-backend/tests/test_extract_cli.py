@@ -75,7 +75,8 @@ class ExtractCliTest(unittest.TestCase):
             "providers:\n  local:\n    base_url: http://ocr-container:8080\n"
             "models:\n"
             "  chat:\n    provider: local\n    role: chat\n"
-            "    parameters: {temperature: 0.0, max_tokens: 2048, use_json_schema: true, top_p: null, reasoning_effort: null}\n"
+            "    parameters: {temperature: 0.0, max_tokens: 2048, use_json_schema: true, top_p: null, reasoning_effort: null,\n"
+            "      seed: null, presence_penalty: null, top_k: null, request_timeout: 600}\n"
             "  embed:\n    provider: local\n    role: embedding\n"
             "  ocr-a:\n    provider: local\n    role: ocr\n"
             "    parameters: {temperature: 0.2, max_tokens: 3000, request_timeout: 45}\n",

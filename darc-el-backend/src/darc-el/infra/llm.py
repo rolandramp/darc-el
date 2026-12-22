@@ -11,7 +11,8 @@ A Provider that needs a key and has none is not configured: it is never called.
 Each chat and OCR model declares its Model Parameters in a `parameters:` block whose keys depend
 on its role. The registry is the only place these values live: the code holds no defaults, so a
 chat or OCR model without all of its parameters makes the registry invalid. A chat
-model's `temperature`, `top_p` and `reasoning_effort` may be null, "not sent".
+model's `temperature`, `top_p`, `reasoning_effort`, `seed`, `presence_penalty` and `top_k` may be
+null, "not sent".
 """
 
 from __future__ import annotations
@@ -121,9 +122,9 @@ ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "
 class ChatParameters(BaseModel):
     """The Model Parameters of a chat model.
 
-    `temperature`, `top_p` and `reasoning_effort` may be null, which means "not sent": the
-    field is left out of the request and the provider's default applies. The keys
-    are still required: a null must be written down.
+    `temperature`, `top_p`, `reasoning_effort`, `seed`, `presence_penalty` and `top_k` may be
+    null, which means "not sent": the field is left out of the request and the provider's
+    default applies. The keys are still required: a null must be written down.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -137,6 +138,14 @@ class ChatParameters(BaseModel):
     reasoning_effort: ReasoningEffort | None = Field(
         description="Which values a model accepts is left to its provider."
     )
+    seed: int | None = Field(
+        ge=0, description="Tells repeated runs apart; identical output is not promised."
+    )
+    presence_penalty: float | None = Field(
+        ge=-2.0, le=2.0, description="0 is a sent value, unlike null."
+    )
+    top_k: int | None = Field(ge=1)
+    request_timeout: float = Field(gt=0, description="Seconds to wait for one chat call.")
 
 
 class OcrParameters(BaseModel):

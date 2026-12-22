@@ -114,8 +114,9 @@
     <p class="note">
         Chat and OCR models declare all of their Model Parameters; embedding models have none,
         and a model with role <em>any</em> declares the chat ones or none. A new role asks for
-        the parameters of that role. A chat model's temperature, Top P and reasoning effort can be
-        <em>not sent</em>: the request leaves them out and the Provider's default applies.
+        the parameters of that role. A chat model's temperature, Top P, reasoning effort, seed,
+        presence penalty and Top K can be <em>not sent</em>: the request leaves them out and the
+        Provider's default applies. A 0 is a sent value.
     </p>
     <div class="table-wrap">
         <table class="data-table">
