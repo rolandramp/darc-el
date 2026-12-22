@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
+from typing import Any
 
 from infra.doi import doi_from_file_stem, normalize_doi
 from pydantic import BaseModel, Field
@@ -29,6 +30,10 @@ _TEXT_VERSION_KEY = re.compile(r"^text_version:[ \t]*\d+[ \t]*$", re.MULTILINE)
 _TITLE_KEY = re.compile(r'^title:[ \t]*(".*")[ \t]*$', re.MULTILINE)
 # How many values read from figures the text holds.
 _FIGURE_VALUES_KEY = re.compile(r"^figure_values:[ \t]*(\d+)[ \t]*$", re.MULTILINE)
+
+# How many figures were read, and which of them could not be.
+_FIGURES_READ_KEY = re.compile(r"^figures_read:[ \t]*(\d+)[ \t]*$", re.MULTILINE)
+_FIGURES_FAILED_KEY = re.compile(r"^figures_failed:[ \t]*(\[.*\])[ \t]*$", re.MULTILINE)
 
 
 def rendition_file(root: Path, rendition: Rendition, file_stem: str) -> Path:
@@ -58,6 +63,16 @@ class SourceText(BaseModel):
     )
 
 
+class FiguresRead(BaseModel):
+    """How far the figures of an `ocr` Rendition have been read."""
+
+    read: int
+    values: int
+    failed: list[str] = Field(
+        default_factory=list, description="Figures to try again, as `<page>:<box>`."
+    )
+
+
 class RenditionDocument(BaseModel):
     doi: str
     rendition: Rendition
@@ -84,6 +99,33 @@ def _split_frontmatter(markdown: str) -> tuple[str, str]:
     return "", markdown
 
 
+def with_frontmatter(markdown: str, **values: Any) -> str:
+    """The Rendition with these frontmatter keys set at its end; None removes a key."""
+    frontmatter, body = _split_frontmatter(markdown)
+    lines = [
+        line
+        for line in frontmatter.strip("\n").split("\n")
+        if line and line.partition(":")[0] not in values
+    ]
+    lines += [f"{key}: {json.dumps(value)}" for key, value in values.items() if value is not None]
+    return "\n".join(["---", *lines, "---"]) + (body if frontmatter else f"\n{body}")
+
+
+def figures_read(markdown: str) -> FiguresRead | None:
+    """None when the figures were not read."""
+    frontmatter, _ = _split_frontmatter(markdown)
+    read = _FIGURES_READ_KEY.search(frontmatter)
+    if not read:
+        return None
+    values = _FIGURE_VALUES_KEY.search(frontmatter)
+    failed = _FIGURES_FAILED_KEY.search(frontmatter)
+    return FiguresRead(
+        read=int(read.group(1)),
+        values=int(values.group(1)) if values else 0,
+        failed=json.loads(failed.group(1)) if failed else [],
+    )
+
+
 def source_text(markdown: str) -> SourceText:
     frontmatter, body = _split_frontmatter(markdown)
     figure_values = _FIGURE_VALUES_KEY.search(frontmatter)
@@ -99,6 +141,11 @@ def _pdf_title(markdown: str) -> str | None:
     frontmatter, _ = _split_frontmatter(markdown)
     title = _TITLE_KEY.search(frontmatter)
     return json.loads(title.group(1)) if title else None
+
+
+def page_starts(markdown: str) -> list[tuple[int, int]]:
+    """Where each page's heading starts, and its number."""
+    return [(match.start(), int(match.group(1))) for match in _PAGE_HEADING.finditer(markdown)]
 
 
 def split_pages(markdown: str) -> list[Page]:

@@ -83,6 +83,8 @@ docker compose up -d --build --force-recreate darc-el-backend
 - `DELETE /documents/{doi}` deletes a Document's PDF, Renditions and Chunks, and its Document
   node unless Findings remain (Findings are kept).
 - `POST /extract/batch`, `GET /extract/status` turn PDFs (all, or chosen DOIs) into Markdown Renditions.
+- `POST /extract/figures`, `GET /extract/figures/status`, `POST /extract/figures/cancel` add the values
+  printed in figures to existing `ocr` Renditions (see [Figure values](#figure-values)).
 
 Property Analysis (see [Property Analysis](#property-analysis)):
 
@@ -256,7 +258,7 @@ says which Documents exist.
   its Chunks. Property Findings of past Analysis Runs are kept, and so is the Document node
   while they point to it; otherwise the node is deleted too.
 
-Only one Background Operation runs at a time: Text Extraction, Indexing, a pipeline or an Analysis Run.
+Only one Background Operation runs at a time: Text Extraction, reading figures, Indexing, a pipeline or an Analysis Run.
 Starting another, or deleting a Document or an Analysis Run meanwhile, answers 409.
 
 For PDFs with large content streams (huge vector figures), two pypdf limits are
@@ -589,14 +591,52 @@ Each file starts with YAML frontmatter (`source`, `method`, `page_count`, `title
 
 `text_version` marks a text whose hash is part of the identity of its Findings (see
 [Reuse](#analysis-runs-the-benchmark-and-the-pipeline-cli)); older files don't have it.
-`figure_values: N` is read, but not written yet: how many values read from figures the text holds.
-A run counts the Documents whose text has some.
+`figures_read`, `figure_values` and `figures_failed` are explained under [Figure values](#figure-values).
 
 - **Reruns skip** PDFs that already have a `.md` file unless `overwrite` is set, so
   an interrupted OCR run continues where it stopped.
 - **Files are written atomically**, so a crash never leaves a partial file behind.
 - **If the OCR server is unreachable**, the rest of the OCR files are marked failed
   without being attempted.
+
+### Figure values
+
+The OCR writes a chart as an image tag only. Unless switched off, an `ocr` Text Extraction then crops each
+tagged figure from the page (`dpi` 200) and asks OvisOCR3 twice: plain OCR, and, if that shows a number, its
+`chart_parsing` prompt. The values kept go into a block right after the tag:
+
+```
+<figure-values>
+Chart title: Overpotential of different catalysts
+- Ni(OH)2: 222.7
+- Co3O4: 239.7
+</figure-values>
+```
+
+Chart parsing invents values and reads axis ticks as data, so
+([`figures.py`](src/darc-el/text_extraction/figures.py)):
+
+- a number is kept only if the plain OCR text shows it on its own (not in a formula, range, label or scale
+  bar), and at least as often as chart parsing uses it;
+- numbers in a series of three or more, evenly spaced or each ten times the last, are ticks, and so is 0; a
+  figure whose answer uses one keeps nothing;
+- if fewer than half of a figure's values are printed, only those printed with their unit are kept;
+- a unit that isn't printed next to the number is left out.
+
+A figure's answer is limited to 4,096 tokens (or the OCR model's `max_tokens`, if lower); one that is cut off
+gives no values and is not asked again.
+
+This confirms the number, not its label or what it measures: in a sample, 4 of 28 values had a wrong label. The title is often the model's own wording.
+
+The frontmatter gets `figures_read` (figures read), `figure_values` (values kept; above 0, runs count the
+Document as having figure values) and, when images could not be read, `figures_failed`. Removing the blocks
+gives back the earlier text. No Chunk cutter cuts a block. Evidence found only in a block is Verified and
+marked `from_figure` (CSV column `evidence_from_figure`).
+
+Existing Renditions get them from "Read figures" (`POST /extract/figures`, the Documents page, or
+`extract_cli.py --figures-only`). It skips Documents already done, retries failed images, and writes a Document
+only when all its figures are done, so it can be cancelled and continued. Afterwards the text has another
+hash and its Chunks are Stale. It takes about 6 s per figure.
 
 ### Via the API
 
@@ -622,9 +662,11 @@ cd darc-el-backend
 python src/extract_cli.py --source ../data --out ../extracted --method pypdf
 python src/extract_cli.py --source ../data --out ../extracted --method ocr \
   --ocr-base-url http://localhost:8200      # OCR container's host port
+python src/extract_cli.py --figures-only --ocr-base-url http://localhost:8200
 ```
 
-`--method` accepts `pypdf`, `ocr` or `both`. Add `--overwrite` to re-extract. Once the
+`--method` accepts `pypdf`, `ocr` or `both`. Add `--overwrite` to re-extract, `--dois` to
+choose Documents and `--no-figures` to skip [figure values](#figure-values). Once the
 package is installed, the same command is available as `extract-pdfs`
 (and `analyze_cli.py` as `analyze`).
 
@@ -895,7 +937,8 @@ Options that matter:
   column for each recorded Model Parameter: `temperature`, `max_tokens`, `top_p`,
   `reasoning_effort`, `seed`, `presence_penalty`, `top_k` and `use_json_schema`, with a dash for
   "not sent" and an empty cell for "not recorded", and also `settings` and `figure_documents`: in
-  how many of the run's Documents the text held values read from figures.
+  how many of the run's Documents the text held values read from figures. `evidence_from_figure`
+  tells whether a quote was found only among such values.
 
 The pipeline skips work that already exists at every stage. If the OCR container is not
 running, OCR extraction fails fast with the command to start it, the runs for Documents

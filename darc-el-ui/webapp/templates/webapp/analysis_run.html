@@ -50,7 +50,7 @@
         · <a href="?property={{ key }}" class="{% if property_filter == key %}active{% endif %}">{{ label }}</a>
         {% endfor %}
     </p>
-    <p class="note">✓ the evidence quote was found word for word in the paper; ✗ it was not (the value may be invented or the quote paraphrased).</p>
+    <p class="note">✓ the evidence quote was found word for word in the paper; ✗ it was not (the value may be invented or the quote paraphrased). “From figure”: it was found only among the values a model read from a figure.</p>
     {% if findings %}
     <div class="table-wrap">
         <table class="data-table">
@@ -72,6 +72,7 @@
                                 <span class="{% if value.evidence.verified %}success{% else %}error{% endif %}">{% if value.evidence.verified %}✓{% else %}✗{% endif %}</span>
                                 {% if value.evidence.page %}p{{ value.evidence.page }}{% endif %}
                                 “{{ value.evidence.quote }}”
+                                {% if value.evidence.from_figure %}<span class="status-badge status-warn" title="Found only among the values read from a figure">from figure</span>{% endif %}
                             </blockquote>
                         </div>
                         {% endfor %}
@@ -82,6 +83,7 @@
                                 <span class="{% if finding.statement.evidence.verified %}success{% else %}error{% endif %}">{% if finding.statement.evidence.verified %}✓{% else %}✗{% endif %}</span>
                                 {% if finding.statement.evidence.page %}p{{ finding.statement.evidence.page }}{% endif %}
                                 “{{ finding.statement.evidence.quote }}”
+                                {% if finding.statement.evidence.from_figure %}<span class="status-badge status-warn" title="Found only among the values read from a figure">from figure</span>{% endif %}
                             </blockquote>
                         </div>
                         {% endif %}

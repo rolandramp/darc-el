@@ -128,6 +128,7 @@
                 <label {% if ocr_unavailable %}title="{{ ocr_unavailable }}"{% endif %}>
                     <input type="checkbox" name="extract" value="ocr" {% if ocr_unavailable %}disabled{% endif %}> OCR (slow)
                 </label>
+                <label><input type="checkbox" name="skip_figures"> With OCR: don't read the values printed in figures</label>
             </fieldset>
         </div>
         <div class="form-actions">
@@ -140,7 +141,7 @@
 <section class="card spaced">
     <div class="title-row">
         <span>Jobs</span>
-        <span class="pill">GET /extract/status · GET /renditions/index/status</span>
+        <span class="pill">GET /extract/status · GET /extract/figures/status · GET /renditions/index/status</span>
     </div>
     <div class="kv-list">
         <div class="kv-item">
@@ -151,13 +152,26 @@
             </span>
         </div>
         <div class="kv-item">
+            <span class="kv-key">Reading figures</span>
+            <span class="kv-value">
+                <span class="status-badge {% if figures_status.state == 'completed' %}status-ok{% elif figures_status.state == 'failed' %}status-fail{% else %}status-warn{% endif %}">{{ figures_status.state|default:"unknown" }}</span>
+                {% if figures_status.state == 'running' %}{{ figures_status.done }} / {{ figures_status.total|default:"?" }}{% if figures_status.current %} · {{ figures_status.current }}{% endif %}
+                <form method="post" class="inline-form">
+                    {% csrf_token %}
+                    <input type="hidden" name="action" value="cancel_figures">
+                    <button class="btn btn-small" type="submit">Cancel</button>
+                </form>
+                {% else %}{{ figures_status.message }}{% endif %}
+            </span>
+        </div>
+        <div class="kv-item">
             <span class="kv-key">Indexing</span>
             <span class="kv-value">
                 <span class="status-badge {% if index_status.state == 'completed' %}status-ok{% elif index_status.state == 'failed' %}status-fail{% else %}status-warn{% endif %}">{{ index_status.state|default:"unknown" }}</span>
                 {% if index_status.state == 'running' %}{{ index_status.rendition }}{% if index_status.chunk_version %} ({{ index_status.chunk_version }}){% endif %}: {{ index_status.done }} / {{ index_status.total|default:"?" }}{% if index_status.current %} · {{ index_status.current }}{% endif %}{% else %}{{ index_status.message }}{% endif %}
             </span>
         </div>
-        {% if busy and busy != 'Text Extraction' and busy != 'Indexing' %}
+        {% if busy and busy != 'Text Extraction' and busy != 'Reading figures' and busy != 'Indexing' %}
         <div class="kv-item"><span class="kv-key">Busy</span><span class="kv-value">{{ busy }} is running (see Analysis).</span></div>
         {% endif %}
     </div>
@@ -187,7 +201,19 @@
             </button>
         </form>
         {% endfor %}
+        <form method="post" class="inline-form"
+              onsubmit="return confirm('Read the figures of {{ to_read_figures }} OCR Renditions? This takes about 6 s per figure, and their Chunks are Stale afterwards.');">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="figures_pending">
+            <button class="btn" type="submit" {% if figures_blocked or not to_read_figures %}disabled{% endif %}
+                title="{% if figures_blocked %}{{ figures_blocked }}{% else %}Adds the values printed in figures to OCR Renditions without them, and retries images that failed{% endif %}">
+                Read figures for {{ to_read_figures }} Documents
+            </button>
+        </form>
     </div>
+    <p>
+        <label><input type="checkbox" id="skip-figures" name="skip_figures" form="extract-pending-ocr"> Don't read figures with the OCR Text Extractions started on this page</label>
+    </p>
     <p class="note">
         OCR uses the default OCR model{% if ocr_parameters.model %}, {{ ocr_parameters.model }}{% endif %}.
         {% if ocr_parameters.error %}<span class="error">OCR model parameters unavailable: {{ ocr_parameters.error }}</span>{% endif %}
@@ -195,7 +221,7 @@
     {% include "webapp/_parameter_overrides.html" with id="ocr-parameters" form_id="extract-pending-ocr" fields=ocr_parameters.fields note="Prefilled from the OCR model's registry values; only the values you change are sent, with every OCR Text Extraction started on this page." %}
 </section>
 <script>
-    // The OCR Model parameters belong to the "Extract OCR" form; a Document's own OCR Extract
+    // The OCR Model parameters and the figures switch belong to the "Extract OCR" form; a Document's own OCR Extract
     // form gets a copy of them when it is sent. Without this script that form sends none and
     // the registry values are used.
     document.addEventListener("submit", (event) => {
@@ -211,6 +237,14 @@
             copy.dataset.copied = "";
             form.appendChild(copy);
         });
+        if (document.getElementById("skip-figures").checked) {
+            const skip = document.createElement("input");
+            skip.type = "hidden";
+            skip.name = "skip_figures";
+            skip.value = "on";
+            skip.dataset.copied = "";
+            form.appendChild(skip);
+        }
     });
 </script>
 
@@ -329,6 +363,23 @@
                                 <button class="btn btn-small" type="submit" {% if cell.index_blocked %}disabled title="{{ cell.index_blocked }}"{% endif %}>{% if cell.reindex %}Re-index{% else %}Index{% endif %}</button>
                             </form>
                         </div>
+                        {% if cell.key == 'ocr' and cell.extraction.state == 'exists' %}
+                        <div class="rendition-line">
+                            <span class="muted">Figures</span>
+                            {% with figures=cell.extraction.figures %}
+                            <span class="status-badge {% if figures and not figures.failed %}status-ok{% else %}status-warn{% endif %}">{% if figures %}{{ figures.values }} values from {{ figures.read }} figures{% if figures.failed %}, {{ figures.failed|length }} failed{% endif %}{% else %}not read{% endif %}</span>
+                            {% if not figures or figures.failed %}
+                            <form method="post" class="inline-form"
+                                  onsubmit="return confirm('Read the figures of {{ row.doi|escapejs }}? Its OCR Chunks are Stale afterwards.');">
+                                {% csrf_token %}
+                                <input type="hidden" name="action" value="figures">
+                                <input type="hidden" name="doi" value="{{ row.doi }}">
+                                <button class="btn btn-small" type="submit" {% if figures_blocked %}disabled title="{{ figures_blocked }}"{% endif %}>Read figures</button>
+                            </form>
+                            {% endif %}
+                            {% endwith %}
+                        </div>
+                        {% endif %}
                         {% if cell.chunk_sets %}
                         <details class="chunk-sets">
                             <summary>Chunk sets ({{ cell.chunk_sets|length }})</summary>

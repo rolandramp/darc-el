@@ -291,6 +291,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="OCR server URL, e.g. http://localhost:8200. Without it the URL comes from "
         "--llm-config-path.",
     )
+    pipeline.add_argument(
+        "--no-figures",
+        action="store_true",
+        help="Don't read the values printed in figures during OCR",
+    )
     pipeline.add_argument("--overwrite-extraction", action="store_true")
     pipeline.add_argument("--overwrite-index", action="store_true")
     pipeline.add_argument(
@@ -622,6 +627,7 @@ def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
             dois=_split(args.dois) or None,
             model=args.model,
             chunking=args.chunking,
+            read_figures=not args.no_figures,
             overwrite_extraction=args.overwrite_extraction,
             overwrite_index=args.overwrite_index,
             overwrite_findings=args.overwrite_findings,

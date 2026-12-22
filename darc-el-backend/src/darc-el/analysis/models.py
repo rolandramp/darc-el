@@ -93,6 +93,13 @@ class Evidence(BaseModel):
     verified: bool = Field(
         default=False, description="The quote was found verbatim in the text the model was shown."
     )
+    from_figure: bool = Field(
+        default=False,
+        description=(
+            "Verified, but only among the values read from a figure: a model read that text from "
+            "the image."
+        ),
+    )
 
 
 class PropertyValue(BaseModel):

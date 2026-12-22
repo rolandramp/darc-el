@@ -27,17 +27,28 @@ from .documents import (
     indexing_status,
     pdf_page_count,
 )
+from .figures import (
+    FigureReading,
+    FigureValue,
+    figure_block,
+    figure_block_spans,
+    without_figure_blocks,
+)
 from .records import ChunkRecords, IndexingRecord, TextExtractionOutcome, TextExtractionOutcomes
 from .renditions import (
     TEXT_VERSION,
+    FiguresRead,
     Page,
     RenditionDocument,
     RenditionStore,
     SourceText,
     cut_back_matter,
+    figures_read,
     fingerprint,
+    page_starts,
     rendition_file,
     split_pages,
+    with_frontmatter,
 )
 
 __all__ = [
@@ -50,6 +61,9 @@ __all__ = [
     "DocumentList",
     "DuplicateDocument",
     "ExtractionStatus",
+    "FigureReading",
+    "FigureValue",
+    "FiguresRead",
     "IndexingRecord",
     "IndexingStatus",
     "Page",
@@ -63,11 +77,17 @@ __all__ = [
     "cut_back_matter",
     "document_pdfs",
     "extraction_status",
+    "figure_block",
+    "figure_block_spans",
+    "figures_read",
     "file_stem_for_doi",
     "fingerprint",
     "folder_inside",
     "indexing_status",
+    "page_starts",
     "pdf_page_count",
     "rendition_file",
     "split_pages",
+    "with_frontmatter",
+    "without_figure_blocks",
 ]

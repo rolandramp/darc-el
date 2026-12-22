@@ -7,12 +7,14 @@ Operation; its HTTP routes are in `text_extraction.routes`.
 
 from __future__ import annotations
 
+from .figure_operation import FIGURES_KIND, FigureReadingRequest, start_figures
 from .markdown import MarkdownExtractionService, ProgressCallback, StopExtraction
 from .models import (
     BatchExtractionReport,
     BatchExtractionRequest,
     ExtractedPage,
     ExtractionMethod,
+    FigureCounts,
     FileOutcome,
 )
 from .ocr import (
@@ -38,6 +40,7 @@ from .pdf_pages import (
 __all__ = [
     "DEFAULT_PDF_STREAM_PARSING_MAX_TOKENS",
     "DEFAULT_PDF_ZLIB_MAX_OUTPUT_LENGTH",
+    "FIGURES_KIND",
     "KIND",
     "PDF_STREAM_PARSING_MAX_TOKENS_ENV",
     "PDF_ZLIB_MAX_OUTPUT_LENGTH_ENV",
@@ -47,6 +50,8 @@ __all__ = [
     "ExtractedPage",
     "ExtractionMethod",
     "ExtractionWorkspace",
+    "FigureCounts",
+    "FigureReadingRequest",
     "FileOutcome",
     "MarkdownExtractionService",
     "OcrDocumentResult",
@@ -67,4 +72,5 @@ __all__ = [
     "pdf_zlib_max_output_length",
     "read_pdf_pages",
     "start",
+    "start_figures",
 ]

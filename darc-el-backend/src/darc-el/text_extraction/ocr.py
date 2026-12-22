@@ -14,15 +14,20 @@ import math
 import re
 from typing import Any, ClassVar
 
+from corpus import FigureReading
 from infra.completion_text import extract_completion_text, extract_finish_reason
 from pydantic import BaseModel, ConfigDict, Field
 
-from .ocr_prompts import prompt_for_mode
+from .figures import has_numbers, read_chart
+from .ocr_prompts import CHART_PARSING_PROMPT, PLAIN_OCR_PROMPT, prompt_for_mode
 from .ocr_request import OcrDocumentResult, OcrMode, OcrPageResult
 
 # Qwen3.5 vision encoder: 16px patches, 2x2 spatial merge.
 PATCH_SIZE = 16
 SPATIAL_MERGE_SIZE = 2
+
+# Enough for the longest figure; an answer that goes on is one that repeats itself.
+FIGURE_MAX_TOKENS = 4096
 
 PDF_CONTENT_TYPES = {"application/pdf"}
 IMAGE_CONTENT_TYPES = {
@@ -147,6 +152,10 @@ class OcrService(BaseModel):
             "request_timeout": self.request_timeout,
         }
 
+    def figure_parameters(self) -> dict[str, Any]:
+        """The same for the calls about a figure, whose answers are short."""
+        return {**self.model_parameters(), "max_tokens": min(self.max_tokens, FIGURE_MAX_TOKENS)}
+
     def ocr_document(
         self,
         file_name: str,
@@ -192,6 +201,50 @@ class OcrService(BaseModel):
             text="\n\n".join(page.text for page in results if page.text),
         )
 
+    # -- figures --------------------------------------------------------
+
+    def crop_figures(
+        self, data: bytes, page_number: int, boxes: list[tuple[int, int, int, int]]
+    ) -> list[bytes]:
+        """The images in these boxes (left, top, right, bottom, from 0 to 1000) of a PDF page."""
+        import pypdfium2 as pdfium
+
+        document = pdfium.PdfDocument(data)
+        try:
+            page = document[page_number - 1].render(scale=self.dpi / 72.0).to_pil().convert("RGB")
+        finally:
+            document.close()
+        return [
+            self._encode_image(
+                page.crop(
+                    (
+                        page.width * left // 1000,
+                        page.height * top // 1000,
+                        math.ceil(page.width * right / 1000),
+                        math.ceil(page.height * bottom / 1000),
+                    )
+                )
+            )[0]
+            for left, top, right, bottom in boxes
+        ]
+
+    def read_figure(self, png_bytes: bytes) -> FigureReading:
+        """The values printed in a figure. Chart parsing is only asked for when plain OCR shows a
+        number, since no value could be kept otherwise."""
+        client = self._resolve_client()
+        plain = self._figure_answer(client, png_bytes, PLAIN_OCR_PROMPT)
+        if not has_numbers(plain):
+            return FigureReading()
+        return read_chart(self._figure_answer(client, png_bytes, CHART_PARSING_PROMPT), plain)
+
+    def _figure_answer(self, client: Any, png_bytes: bytes, prompt: str) -> str:
+        """The answer, or "" for one that was cut off."""
+        max_tokens = self.figure_parameters()["max_tokens"]
+        completion = self._request_page(client, png_bytes, prompt, max_tokens)
+        if extract_finish_reason(completion) == "length":
+            return ""
+        return extract_completion_text(completion)
+
     # -- client ---------------------------------------------------------
 
     def _resolve_client(self) -> Any:
@@ -208,7 +261,9 @@ class OcrService(BaseModel):
                 f"Could not build an OCR client for {self.model_name}: {exc}"
             ) from exc
 
-    def _request_page(self, client: Any, png_bytes: bytes, prompt: str) -> Any:
+    def _request_page(
+        self, client: Any, png_bytes: bytes, prompt: str, max_tokens: int | None = None
+    ) -> Any:
         data_uri = "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
         return client.chat.completions.create(
             model=self.model_name,
@@ -222,7 +277,7 @@ class OcrService(BaseModel):
                     ],
                 }
             ],
-            max_tokens=self.max_tokens,
+            max_tokens=max_tokens or self.max_tokens,
             temperature=self.temperature,
             timeout=self.request_timeout,
             extra_body={"chat_template_kwargs": {"enable_thinking": False}},

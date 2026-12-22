@@ -31,6 +31,7 @@ from infra.llm import ReasoningEffort
 from pydantic import BaseModel, Field
 from text_extraction import (
     ExtractionMethod,
+    FigureCounts,
     FileOutcome,
     MarkdownExtractionService,
     describe_ocr_unavailable,
@@ -105,6 +106,10 @@ class PipelineRequest(BaseModel):
     chunking: str | None = Field(
         default=None,
         description=f"{CHUNKING_FIELD} Used by Indexing and the Retrieval Method only.",
+    )
+    read_figures: bool = Field(
+        default=True,
+        description="OCR only: also read the values printed in figures of the PDFs extracted now.",
     )
     overwrite_extraction: bool = False
     overwrite_index: bool = False
@@ -283,6 +288,7 @@ class Pipeline:
             overwrite=request.overwrite_extraction,
             on_progress=events.on_extraction,
             trace_session=report.id,  # the pipeline's OCR Traces share its Session
+            read_figures=request.read_figures,
         )
         # The Document page reads failures from the merged report.
         extractor.write_report(output, result)
@@ -292,6 +298,8 @@ class Pipeline:
             f"{counts['written']} written, {counts['skipped']} already there, "
             f"{counts['failed']} failed."
         )
+        if figures := FigureCounts.total(result.outcomes):
+            message += f" Figures: {figures.describe()}."
         if any(o.method is ExtractionMethod.OCR for o in failed):
             first = next(o for o in failed if o.method is ExtractionMethod.OCR)
             message += " OCR: " + describe_ocr_unavailable(Exception(first.error or ""))

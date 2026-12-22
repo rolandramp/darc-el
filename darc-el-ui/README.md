@@ -65,7 +65,9 @@ for one Document or for every Document that needs it, and deletes Documents
 `request_timeout`) is prefilled from the default OCR model (`GET /llm/registry`); only the values
 changed from the prefill are sent with an OCR Text Extraction. They belong to the "Extract OCR"
 form; a little JavaScript copies them into a single Document's OCR Extract, which without it
-uses the registry values. Re-extracting, re-indexing and deleting ask for confirmation.
+uses the registry values. The same goes for the box that leaves figures unread. **Read figures**
+(`POST /extract/figures`, for one Document or all that need it, with Cancel) adds the values printed in
+figures to existing OCR Renditions; each shows how many it has. Re-extracting, re-indexing and deleting ask for confirmation.
 A **Chunk version** select (`GET /chunk-versions`, kept in `?chunking=`) picks the version that
 Indexing uses; the Indexing states, the counts and "Index … that need it" are about that version.
 Each Rendition also lists every Chunk set it has, with its state and Chunk count.

@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 from vocabulary import Rendition
 
 from .records import ChunkRecords, IndexingRecord, TextExtractionOutcome, TextExtractionOutcomes
-from .renditions import RenditionStore, fingerprint
+from .renditions import FiguresRead, RenditionStore, figures_read, fingerprint
 
 EXTRACTION_SOURCE_ROOT_ENV = "EXTRACTION_SOURCE_ROOT"
 EXTRACTION_OUTPUT_ROOT_ENV = "EXTRACTION_OUTPUT_ROOT"
@@ -54,6 +54,10 @@ class ExtractionStatus(BaseModel):
     error: str | None = Field(
         default=None,
         description="Error of the last attempt, when it failed (also set when an older file survived).",
+    )
+    figures: FiguresRead | None = Field(
+        default=None,
+        description="ocr only: the figures read into the Rendition; null when they were not read.",
     )
 
 
@@ -265,10 +269,13 @@ class CorpusService:
                     sets = records.get((doi, rendition), {})
                     indexing = indexing_status(markdown, sets.get(default))
                     others = other_chunk_sets(markdown, sets, default)
+                extraction = extraction_status(
+                    markdown, last_outcomes.get((pdf.name, rendition.value))
+                )
+                if rendition is Rendition.OCR and extraction.state == "exists":
+                    extraction.figures = figures_read(markdown.read_text(encoding="utf-8"))
                 renditions[rendition.value] = RenditionStatus(
-                    extraction=extraction_status(
-                        markdown, last_outcomes.get((pdf.name, rendition.value))
-                    ),
+                    extraction=extraction,
                     indexing=indexing,
                     other_chunk_sets=others,
                 )

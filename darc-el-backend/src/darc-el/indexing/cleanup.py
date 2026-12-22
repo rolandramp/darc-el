@@ -1,7 +1,7 @@
 """The `cleanup` option of a Chunk version: lines repeated on the pages' edges, and references that
 the shared back matter cut (`corpus.cut_back_matter`) didn't find, are left out before cutting.
 
-It keeps what it is not sure about. Tables, captions, images and panel labels always stay, and so
+It keeps what it is not sure about. Tables, captions, images, values read from figures and panel labels always stay, and so
 does everything before the references. Raise `CLEANUP_REVISION` when a change alters its result.
 """
 
@@ -12,7 +12,7 @@ from collections import defaultdict
 from itertools import chain, takewhile
 from typing import NamedTuple
 
-from corpus import Page
+from corpus import Page, figure_block_spans
 
 from .chunks import is_caption, table_spans
 
@@ -38,16 +38,16 @@ class _Line(NamedTuple):
 
 def _edges(text: str) -> list[list[_Line]]:
     """The lines at the top and at the bottom of a page, from the edge inwards, that could be a
-    header or footer: no further than a table or caption."""
+    header or footer: no further than a table, a caption or values read from a figure."""
     lines: list[tuple[_Line, bool]] = []
-    tables = table_spans(text)
+    kept = table_spans(text) + figure_block_spans(text)
     position = 0
     for number, line in enumerate(text.split("\n")):
         end = position + len(line)
         if content := line.strip():
             key = " ".join(_DIGITS.sub("0", content).split())
-            in_table = any(start < end and position < stop for start, stop in tables)
-            lines.append((_Line(number, content, key), in_table or is_caption(content)))
+            is_kept = any(start < end and position < stop for start, stop in kept)
+            lines.append((_Line(number, content, key), is_kept or is_caption(content)))
         position = end + 1
     return [
         [line for line, _ in takewhile(lambda item: not item[1], edge)]
@@ -140,7 +140,7 @@ def _references_start(text: str) -> int | None:
     """Where the numbered entries that run up to the end of the text start. The run is followed
     backwards, and ends before a table, a caption or a text too long for an entry."""
     entries = _entries(text)
-    barriers = [start for start, _ in table_spans(text)]
+    barriers = [start for start, _ in table_spans(text) + figure_block_spans(text)]
     barriers += [line.start() for line in re.finditer(r"^.+$", text, re.M) if is_caption(line[0])]
 
     def adjoins(entry: _Entry, end: int) -> bool:

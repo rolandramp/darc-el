@@ -52,6 +52,11 @@ class RepeatedLinesTest(unittest.TestCase):
         pages = [f"Running title\n\n{body}" for body in BODIES[:2]]
         self.assertEqual(cleaned(*pages, *BODIES[2:])[1], pages[0])
 
+    def test_figure_values_repeated_on_every_page_stay(self):
+        block = "<figure-values>\nChart title: LSV curves\n- Platinum: 31\n</figure-values>"
+        pages = [f"{block}\n\n{body}" for body in BODIES]
+        self.assertEqual(cleaned(*pages), dict(enumerate(pages, 1)))
+
     def test_the_same_line_in_the_middle_of_a_page_stays(self):
         middle = "\n".join(f"Line {word} here." for word in "abcdefgh")
         page = f"Running title\n{middle}\nRunning title\n{middle.upper()}\nRunning title"

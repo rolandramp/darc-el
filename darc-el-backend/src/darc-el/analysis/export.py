@@ -38,6 +38,7 @@ CSV_COLUMNS = (
     "statement",
     "page",
     "evidence_verified",
+    "evidence_from_figure",
     "evidence",
     "pages_asked",
     "pages_failed",
@@ -89,6 +90,7 @@ def finding_rows(run: AnalysisRun, finding: StoredFinding) -> list[dict[str, obj
             "conditions": value.conditions,
             "page": value.evidence.page,
             "evidence_verified": value.evidence.verified,
+            "evidence_from_figure": value.evidence.from_figure,
             "evidence": value.evidence.quote,
         }
         for value in finding.values
@@ -100,6 +102,7 @@ def finding_rows(run: AnalysisRun, finding: StoredFinding) -> list[dict[str, obj
                 "statement": finding.statement.text,
                 "page": finding.statement.evidence.page,
                 "evidence_verified": finding.statement.evidence.verified,
+                "evidence_from_figure": finding.statement.evidence.from_figure,
                 "evidence": finding.statement.evidence.quote,
             }
         )

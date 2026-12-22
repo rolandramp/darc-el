@@ -116,6 +116,24 @@ class AnalysisPageTest(SimpleTestCase):
         target.start()
         self.addCleanup(target.stop)
 
+    def test_the_pipeline_can_skip_the_figures(self):
+        self.backend()
+        self.assertContains(self.client.get(reverse("analysis")), 'name="skip_figures"')
+        for data in ({}, {"skip_figures": "on"}):
+            self.client.post(reverse("analysis"), {"action": "start_pipeline", **data})
+        bodies = [body for m, path, body in self.calls if (m, path) == ("POST", "/pipeline")]
+        self.assertEqual([body["read_figures"] for body in bodies], [True, False])
+
+    def test_evidence_from_a_figure_is_marked(self):
+        for from_figure, count in ((True, 1), (False, 0)):
+            value = FINDING["values"][0]
+            evidence = {**value["evidence"], "from_figure": from_figure}
+            finding = {**FINDING, "values": [{**value, "evidence": evidence}]}
+            path = ("GET", "/analysis/runs/run1/findings")
+            self.backend({path: (200, {"run": RUN, "findings": [finding], "count": 1})})
+            response = self.client.get(reverse("analysis_run", args=["run1"]))
+            self.assertContains(response, '<span class="status-badge status-warn"', count=count)
+
     def test_page_lists_runs(self):
         self.backend()
         response = self.client.get(reverse("analysis"))
@@ -652,6 +670,63 @@ class DocumentPageTest(SimpleTestCase):
             self.posted("POST", "/extract/batch"),
             [{"dois": [DOI_A, DOI_B], "methods": ["ocr"], "overwrite": False}],
         )
+
+    def test_an_ocr_extraction_can_skip_the_figures_and_pypdf_never_mentions_them(self):
+        self.backend()
+        for rendition in ("ocr", "pypdf"):
+            data = {"doi": DOI_A, "rendition": rendition, "skip_figures": "on"}
+            self.client.post(reverse("document"), {"action": "extract", **data})
+        skipped, pypdf = self.posted("POST", "/extract/batch")
+        self.assertIs(skipped["read_figures"], False)
+        self.assertNotIn("read_figures", pypdf)
+
+    def figures_backend(self, overrides=None):
+        """DOI_A has figures with a failed image; DOI_B is done; a third was never read."""
+        documents = []
+        for doi, figures in (
+            (DOI_A, {"read": 7, "values": 12, "failed": ["2:1_2_3_4"]}),
+            (DOI_B, {"read": 5, "values": 0, "failed": []}),
+            ("10.1000/unread", None),
+        ):
+            document = corpus_document(doi, ocr=("exists", "indexed"))
+            document["renditions"]["ocr"]["extraction"]["figures"] = figures
+            documents.append(document)
+        listing = {"documents": documents, "count": 3, "index_error": None}
+        self.backend(
+            {
+                ("GET", "/documents"): (200, listing),
+                ("GET", "/extract/figures/status"): (200, {"state": "idle", "message": "None."}),
+                ("POST", "/extract/figures"): (202, {"status": "started"}),
+                ("POST", "/extract/figures/cancel"): (200, {"status": "cancelling"}),
+                **(overrides or {}),
+            }
+        )
+
+    def test_shows_how_far_the_figures_are_read(self):
+        self.figures_backend()
+        response = self.client.get(reverse("document"))
+        self.assertContains(response, "12 values from 7 figures, 1 failed")
+        self.assertContains(response, "0 values from 5 figures")
+        self.assertContains(response, "Read figures for 2 Documents")
+
+    def test_reads_the_figures_of_one_document_or_of_all_that_need_it(self):
+        self.figures_backend()
+        self.client.post(reverse("document"), {"action": "figures", "doi": DOI_A})
+        self.client.post(reverse("document"), {"action": "figures_pending"})
+        self.assertEqual(
+            self.posted("POST", "/extract/figures"),
+            [{"dois": [DOI_A]}, {"dois": [DOI_A, "10.1000/unread"]}],
+        )
+
+    def test_reading_figures_can_be_cancelled(self):
+        running = {"state": "running", "done": 1, "total": 3, "current": "x, figure 2 of 9"}
+        self.figures_backend({("GET", "/extract/figures/status"): (200, running)})
+        response = self.client.get(reverse("document"))
+        self.assertContains(response, "x, figure 2 of 9")
+        self.assertContains(response, "Reading figures is running")
+        self.assertContains(response, 'value="cancel_figures"')
+        self.client.post(reverse("document"), {"action": "cancel_figures"})
+        self.assertEqual(len(self.posted("POST", "/extract/figures/cancel")), 1)
 
     def ocr_registry(self):
         registry = {**REGISTRY, "default_ocr_model": "local-ocr"}

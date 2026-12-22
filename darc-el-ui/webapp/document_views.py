@@ -3,7 +3,7 @@
 A Document is a PDF in the backend's data folder, named after its DOI. For each
 Rendition (pypdf, OCR) the page shows whether Text Extraction wrote it and whether
 it is indexed, and lets the user upload PDFs, delete Documents and start Text
-Extraction or Indexing, one Document at a time or for every Document that needs it.
+Extraction, reading figures or Indexing, one Document at a time or for every Document that needs it.
 The page is about one Chunk version, the default or the one picked in ?chunking=: Indexing
 starts with it, and the Indexing states and counts are its. Every Chunk set kept is listed too.
 It also counts, per Rendition, the Documents extracted and indexed, and lists the
@@ -37,6 +37,7 @@ RENDITION_LABELS = dict(RENDITIONS)
 # Jobs that keep each other out: while one runs, the page offers no new work.
 JOBS = [
     ("/extract/status", "Text Extraction"),
+    ("/extract/figures/status", "Reading figures"),
     ("/renditions/index/status", "Indexing"),
     ("/pipeline/status", "A pipeline"),
     ("/analysis/status", "An Analysis Run"),
@@ -92,6 +93,8 @@ def _upload(request) -> None:
         messages.error(request, "Choose at least one PDF to upload.")
         return
     data: dict[str, Any] = {"extract": request.POST.getlist("extract")}
+    if "skip_figures" in request.POST:
+        data["read_figures"] = "false"
     doi = str(request.POST.get("doi", "")).strip()
     if doi:
         data["doi"] = doi
@@ -206,6 +209,42 @@ def _start_extraction(
         )
 
 
+def _start_figures(request, dois: list[str]) -> None:
+    _, error = _call("POST", "/extract/figures", json={"dois": dois})
+    if error:
+        messages.error(request, error)
+    else:
+        messages.success(request, f"Reading figures started for {len(dois)} Document(s).")
+
+
+def _cancel_figures(request) -> None:
+    _, error = _call("POST", "/extract/figures/cancel")
+    if error:
+        messages.error(request, error)
+    else:
+        messages.success(
+            request, "Reading figures stops after the current figure; finished Documents are kept."
+        )
+
+
+def _needs_figures(document: dict[str, Any]) -> bool:
+    """Whether its OCR Rendition has figures not read yet, or images that failed."""
+    extraction = document["renditions"]["ocr"]["extraction"]
+    figures = extraction.get("figures")
+    return extraction["state"] == "exists" and (figures is None or bool(figures["failed"]))
+
+
+def _start_pending_figures(request) -> None:
+    listing, error = _call("GET", "/documents")
+    dois = [d["doi"] for d in (listing or {}).get("documents", []) if _needs_figures(d)]
+    if error:
+        messages.error(request, error)
+    elif not dois:
+        messages.success(request, "The figures of every OCR Rendition are read.")
+    else:
+        _start_figures(request, dois)
+
+
 def _start_indexing(
     request, dois: list[str], rendition: str, overwrite: bool, chunking: str
 ) -> None:
@@ -307,7 +346,7 @@ def _handle_post(request, versions: dict[str, Any], chunking: str) -> None:
         return
     overwrite = request.POST.get("overwrite") == "1"
     doi = str(request.POST.get("doi", "")).strip()
-    # The OCR Model Parameters the user changed; pypdf has none.
+    # The OCR Model Parameters the user changed, and whether figures are read; pypdf has none.
     parameters: dict[str, Any] = {}
     if action in {"extract", "extract_pending"} and rendition == "ocr":
         try:
@@ -315,6 +354,8 @@ def _handle_post(request, versions: dict[str, Any], chunking: str) -> None:
         except ValueError as exc:
             messages.error(request, f"Text Extraction not started: {exc}")
             return
+        if "skip_figures" in request.POST:
+            parameters["read_figures"] = False
 
     if action in GROUND_TRUTH_ACTIONS:
         GROUND_TRUTH_ACTIONS[action](request)
@@ -322,6 +363,12 @@ def _handle_post(request, versions: dict[str, Any], chunking: str) -> None:
         _upload(request)
     elif action == "delete":
         delete_document(request)
+    elif action == "figures":
+        _start_figures(request, [doi])
+    elif action == "figures_pending":
+        _start_pending_figures(request)
+    elif action == "cancel_figures":
+        _cancel_figures(request)
     elif action == "extract":
         _start_extraction(request, [doi], rendition, overwrite, parameters)
     elif action == "index":
@@ -498,6 +545,9 @@ def document_page(request):
         "index_error": (listing or {}).get("index_error"),
         "extraction_status": statuses["Text Extraction"],
         "index_status": statuses["Indexing"],
+        "figures_status": statuses["Reading figures"],
+        "to_read_figures": sum(1 for document in documents if _needs_figures(document)),
+        "figures_blocked": (busy and f"{busy} is running") or _unavailable(health, "ocr"),
         "busy": busy,
         "ocr_unavailable": _unavailable(health, "ocr"),
         "ocr_parameters": ocr_parameters(),

@@ -297,5 +297,33 @@ class StructureInvariantsTest(unittest.TestCase):
         return re.sub(r"<table.*?</tr>|</table>", "", squeezed(text))
 
 
+class FigureValuesTest(unittest.TestCase):
+    """A block of values read from a figure is never cut, whatever its size."""
+
+    def test_both_cutters_keep_every_block_whole(self):
+        rng = random.Random(2)
+        for case in range(300):
+            parts, blocks = [], []
+            for n in range(rng.randint(1, 5)):
+                values = "\n".join(f"- Pt{n}. Co vs. RHE: {i}.5" for i in range(rng.randint(1, 40)))
+                blocks.append(f"<figure-values>\nChart title: T. {n}\n{values}\n</figure-values>")
+                parts += ["Some words. " * rng.randint(0, 60), blocks[-1]]
+            text = "\n\n".join([*parts, "The end."])
+            size, overlap = rng.randint(120, 1500), rng.choice((0, 40, 100))
+            for cutter in ("window", "structure"):
+                chunks = cut_page(text, version(cutter, size, overlap))
+                with self.subTest(case=case, cutter=cutter):
+                    for block in blocks:
+                        self.assertTrue(any(block in chunk for chunk in chunks))
+                    for chunk in chunks:
+                        self.assertEqual(
+                            chunk.count("<figure-values>"), chunk.count("</figure-values>")
+                        )
+                    # Nothing but a block makes a Chunk longer than the size.
+                    long = [chunk for chunk in chunks if len(chunk) > size]
+                    self.assertLessEqual(set(long), set(blocks))
+                    self.assertTrue(chunks[-1].endswith("."))
+
+
 if __name__ == "__main__":
     unittest.main()

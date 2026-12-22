@@ -22,7 +22,13 @@ from infra.background_operations import Launch, OperationInterface
 from infra.doi import normalize_doi
 
 from .markdown import MarkdownExtractionService, StopExtraction
-from .models import BatchExtractionReport, BatchExtractionRequest, ExtractionMethod, FileOutcome
+from .models import (
+    BatchExtractionReport,
+    BatchExtractionRequest,
+    ExtractionMethod,
+    FigureCounts,
+    FileOutcome,
+)
 from .outcomes import TextExtractionOutcomes
 
 KIND = "extraction"
@@ -86,7 +92,10 @@ def start(request: BatchExtractionRequest) -> Callable[[ExtractionWorkspace], La
         methods = [method.value for method in request.methods]
         # The effective OCR model and Model Parameters; recorded only when OCR runs.
         ocr_record = (
-            {"ocr": service.ocr_service.model_parameters()}
+            {
+                "ocr": service.ocr_service.model_parameters(),
+                "read_figures": request.read_figures,
+            }
             if ExtractionMethod.OCR in request.methods
             else {}
         )
@@ -181,6 +190,7 @@ def _extract(
             request.overwrite,
             on_progress,
             trace_session=operation_id,
+            read_figures=request.read_figures,
         )
     report = service.extract_files(
         pdfs,
@@ -189,6 +199,7 @@ def _extract(
         request.overwrite,
         on_progress,
         trace_session=operation_id,
+        read_figures=request.read_figures,
     )
     service.write_report(output_dir, report)
     return report
@@ -200,6 +211,9 @@ def _result(report: BatchExtractionReport, outcomes_path: Path, stopped: bool) -
         f"{summary['written']} written, {summary['skipped']} skipped, "
         f"{summary['failed']} failed. Full report: {outcomes_path}"
     )
+    figures = FigureCounts.total(report.outcomes)
+    if figures:
+        message += f". Figures: {figures.describe()}"
     if stopped:
         done = len(report.outcomes)
         return {

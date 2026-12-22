@@ -181,6 +181,7 @@ def pipeline_payload(post) -> dict[str, Any]:
         "renditions": post.getlist("renditions") or ["ocr"],
         "methods": post.getlist("methods") or ["prompted", "retrieval"],
         "properties": post.getlist("properties") or [key for key, _ in PROPERTIES],
+        "read_figures": "skip_figures" not in post,
         "overwrite_extraction": "overwrite_extraction" in post,
         "overwrite_index": "overwrite_index" in post,
         "overwrite_findings": "overwrite_findings" in post,

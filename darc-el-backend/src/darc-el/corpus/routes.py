@@ -1,8 +1,8 @@
 """HTTP routes of the Corpus: list, read and delete Documents, upload PDFs, the upload status.
 
 An upload can start Text Extraction, which is a slice above the Corpus. The route asks for it
-through `app.state.start_text_extraction(request, methods, dois)`, which the app's setup wires
-to Text Extraction, so the Corpus imports no other slice.
+through `app.state.start_text_extraction(request, methods, dois, read_figures)`, which the app's
+setup wires to Text Extraction, so the Corpus imports no other slice.
 """
 
 from __future__ import annotations
@@ -138,6 +138,9 @@ async def upload_documents(
     extract: list[Rendition] | None = Form(
         None, description="Text Extraction Methods to run after storing."
     ),
+    read_figures: bool = Form(
+        True, description="With `extract=ocr`: also read the values printed in figures."
+    ),
 ) -> dict[str, Any]:
     if not files:
         raise ValueError("At least one file is required")
@@ -178,7 +181,7 @@ async def upload_documents(
     if extract and stored:
         try:
             extraction = await request.app.state.start_text_extraction(
-                request, [method.value for method in extract], stored
+                request, [method.value for method in extract], stored, read_figures
             )
         except DOMAIN_ERRORS as exc:
             extraction = {"status": "not_started", "reason": getattr(exc, "detail", str(exc))}

@@ -1,7 +1,8 @@
 """Chunk cutting: the cutters that turn the text of one Rendition page into Chunks.
 
 `window` cuts overlapping character windows. `structure` cuts at headings, then between
-paragraphs, then between sentences, and joins the pieces up to the size. Its Chunks are slices of
+paragraphs, then between sentences, and joins the pieces up to the size. Neither cuts a block of
+values read from a figure, also when it is longer than the size. Its Chunks are slices of
 the page, except the later parts of a table cut by row, which repeat its header.
 """
 
@@ -13,23 +14,34 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Literal, NamedTuple
 
+from corpus import figure_block_spans
+
 
 def chunk_text(text: str, chunk_size: int, overlap: int) -> list[str]:
     """Overlapping character windows, used to cut Rendition pages into Chunks."""
     normalized = text.strip()
     if not normalized:
         return []
+    blocks = figure_block_spans(normalized)
     pieces: list[str] = []
     start = 0
     length = len(normalized)
     while start < length:
         end = min(length, start + chunk_size)
+        block = next((block for block in blocks if block[0] < end < block[1]), None)
+        before_block = block is not None and block[0] > start
+        if block:
+            end = block[0] if before_block else block[1]
         piece = normalized[start:end].strip()
         if piece:
             pieces.append(piece)
         if end >= length:
             break
+        if before_block:
+            start = end
+            continue
         start = max(end - overlap, start + 1)
+        start = next((after for first, after in blocks if first < start < after), start)
     return pieces
 
 
@@ -300,7 +312,10 @@ def _sentences(text: str, span: _Span, body: int) -> list[_Atom]:
     """The sentences of a paragraph. Headings before `body` are part of the first one."""
     atoms: list[_Atom] = []
     start = span.start
+    whole = figure_block_spans(text)
     for match in _SENTENCE_END.finditer(text, span.start, span.end):
+        if any(first < match.end() < after for first, after in whole):
+            continue
         if body < match.end() < span.end and _ends_sentence(text, span.start, match):
             atoms.append(_Atom(start, match.start("space"), span.start))
             start = match.end()

@@ -18,7 +18,7 @@ from vocabulary import AnalysisMethod, Property, Rendition
 
 from .asker import PropertyAsker
 from .methods import MethodBuilder
-from .models import PropertyFinding
+from .models import Evidence, PropertyFinding
 from .prompt_sets import PromptSetRepository
 from .prompted import PageOutcome
 from .runs import trace_metadata
@@ -145,6 +145,10 @@ def _number(value: float | None) -> str:
     return "?" if value is None else f"{value:g}"
 
 
+def _from_figure(evidence: Evidence) -> str:
+    return " (from a figure)" if evidence.from_figure else ""
+
+
 def format_trial(result: PromptTrialResult) -> str:
     """Plain-text report of a trial, for the CLI."""
     finding = result.finding
@@ -179,11 +183,12 @@ def format_trial(result: PromptTrialResult) -> str:
             f"{value.unit or ''} → {_number(value.normalized_value)}"
             f" | {value.material or '-'} | {value.conditions or '-'}"
         )
-        lines.append(f'      "{value.evidence.quote}"')
+        lines.append(f'      "{value.evidence.quote}"{_from_figure(value.evidence)}')
     if finding.statement:
         mark = "✓" if finding.statement.evidence.verified else "✗"
         lines.append(f"  {mark} p{finding.statement.evidence.page} {finding.statement.text}")
-        lines.append(f'      "{finding.statement.evidence.quote}"')
+        evidence = finding.statement.evidence
+        lines.append(f'      "{evidence.quote}"{_from_figure(evidence)}')
 
     expected = result.expected
     if expected is None:

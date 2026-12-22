@@ -18,6 +18,29 @@ class ExtractedPage(BaseModel):
     text: str = ""
 
 
+class FigureCounts(BaseModel):
+    """What reading the figures of one Rendition has given so far."""
+
+    read: int = Field(description="Figures read, with or without values.")
+    values: int = Field(description="Values kept.")
+    failed: int = Field(description="Figures that could not be read; reading again retries them.")
+
+    def describe(self) -> str:
+        text = f"{self.values} values from {self.read} figures"
+        return f"{text}, {self.failed} failed" if self.failed else text
+
+    @classmethod
+    def total(cls, outcomes: list[FileOutcome]) -> FigureCounts | None:
+        """Of the Renditions written; None when they have no figures or none were to be read."""
+        counts = [o.figures for o in outcomes if o.status == "written" and o.figures]
+        total = cls(
+            read=sum(c.read for c in counts),
+            values=sum(c.values for c in counts),
+            failed=sum(c.failed for c in counts),
+        )
+        return total if total.read or total.failed else None
+
+
 class FileOutcome(BaseModel):
     source: str = Field(description="PDF file name, relative to the source directory.")
     method: ExtractionMethod
@@ -25,6 +48,9 @@ class FileOutcome(BaseModel):
     output_path: str | None = None
     error: str | None = None
     duration_s: float = 0.0
+    figures: FigureCounts | None = Field(
+        default=None, description="OCR only: None when the figures were not read."
+    )
 
 
 class BatchExtractionRequest(BaseModel):
@@ -48,6 +74,10 @@ class BatchExtractionRequest(BaseModel):
     overwrite: bool = Field(
         default=False,
         description="Re-extract PDFs that already have a Markdown file.",
+    )
+    read_figures: bool = Field(
+        default=True,
+        description="OCR only: also read the values printed in figures, about 6 s per figure.",
     )
     temperature: float | None = Field(
         default=None,
