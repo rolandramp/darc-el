@@ -39,7 +39,6 @@ from ground_truth import GroundTruth, GroundTruthFile, load_ground_truth, resolv
 from indexing import (
     ChunkSet,
     ChunkStore,
-    ChunkVersion,
     ChunkVersions,
     InMemoryChunkStore,
     RenditionIndexService,
@@ -453,32 +452,33 @@ class Workspace:
 
     def methods(self, retrieval: bool | None = None) -> MethodBuilder:
         """The Analysis Methods. Retrieval needs the embedding model, the chunk store and the
-        default Chunk version:
+        Chunk versions, of which each request picks one:
         with `retrieval=None` it is left out when they are not configured, with True their
         error is raised, with False they are not set up at all."""
         if retrieval is False:
             return MethodBuilder(self.renditions())
         try:
-            embedder, chunks, version = self._retrieval_inputs()
+            embedder, chunks, versions = self._retrieval_inputs()
         except NotConfigured as exc:
             if retrieval:
                 raise
             return MethodBuilder(self.renditions(), missing=str(exc))
-        return MethodBuilder(self.renditions(), embedder, chunks, version)
+        return MethodBuilder(self.renditions(), embedder, chunks, versions)
 
-    def _retrieval_inputs(self) -> tuple[Any, ChunkStore, ChunkVersion]:
-        """The embedding model, the chunk store and the default Chunk version. NotConfigured
-        when one is not set up."""
+    def _retrieval_inputs(self) -> tuple[Any, ChunkStore, ChunkVersions]:
+        """The embedding model, the chunk store and the Chunk versions. NotConfigured when one
+        is not set up."""
         try:
-            return self.models.embedder(), self.chunk_store(), self.chunk_versions.get()
+            return self.models.embedder(), self.chunk_store(), self.chunk_versions
         except ValueError as exc:
             raise NotConfigured(str(exc)) from exc
 
-    def indexer(self) -> RenditionIndexService:
-        """Indexing's indexer. NotConfigured without an embedding model, a chunk store or a
-        default Chunk version."""
-        embedder, chunks, version = self._retrieval_inputs()
-        return RenditionIndexService(self.renditions(), embedder, chunks, version)
+    def indexer(self, chunking: str | None = None) -> RenditionIndexService:
+        """Indexing's indexer of the Chunk version named (default: the file's default).
+        ValueError for an unknown name, NotConfigured without an embedding model, a chunk store
+        or the Chunk versions."""
+        embedder, chunks, versions = self._retrieval_inputs()
+        return RenditionIndexService(self.renditions(), embedder, chunks, versions.get(chunking))
 
     def prompt_trial_service(self, retrieval: bool | None = None) -> PromptTrialService:
         return PromptTrialService(

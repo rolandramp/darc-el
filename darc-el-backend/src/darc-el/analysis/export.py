@@ -16,6 +16,7 @@ CSV_COLUMNS = (
     "rendition",
     "model",
     "prompt_version",
+    "chunk_version",
     "temperature",
     "max_tokens",
     "top_p",
@@ -41,13 +42,16 @@ CSV_COLUMNS = (
 )
 
 
-def finding_rows(run_id: str, finding: StoredFinding) -> list[dict[str, object]]:
+def finding_rows(run: AnalysisRun, finding: StoredFinding) -> list[dict[str, object]]:
+    """The rows of one Finding of the run. The Chunk version is the run's: the same Finding may
+    be shared by a run that knew the version under another name. Empty when not recorded."""
+
     def parameter(value: object) -> object:
         # "Not sent" is written as a dash, "not recorded" as an empty cell.
         return parameter_display(value, max_tokens=finding.max_tokens, not_recorded="")
 
     base = {
-        "run_id": run_id,
+        "run_id": run.id,
         "doi": finding.doi,
         "file_name": finding.file_name,
         "property": finding.property.value,
@@ -55,6 +59,7 @@ def finding_rows(run_id: str, finding: StoredFinding) -> list[dict[str, object]]
         "rendition": finding.rendition.value,
         "model": finding.model,
         "prompt_version": finding.prompt_version,
+        "chunk_version": run.chunk_version,
         "temperature": parameter(finding.temperature),
         "max_tokens": finding.max_tokens,
         "top_p": parameter(finding.top_p),
@@ -101,7 +106,7 @@ def findings_to_csv(run: AnalysisRun, findings: list[StoredFinding]) -> str:
     writer = csv.DictWriter(buffer, fieldnames=CSV_COLUMNS, lineterminator="\n")
     writer.writeheader()
     for finding in sorted(findings, key=lambda f: (f.doi, f.property.value)):
-        for row in finding_rows(run.id, finding):
+        for row in finding_rows(run, finding):
             writer.writerow({column: _cell(row.get(column)) for column in CSV_COLUMNS})
     return buffer.getvalue()
 

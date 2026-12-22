@@ -1,0 +1,14 @@
+{# The Chunk version to index or search, or empty for the default. Pass `id` and `selected`. #}
+<label for="{{ id }}">Chunk version</label>
+<select id="{{ id }}" class="input" name="chunking"{% if reload %} onchange="this.form.submit()"{% endif %}>
+    <option value="">Default{% if chunk_versions.default %} ({{ chunk_versions.default }}){% endif %}</option>
+    {% for version in chunk_versions.options %}
+    {% if version.name != chunk_versions.default %}
+    <option value="{{ version.name }}"{% if version.name == selected %} selected{% endif %}>{{ version.name }} · {{ version.cutter }}, {{ version.size }} characters, overlap {{ version.overlap }}</option>
+    {% endif %}
+    {% endfor %}
+    {% if chunk_versions.error and selected %}<option value="{{ selected }}" selected>{{ selected }}</option>{% endif %}
+</select>
+{% if chunk_versions.error %}
+<span class="error">Chunk versions unavailable: {{ chunk_versions.error }}</span>
+{% endif %}

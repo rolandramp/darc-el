@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 from typing import Any, Literal, TypeGuard
 
+from indexing import CHUNKING_FIELD
 from infra.llm import ReasoningEffort
 from pydantic import BaseModel, Field, computed_field, model_validator
 from vocabulary import PROPERTY_QUANTITIES, AnalysisMethod, Property, Quantity, Rendition
@@ -347,6 +348,9 @@ class AnalysisRunRequest(BaseModel):
     overwrite: bool = Field(
         default=False, description="Ask the model again even when a matching Finding is stored."
     )
+    chunking: str | None = Field(
+        default=None, description=f"{CHUNKING_FIELD} The Prompted Method ignores it."
+    )
 
     def nullable_overrides(self) -> dict[str, Any]:
         """The overrides of NULLABLE_PARAMETERS given: a field present as null is an override
@@ -379,6 +383,13 @@ class AnalysisRun(BaseModel):
     rendition: Rendition
     model: str
     settings: str = ""
+    chunk_version: str | None = Field(
+        default=None,
+        description=(
+            "Name of the Chunk version searched, when the run was planned; None for the "
+            "Prompted Method, or for runs stored before it was recorded."
+        ),
+    )
     temperature: float | None = Field(
         default=None,
         description=(

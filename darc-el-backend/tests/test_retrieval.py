@@ -19,7 +19,11 @@ from analysis import (
 )
 from corpus import RenditionStore
 from fastapi.testclient import TestClient
-from indexing import InMemoryChunkStore, RenditionIndexService, chunk_document
+from indexing import (
+    InMemoryChunkStore,
+    RenditionIndexService,
+    chunk_document,
+)
 from infra.neo4j import Neo4jConnection, doi_for_file_name, ensure_schema, reset_applied
 from vocabulary import AnalysisMethod, Property, Rendition
 from workspace import MemoryStorage, Workspace
@@ -28,6 +32,7 @@ import main
 from tests.fakes import (
     CHAT_PARAMETERS,
     CHUNK_VERSIONS,
+    TWO_CHUNK_VERSIONS,
     WINDOW,
     WINDOW_SET,
     FakeChatClient,
@@ -107,7 +112,7 @@ class RetrievalFixture(unittest.TestCase):
         self.chunks = InMemoryChunkStore()
         self.client = FakeChatClient(answer_from_passage)
         self.methods = MethodBuilder(
-            self.renditions, embedder=self.embedder, chunks=self.chunks, version=WINDOW
+            self.renditions, embedder=self.embedder, chunks=self.chunks, versions=TWO_CHUNK_VERSIONS
         )
 
     def asker(self, model=None):
@@ -156,7 +161,7 @@ class RetrievalMethodTest(RetrievalFixture):
             self.chunks,
             self.renditions,
             WINDOW,
-            indexer=self.methods.indexer(),
+            indexer=RenditionIndexService(self.renditions, self.embedder, self.chunks, WINDOW),
             top_k=top_k,
         )
 
@@ -179,13 +184,11 @@ class RetrievalMethodTest(RetrievalFixture):
         )
 
         # Another version cuts today's text; the Stale set of the first is still searched.
-        self.methods.version = WINDOW.model_copy(update={"name": "small", "size": 600})
-        other = self.methods.build(AnalysisMethod.RETRIEVAL, self.asker())
+        other = self.methods.build(AnalysisMethod.RETRIEVAL, self.asker(), "small")
         texts = [c.text for c in other.retrieve(DOI, Rendition.OCR, prompt_set)]
         self.assertEqual(texts, ["Rewritten: overpotential 200 mV."])
         self.assertEqual(self.embedder.documents, 4)
 
-        self.methods.version = WINDOW
         first = self.method(top_k=3).retrieve(DOI, Rendition.OCR, prompt_set)
         self.assertEqual([c.page for c in first], [1, 2, 3])
         self.assertEqual(self.embedder.documents, 4)

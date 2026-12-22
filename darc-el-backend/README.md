@@ -104,6 +104,7 @@ Property Analysis (see [Property Analysis](#property-analysis)):
   `findings` carries `langfuse_trace_url`, `null` without a link (see
   [Langfuse links](#langfuse-links-and-migrate-traces)).
 - `DELETE /analysis/runs/{id}` deletes a run and the Property Findings no other run includes.
+- `GET /chunk-versions` lists the [Chunk versions](#chunk-versions) with their values, and the default.
 - `POST /renditions/index`, `GET /renditions/index/status` cut, embed and store Rendition Chunks for the Retrieval Method, in the background.
 - `POST /benchmark` scores runs against the Ground Truth.
 - `GET`, `PUT`, `DELETE /ground-truth`, `GET /ground-truth/file`, `POST /ground-truth/restore` show, upload or replace, download, delete and restore the Ground Truth workbook.
@@ -431,6 +432,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | --- | --- | --- |
 | `id` | string | Run id. Unique. |
 | `method`, `rendition`, `model`, `settings` | string | As on the Finding. |
+| `chunk_version` | string | Name of the Chunk version searched, when the run was planned. Null for the Prompted Method and for older runs. |
 | `temperature`, `max_tokens`, `top_p`, `reasoning_effort`, `seed`, `presence_penalty`, `top_k`, `use_json_schema` | | The effective Model Parameters, as on the Finding. |
 | `properties`, `dois` | list of string | What the run was asked to cover. |
 | `scope` | string | `corpus`, `ground_truth` or `custom`. Null for older runs. |
@@ -633,7 +635,7 @@ works:
 - **`prompted`**: the Markdown Rendition is read page by page (back matter such as
   References is cut). Each page goes to the chat model with the Property's few-shot
   prompt; the values from all pages are merged.
-- **`retrieval`**: the Rendition is cut into page-bound chunks (by the default
+- **`retrieval`**: the Rendition is cut into page-bound chunks (by the chosen
   [Chunk version](#chunk-versions)), embedded and stored in Neo4j (see [Neo4j schema](#neo4j-schema)). For each Property, its retrieval queries
   pick the 8 most similar chunks *of that Document, Rendition and Chunk version*. These go to the model
   in reading order, with their page numbers, in one call with the same prompt.
@@ -674,7 +676,7 @@ scorable without code changes.
 ### Chunk versions
 
 `config/chunking.yaml` names the ways of cutting Chunks and the `default` one, which Indexing and
-the Retrieval Method use. It is read again for every request. Every key is required and unknown
+the Retrieval Method use unless a request names another. It is read again for every request. Every key is required and unknown
 ones are refused:
 
 ```yaml
@@ -694,6 +696,15 @@ versions:
   rows and each part repeats the header. `overlap` repeats whole sentences where a paragraph is
   cut. A sentence over `size` is cut into windows. Only a table row over `size`, or a table header
   with the row below it, makes a longer Chunk.
+
+**Choosing a version.** `POST /renditions/index`, `POST /analysis/runs`, `POST /analysis/trial` and
+`POST /pipeline` take an optional `chunking`, the CLI's `index`, `run`, `trial`, `pipeline` and
+`retrieval-check` a `--chunking <name>`; without it the default is used. An unknown name is refused
+before any work starts (400, exit code 2). The Prompted Method ignores it. A run records the name as
+`chunk_version`, which every Findings and Benchmark CSV carries (empty for the Prompted Method and
+for runs from before it was recorded); the Reporting Matrix names it in a column when its runs differ
+in it. `GET /chunk-versions` also gives each version's `chunk_set`,
+the id its Chunks have in `GET /documents` with the current embedding model.
 
 The name is only a label. The settings recorded on runs and Findings hold the effective values,
 with the cutter's revision (`CUTTERS` in `indexing/chunks.py`, raised when a code change
@@ -820,6 +831,8 @@ python src/analyze_cli.py run --method retrieval --rendition ocr \
 
 # index Rendition Chunks ahead of time (runs also index missing Documents themselves)
 python src/analyze_cli.py index --rendition ocr --embed-base-url http://localhost:8201
+# index, run, trial and pipeline take another Chunk version of config/chunking.yaml
+python src/analyze_cli.py index --rendition ocr --chunking <name> --embed-base-url http://localhost:8201
 
 # score the newest completed run per method x Rendition x model x Model Parameters
 # (temperature, max_tokens, top_p, reasoning_effort, seed, presence_penalty, top_k, use_json_schema)

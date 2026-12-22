@@ -4,6 +4,8 @@ A Document is a PDF in the backend's data folder, named after its DOI. For each
 Rendition (pypdf, OCR) the page shows whether Text Extraction wrote it and whether
 it is indexed, and lets the user upload PDFs, delete Documents and start Text
 Extraction or Indexing, one Document at a time or for every Document that needs it.
+The page is about one Chunk version, the default or the one picked in ?chunking=: Indexing
+starts with it, and the Indexing states and counts are its. Every Chunk set kept is listed too.
 It also counts, per Rendition, the Documents extracted and indexed, and lists the
 Documents not ready (failed Text Extraction, failed Indexing or Stale Chunks) with Delete.
 Only one backend job runs at a time; the page reloads while one does.
@@ -15,15 +17,16 @@ restore the version the last upload replaced, or delete it.
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import httpx
 from django.conf import settings
 from django.contrib import messages
 from django.http import HttpResponse
 from django.shortcuts import redirect, render
+from django.urls import reverse
 
-from webapp.analysis_views import _call, _error_detail, _url
+from webapp.analysis_views import _call, _error_detail, _url, chunk_version_choices
 from webapp.health import ServiceHealth, service_health
 from webapp.model_parameters import OCR_OVERRIDES, override_fields, overrides
 from webapp.readiness import EXTRACTION_BADGES, INDEXING_BADGES, INDEXING_LABELS
@@ -44,6 +47,7 @@ REFRESH_SECONDS = 5
 
 # Indexing states that "Index all that need it" works on.
 NEEDS_INDEXING = {"not_indexed", "failed", "stale"}
+INDEX_ACTIONS = {"index", "index_pending"}
 # Indexing states that keep a Document out of Analysis Runs until fixed.
 NOT_READY_INDEXING = {"failed", "stale"}
 
@@ -202,8 +206,12 @@ def _start_extraction(
         )
 
 
-def _start_indexing(request, dois: list[str], rendition: str, overwrite: bool) -> None:
+def _start_indexing(
+    request, dois: list[str], rendition: str, overwrite: bool, chunking: str
+) -> None:
     payload = {"rendition": rendition, "dois": dois, "overwrite": overwrite}
+    if chunking:
+        payload["chunking"] = chunking
     _, error = _call("POST", "/renditions/index", json=payload)
     if error:
         messages.error(request, error)
@@ -211,17 +219,72 @@ def _start_indexing(request, dois: list[str], rendition: str, overwrite: bool) -
         messages.success(
             request,
             f"Indexing of the {RENDITION_LABELS[rendition]} Rendition started for "
-            f"{len(dois)} Document(s).",
+            f"{len(dois)} Document(s){f', Chunk version {chunking}' if chunking else ''}.",
         )
 
 
-def _pending(rendition: str, step: str) -> tuple[list[str], str | None]:
-    """DOIs whose Rendition still needs Text Extraction or Indexing, or an error message."""
+# -- Chunk versions ---------------------------------------------------------
+
+
+def _of_chunk_version(
+    documents: list[dict[str, Any]], versions: dict[str, Any], chunking: str
+) -> list[dict[str, Any]]:
+    """The Documents of GET /documents with each Rendition's `indexing` the state of the Chunk
+    version `chunking` ("" for the default), and in `chunk_sets` every Chunk set it has."""
+    set_ids = {version["name"]: version["chunk_set"] for version in versions["options"]}
+    default = set_ids.get(versions["default"])
+    chosen = set_ids.get(chunking) if chunking else default
+
+    def rendition(status: dict[str, Any]) -> dict[str, Any]:
+        indexing, others = status["indexing"], status.get("other_chunk_sets") or []
+        own = {
+            **indexing,
+            "chunk_version": versions["default"] or "default",
+            "embedding_model": versions["embedding_model"],
+        }
+        kept = indexing["state"] != "unknown" and (
+            indexing["state"] != "not_indexed" or indexing.get("chunk_count")
+        )
+        if indexing["state"] == "unknown" or (chosen is None and chunking):
+            shown = {"state": "unknown"}
+        elif chosen == default:
+            shown = indexing
+        else:
+            shown = next(
+                (other for other in others if other["chunk_set"] == chosen),
+                {"state": "not_indexed"},
+            )
+        return {
+            **status,
+            "indexing": shown,
+            "chunk_sets": [
+                {
+                    **chunk_set,
+                    "label": INDEXING_LABELS.get(chunk_set["state"], chunk_set["state"]),
+                    "other_model": chunk_set["embedding_model"] != versions["embedding_model"],
+                }
+                for chunk_set in ([own] if kept else []) + others
+            ],
+        }
+
+    return [
+        {**document, "renditions": {k: rendition(s) for k, s in document["renditions"].items()}}
+        for document in documents
+    ]
+
+
+def _pending(
+    rendition: str, step: str, versions: dict[str, Any], chunking: str
+) -> tuple[list[str], str | None]:
+    """DOIs whose Rendition still needs Text Extraction, or Indexing with the Chunk version, or
+    an error message."""
+    if step == "index" and chunking and versions["error"]:
+        return [], versions["error"]  # its Chunk sets can't be told
     listing, error = _call("GET", "/documents")
     if error:
         return [], error
     dois = []
-    for document in listing.get("documents", []):
+    for document in _of_chunk_version(listing.get("documents", []), versions, chunking):
         status = document["renditions"][rendition]
         if step == "extract" and status["extraction"]["state"] != "exists":
             dois.append(document["doi"])
@@ -234,7 +297,7 @@ def _pending(rendition: str, step: str) -> tuple[list[str], str | None]:
     return dois, None
 
 
-def _handle_post(request) -> None:
+def _handle_post(request, versions: dict[str, Any], chunking: str) -> None:
     action = str(request.POST.get("action", "")).strip()
     rendition = str(request.POST.get("rendition", "")).strip()
     if action in {"extract", "index", "extract_pending", "index_pending"} and (
@@ -262,10 +325,10 @@ def _handle_post(request) -> None:
     elif action == "extract":
         _start_extraction(request, [doi], rendition, overwrite, parameters)
     elif action == "index":
-        _start_indexing(request, [doi], rendition, overwrite)
+        _start_indexing(request, [doi], rendition, overwrite, chunking)
     elif action in {"extract_pending", "index_pending"}:
         step = action.removesuffix("_pending")
-        dois, error = _pending(rendition, step)
+        dois, error = _pending(rendition, step, versions, chunking)
         if error:
             messages.error(request, error)
         elif not dois:
@@ -275,7 +338,7 @@ def _handle_post(request) -> None:
             _start_extraction(request, dois, rendition, overwrite=False, parameters=parameters)
         else:
             # Stale and failed ones still hold Chunks, which only overwrite replaces.
-            _start_indexing(request, dois, rendition, overwrite=True)
+            _start_indexing(request, dois, rendition, overwrite=True, chunking=chunking)
     else:
         messages.error(request, f"Unknown action {action!r}.")
 
@@ -343,6 +406,7 @@ def _cells(
                 "extraction": extraction,
                 "extraction_badge": EXTRACTION_BADGES.get(extraction["state"], "status-warn"),
                 "indexing": indexing,
+                "chunk_sets": status["chunk_sets"],
                 "indexing_badge": INDEXING_BADGES.get(indexing["state"], "status-warn"),
                 "indexing_label": INDEXING_LABELS.get(indexing["state"], indexing["state"]),
                 "extract_blocked": extract_blocked or None,
@@ -356,10 +420,23 @@ def _cells(
 
 
 def document_page(request):
-    if request.method == "POST":
-        _handle_post(request)
-        # Redirect, so the automatic reload does not post the form again.
+    versions = chunk_version_choices()
+    # The page's forms post to its own URL, so the picked version stays in the query.
+    chunking = str(request.GET.get("chunking", "")).strip()
+    names = [version["name"] for version in versions["options"]]
+    unknown = chunking and not versions["error"] and chunking not in names
+    if unknown and (request.method != "POST" or request.POST.get("action") in INDEX_ACTIONS):
+        messages.error(
+            request, f"No Chunk version {chunking!r}; there are: {', '.join(names)}. Pick one."
+        )
         return redirect("document")
+    if chunking == versions["default"]:
+        chunking = ""
+    if request.method == "POST":
+        _handle_post(request, versions, chunking)
+        # Redirect, so the automatic reload does not post the form again.
+        query = f"?{urlencode({'chunking': chunking})}" if chunking else ""
+        return redirect(reverse("document") + query)
 
     listing, documents_error = _call("GET", "/documents")
     ground_truth, ground_truth_error = _call("GET", "/ground-truth")
@@ -372,7 +449,7 @@ def document_page(request):
     )
     health = _service_health()
 
-    documents = (listing or {}).get("documents", [])
+    documents = _of_chunk_version((listing or {}).get("documents", []), versions, chunking)
     rows = [{**document, "cells": _cells(document, busy, health)} for document in documents]
     readiness, not_ready = _readiness(documents)
     pending = []
@@ -409,6 +486,8 @@ def document_page(request):
         "backend_base_url": settings.BACKEND_BASE_URL,
         "active_page": "document",
         "renditions": RENDITIONS,
+        "chunk_versions": versions,
+        "chunking": chunking,
         "rows": rows,
         "pending": pending,
         "readiness": readiness,

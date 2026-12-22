@@ -40,7 +40,12 @@ WINDOW = ChunkVersion(
     name="window-1200-150", cutter="window", size=1200, overlap=150, cleanup=False, context=False
 )
 CHUNK_VERSIONS = ChunkVersions(default=WINDOW.name, versions={WINDOW.name: WINDOW})
-# Its Chunks as embedded by the tests' `FakeEmbedder`.
+# With a second version to choose, which cuts smaller Chunks.
+SMALL = WINDOW.model_copy(update={"name": "small", "size": 600})
+TWO_CHUNK_VERSIONS = ChunkVersions(
+    default=WINDOW.name, versions={WINDOW.name: WINDOW, SMALL.name: SMALL}
+)
+# The default version's Chunks as embedded by the tests' `FakeEmbedder`.
 WINDOW_SET = ChunkSet(version=WINDOW, embedding_model="fake-embed")
 
 

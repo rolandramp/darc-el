@@ -139,6 +139,19 @@ def chat_model_choices() -> dict[str, Any]:
     }
 
 
+def chunk_version_choices() -> dict[str, Any]:
+    """The Chunk versions to pick from, for Indexing and the Retrieval Method, from
+    GET /chunk-versions. Without them only the default is offered, and `error` says why."""
+    data, error = _call("GET", "/chunk-versions")
+    data = data or {}
+    return {
+        "options": data.get("versions", []),
+        "default": data.get("default"),
+        "embedding_model": data.get("embedding_model"),
+        "error": error,
+    }
+
+
 def _context(**extra: Any) -> dict[str, Any]:
     return {
         "backend_base_url": settings.BACKEND_BASE_URL,
@@ -161,7 +174,7 @@ def pipeline_payload(post) -> dict[str, Any]:
     ValueError when Selected Documents is chosen with none ticked, since the backend would
     otherwise quietly run the Ground Truth Documents, or when a changed Model Parameter is out
     of bounds. Only Model Parameters changed from their prefilled values are sent; one changed
-    to "not sent" is sent as null.
+    to "not sent" is sent as null. The Chunk version is sent only with the Retrieval Method.
     """
     scope = str(post.get("scope", "")).strip()
     payload: dict[str, Any] = {
@@ -183,6 +196,9 @@ def pipeline_payload(post) -> dict[str, Any]:
     model = str(post.get("model", "")).strip()
     if model:
         payload["model"] = model
+    chunking = str(post.get("chunking", "")).strip()
+    if chunking and "retrieval" in payload["methods"]:
+        payload["chunking"] = chunking
     payload.update(overrides(post, CHAT_OVERRIDES, CHAT_NOT_SENT))
     return payload
 
@@ -366,6 +382,7 @@ def analysis_page(request):
     runs, context["runs_error"] = _call("GET", "/analysis/runs")
     documents, context["documents_error"] = _call("GET", "/documents")
     context["chat_models"] = chat_model_choices()
+    context["chunk_versions"] = chunk_version_choices()
     context["pipeline_status"] = pipeline_status
     context["analysis_status"] = analysis_status
     context["runs"] = (runs or {}).get("runs", [])

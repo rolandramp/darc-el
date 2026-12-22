@@ -88,6 +88,10 @@ class DocumentScore(BaseModel):
     )
     property: Property
     doi: str
+    chunk_version: str | None = Field(
+        default=None,
+        description="None for the Prompted Method, or for runs stored before it was recorded.",
+    )
     status: str = Field(description="scored, missing (no Finding in the run) or no_ground_truth")
     expected_reported: bool | None = None
     found_reported: bool | None = None
@@ -134,6 +138,10 @@ class BenchmarkRow(BaseModel):
         default=None, description="None (not recorded) for runs stored before use_json_schema."
     )
     settings: str
+    chunk_version: str | None = Field(
+        default=None,
+        description="None for the Prompted Method, or for runs stored before it was recorded.",
+    )
     prompt_version: str
     property: Property
     ground_truth: bool = Field(description="The Ground Truth has a column for the Property.")
@@ -181,6 +189,7 @@ def score_document(
         method=run.method.value,
         rendition=run.rendition.value,
         model=run.model,
+        chunk_version=run.chunk_version,
         temperature=run.temperature,
         max_tokens=run.max_tokens,
         top_p=run.top_p,
@@ -234,6 +243,7 @@ def summarize(
         method=run.method.value,
         rendition=run.rendition.value,
         model=run.model,
+        chunk_version=run.chunk_version,
         temperature=run.temperature,
         max_tokens=run.max_tokens,
         top_p=run.top_p,

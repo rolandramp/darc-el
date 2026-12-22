@@ -1,0 +1,13 @@
+<script>
+    // The Chunk version select is shown only while the Retrieval Method is chosen. Without this
+    // script it is always shown; the server sends it only with the Retrieval Method.
+    document.querySelectorAll("[data-retrieval-only]").forEach((field) => {
+        const form = field.closest("form");
+        const update = () => {
+            const chosen = new FormData(form);
+            field.hidden = ![...chosen.getAll("methods"), chosen.get("method")].includes("retrieval");
+        };
+        form.addEventListener("change", update);
+        update();
+    });
+</script>

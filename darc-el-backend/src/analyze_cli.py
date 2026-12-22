@@ -77,6 +77,17 @@ def _add_model_options(parser: argparse.ArgumentParser, one_method: bool = True)
     parser.add_argument("--llm-config-path", default=str(REPO_ROOT / "config" / "llm_models.yaml"))
 
 
+def _add_chunking_option(parser: argparse.ArgumentParser, help_suffix: str = "") -> None:
+    parser.add_argument(
+        "--chunking",
+        default=None,
+        help=f"Name of the Chunk version (default: the default in --chunk-versions){help_suffix}",
+    )
+
+
+PROMPTED_IGNORES_IT = "; the prompted method ignores it"
+
+
 def _add_storage_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--neo4j-uri",
@@ -124,6 +135,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_model_options(trial)
     _add_storage_options(trial)
+    _add_chunking_option(trial, PROMPTED_IGNORES_IT)
     trial.add_argument("--json", action="store_true", help="Print the full result as JSON")
 
     run = commands.add_parser(
@@ -132,6 +144,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(run)
     _add_model_options(run)
     _add_storage_options(run)
+    _add_chunking_option(run, PROMPTED_IGNORES_IT)
     run.add_argument(
         "--properties",
         default=",".join(p.value for p in Property),
@@ -154,6 +167,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common(index)
     _add_storage_options(index)
+    _add_chunking_option(index)
     index.add_argument("--rendition", default="ocr", choices=[r.value for r in Rendition])
     index.add_argument("--dois", default="", help="Comma-separated DOIs (default: every Document)")
     index.add_argument("--overwrite", action="store_true", help="Re-index indexed Documents")
@@ -202,11 +216,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="Comma-separated DOIs (default: every Document with a Ground Truth value or quote)",
     )
-    check.add_argument(
-        "--chunking",
-        default=None,
-        help="Name of the Chunk version to check (default: the default in --chunk-versions)",
-    )
+    _add_chunking_option(check)
     check.add_argument("--source", default=str(REPO_ROOT / "data"), help="Folder with the PDFs")
     check.add_argument(
         "--neo4j-uri",
@@ -253,6 +263,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(pipeline)
     _add_model_options(pipeline, one_method=False)
     _add_storage_options(pipeline)
+    _add_chunking_option(pipeline, PROMPTED_IGNORES_IT)
     pipeline.add_argument("--source", default=str(REPO_ROOT / "data"), help="Folder with the PDFs")
     pipeline.add_argument(
         "--renditions", default="ocr", help="Comma-separated: pypdf, ocr (default: ocr)"
@@ -371,6 +382,7 @@ def cmd_trial(args: argparse.Namespace, workspace) -> int:
         method=AnalysisMethod(args.method),
         model=args.model,
         version=args.version,
+        chunking=args.chunking,
     )
 
     def on_page(outcome) -> None:
@@ -419,6 +431,7 @@ def cmd_run(args: argparse.Namespace, workspace) -> int:
             properties=[Property(name) for name in _split(args.properties)],
             dois=_split(args.dois) or None,
             overwrite=args.overwrite,
+            chunking=args.chunking,
         )
         launch = analysis.start(request, retrieval=request.method is AnalysisMethod.RETRIEVAL)(
             workspace
@@ -431,7 +444,8 @@ def cmd_run(args: argparse.Namespace, workspace) -> int:
     print(
         f"run {planned['id']}: {len(planned['dois'])} Documents x "
         f"{len(planned['properties'])} Properties, "
-        f"{planned['method']}/{planned['rendition']}, {planned['model']}",
+        f"{planned['method']}/{planned['rendition']}, {planned['model']}"
+        + (f", {planned['chunk_version']}" if planned["chunk_version"] else ""),
         flush=True,
     )
     store = workspace.analysis_store()
@@ -471,6 +485,7 @@ def cmd_index(args: argparse.Namespace, workspace) -> int:
         rendition=Rendition(args.rendition),
         dois=_split(args.dois) or None,
         overwrite=args.overwrite,
+        chunking=args.chunking,
     )
     try:
         launch = indexing.start(request)(workspace)
@@ -600,6 +615,7 @@ def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
             properties=[Property(n) for n in _split(args.properties)],
             dois=_split(args.dois) or None,
             model=args.model,
+            chunking=args.chunking,
             overwrite_extraction=args.overwrite_extraction,
             overwrite_index=args.overwrite_index,
             overwrite_findings=args.overwrite_findings,

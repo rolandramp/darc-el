@@ -66,6 +66,9 @@ for one Document or for every Document that needs it, and deletes Documents
 changed from the prefill are sent with an OCR Text Extraction. They belong to the "Extract OCR"
 form; a little JavaScript copies them into a single Document's OCR Extract, which without it
 uses the registry values. Re-extracting, re-indexing and deleting ask for confirmation.
+A **Chunk version** select (`GET /chunk-versions`, kept in `?chunking=`) picks the version that
+Indexing uses; the Indexing states, the counts and "Index … that need it" are about that version.
+Each Rendition also lists every Chunk set it has, with its state and Chunk count.
 Its Ground Truth card shows whether the Ground Truth workbook is there (`GET /ground-truth`), when
 it and the previous version were uploaded, how many papers and material rows it holds and which
 Properties it covers. It uploads or replaces the workbook (`PUT /ground-truth`), downloads it
@@ -86,7 +89,7 @@ There is one page for every Run Scope; there is no separate Corpus page.
 - **Pipeline:** start the full pipeline (`POST /pipeline`) for a Run Scope: **Ground Truth
   Documents** (the default, scope `ground_truth`), **Whole Corpus** (`corpus`) or **Selected
   Documents** (`custom`, the ticked DOIs are sent). Choose methods, Renditions, Properties,
-  chat model, overwrite options and whether to benchmark at the end. The optional **Model
+  chat model, Chunk version (shown and sent only with the Retrieval Method), overwrite options and whether to benchmark at the end. The optional **Model
   parameters** (`temperature`, `max_tokens`, `top_p`, `reasoning_effort`, `seed`,
   `presence_penalty`, `top_k`) are prefilled from
   the chosen chat model's registry values (`GET /llm/registry`; a little JavaScript refills
@@ -104,7 +107,8 @@ There is one page for every Run Scope; there is no separate Corpus page.
   and keeps Start disabled until a Document is ticked; without it the plain checkboxes still
   work and the server rejects Selected Documents with none ticked.
 - **Analysis Runs:** one table of every stored run (`GET /analysis/runs`), filtered by
-  scope (`?scope=all|ground_truth|corpus|custom`), with its state, Scope, model, temperature,
+  scope (`?scope=all|ground_truth|corpus|custom`), with its Chunk version (`-` for the
+  Prompted Method, "not recorded" for older runs), state, Scope, model, temperature,
   max tokens, Top P, reasoning effort, seed, presence penalty, Top K (`–` when not sent, `?` for
   runs that did not record them) and JSON schema (on, off, or `?` when not recorded), Documents, Not
   covered (Corpus runs only: the Corpus Documents the run has no Finding for) and Latest. **Select

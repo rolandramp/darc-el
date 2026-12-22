@@ -57,7 +57,7 @@ def combined_findings_csv(
     for run, findings in runs:
         for finding in sorted(findings, key=lambda f: (f.doi, f.property.value)):
             flags = _flags(finding.doi, ground_truth, few_shot)
-            for row in finding_rows(run.id, finding):
+            for row in finding_rows(run, finding):
                 row = {**row, **flags}
                 writer.writerow({column: _cell(row.get(column)) for column in COMBINED_COLUMNS})
     return buffer.getvalue()
@@ -72,13 +72,16 @@ def matrix_cell(finding: StoredFinding | None, failed: bool) -> MatrixCell:
 
 
 def _run_labels(runs: list[AnalysisRun]) -> dict[str, str]:
-    """A column label per run: method:rendition, plus the model or run id when needed."""
+    """A column label per run: method:rendition, plus the model, Chunk version or run id when needed."""
     with_model = len({run.model for run in runs}) > 1
+    with_version = len({run.chunk_version for run in runs if run.chunk_version}) > 1
     labels: dict[str, str] = {}
     for run in runs:
         label = f"{run.method.value}:{run.rendition.value}"
         if with_model:
             label += f":{run.model}"
+        if with_version and run.chunk_version:
+            label += f":{run.chunk_version}"
         labels[run.id] = label
     counts: dict[str, int] = {}
     for label in labels.values():

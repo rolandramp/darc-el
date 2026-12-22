@@ -108,9 +108,10 @@ class AnalysisRunService:
 
     # -- planning ---------------------------------------------------------
 
-    def check(self, method: AnalysisMethod) -> None:
-        """NotConfigured when this Analysis Method is not set up."""
-        self.methods.check(method)
+    def check(self, method: AnalysisMethod, chunking: str | None = None) -> None:
+        """NotConfigured when this Analysis Method is not set up, ValueError when it needs a
+        Chunk version and `chunking` names an unknown one."""
+        self.methods.check(method, chunking)
 
     def documents_with(self, rendition: Rendition) -> set[str]:
         """The DOIs of the Documents that have a Markdown Rendition of this kind."""
@@ -123,7 +124,7 @@ class AnalysisRunService:
 
         Each Property uses the version of its Prompt Set that is the latest now; a save while
         the run executes does not change it. PromptSetNotFound for a Property without one."""
-        self.methods.check(request.method)
+        chunk_version = self.methods.version(request.method, request.chunking)
         properties = list(dict.fromkeys(request.properties))
         versions = {prop: self.prompt_sets.latest(prop) for prop in properties}
         prompt_sets = {prop: version.prompt_set for prop, version in versions.items()}
@@ -143,7 +144,8 @@ class AnalysisRunService:
             method=request.method,
             rendition=request.rendition,
             model=asker.model,
-            settings=self.methods.settings(request.method),
+            settings=self.methods.settings(request.method, request.chunking),
+            chunk_version=chunk_version.name if chunk_version else None,
             temperature=asker.temperature,
             max_tokens=asker.max_tokens,
             top_p=asker.top_p,
@@ -194,7 +196,7 @@ class AnalysisRunService:
         run.state, run.message = "running", "Run in progress."
         self.store.save_run(run)
         try:
-            method = self.methods.build(run.method, asker)
+            method = self.methods.build(run.method, asker, run.chunk_version)
             for doi in run.dois:
                 # One Trace per Document, in the run's Session. This runs in the operation's
                 # worker thread, so the Trace holds every call the method makes for it.

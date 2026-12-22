@@ -3039,3 +3039,227 @@ class ChatModelPickerTest(SimpleTestCase):
         response = self.client.get(reverse("analysis"))
         self.assertContains(response, '<option value="">Default</option>')
         self.assertContains(response, "Registered models unavailable")
+
+
+def chunk_version(name, size, chunk_set):
+    return {
+        "name": name,
+        "cutter": "window",
+        "size": size,
+        "overlap": 150,
+        "cleanup": False,
+        "context": False,
+        "chunk_set": chunk_set,
+    }
+
+
+CHUNK_VERSIONS = {
+    "default": "window-1200-150",
+    "embedding_model": "nomic",
+    "embedding_error": None,
+    "versions": [
+        chunk_version("window-1200-150", 1200, "set-window"),
+        chunk_version("small", 600, "set-small"),
+    ],
+}
+
+
+def other_set(version, chunk_set, state, chunk_count, embedding_model="nomic"):
+    return {
+        "chunk_set": chunk_set,
+        "chunk_version": version,
+        "embedding_model": embedding_model,
+        "state": state,
+        "chunk_count": chunk_count,
+        "indexed_at": "2026-12-20T10:00:00",
+        "error": None,
+    }
+
+
+class DocumentPageChunkVersionTest(SimpleTestCase):
+    """Two Documents with a pypdf Rendition, both indexed with the default Chunk version; only
+    A is indexed with `small`, and B holds a set of another embedding model."""
+
+    def setUp(self):
+        first, second = corpus_document(DOI_A), corpus_document(DOI_B)
+        first["renditions"]["pypdf"]["other_chunk_sets"] = [
+            other_set("small", "set-small", "indexed", 7)
+        ]
+        second["renditions"]["pypdf"]["other_chunk_sets"] = [
+            other_set("small", "set-elsewhere", "indexed", 9, embedding_model="old-embed")
+        ]
+        self.routes = {
+            ("GET", "/documents"): (200, {"documents": [first, second], "index_error": None}),
+            ("GET", "/chunk-versions"): (200, CHUNK_VERSIONS),
+            ("POST", "/renditions/index"): (202, {"status": "started"}),
+        }
+        self.calls = []
+        up = {key: service(key) for key in ("ocr", "embed", "neo4j")}
+        for target in (
+            patch.object(analysis_views.httpx, "Client", FakeBackend(self.routes, self.calls)),
+            patch.object(document_views, "_service_health", return_value=up),
+        ):
+            target.start()
+            self.addCleanup(target.stop)
+
+    def page(self, query=""):
+        return self.client.get(reverse("document") + query)
+
+    def started(self, query, **form):
+        self.client.post(reverse("document") + query, {"rendition": "pypdf", **form})
+        return [body for method, _, body in self.calls if method == "POST"]
+
+    def test_offers_the_versions_and_shows_the_default_ones_state(self):
+        response = self.page()
+        self.assertContains(
+            response, '<option value="">Default (window-1200-150)</option>', html=True
+        )
+        self.assertContains(response, '<option value="small"')
+        self.assertContains(response, "Index pypdf for 0 that need it")
+        self.assertContains(response, "2 extracted · 2 indexed")
+
+    def test_index_all_that_need_it_counts_for_the_chosen_version(self):
+        response = self.page("?chunking=small")
+        self.assertContains(response, "Index pypdf for 1 that need it")
+        self.assertContains(response, "2 extracted · 1 indexed")
+        self.assertContains(response, '<option value="small" selected')
+
+    def test_index_all_that_need_it_starts_the_chosen_version(self):
+        started = self.started("?chunking=small", action="index_pending")
+        self.assertEqual(
+            started,
+            [{"rendition": "pypdf", "dois": [DOI_B], "overwrite": True, "chunking": "small"}],
+        )
+
+    def test_one_document_is_indexed_with_the_chosen_version_which_stays_chosen(self):
+        response = self.client.post(
+            reverse("document") + "?chunking=small",
+            {"action": "index", "doi": DOI_B, "rendition": "pypdf"},
+        )
+        self.assertRedirects(response, reverse("document") + "?chunking=small")
+        body = next(body for method, _, body in self.calls if method == "POST")
+        self.assertEqual((body["dois"], body["chunking"]), ([DOI_B], "small"))
+
+    def test_an_unknown_version_starts_nothing_and_says_so(self):
+        response = self.client.post(
+            reverse("document") + "?chunking=nope",
+            {"action": "index_pending", "rendition": "pypdf"},
+            follow=True,
+        )
+        self.assertContains(response, "No Chunk version &#x27;nope&#x27;", count=1)
+        self.assertNotIn("POST", [method for method, _, _ in self.calls])
+
+    def test_lists_every_chunk_set_with_its_state_and_chunk_count(self):
+        response = self.page()
+        self.assertContains(response, "window-1200-150: indexed, 3 Chunks")
+        self.assertContains(response, "small: indexed, 7 Chunks")
+        self.assertContains(response, "small (old-embed): indexed, 9 Chunks")
+
+    def test_without_the_versions_the_page_works_with_the_default_and_says_why(self):
+        self.routes[("GET", "/chunk-versions")] = (502, {"detail": "chunking.yaml not found"})
+        response = self.page()
+        self.assertContains(response, "chunking.yaml not found")
+        self.assertContains(response, "2 extracted · 2 indexed")
+
+    def test_a_chosen_version_that_cannot_be_looked_up_stays_chosen_and_starts_nothing(self):
+        self.routes[("GET", "/chunk-versions")] = (502, {"detail": "chunking.yaml not found"})
+        self.assertContains(self.page("?chunking=small"), '<option value="small" selected>')
+        self.assertEqual(self.started("?chunking=small", action="index_pending"), [])
+        self.assertNotContains(self.page("?chunking=small"), "No Document needs this")
+
+    def test_an_unknown_version_does_not_stop_other_actions(self):
+        self.client.post(reverse("document") + "?chunking=gone", {"action": "delete", "doi": DOI_A})
+        self.assertIn("DELETE", [method for method, _, _ in self.calls])
+
+
+class AnalysisChunkVersionTest(SimpleTestCase):
+    def backend(self, runs=()):
+        routes = {
+            ("GET", "/chunk-versions"): (200, CHUNK_VERSIONS),
+            ("GET", "/analysis/runs"): (200, {"runs": list(runs)}),
+            ("POST", "/pipeline"): (
+                400,
+                {"detail": "no Chunk version 'nope'; there are: window-1200-150, small"},
+            ),
+        }
+        for run in runs:
+            routes[("GET", f"/analysis/runs/{run['id']}/findings")] = (
+                200,
+                {"run": run, "findings": []},
+            )
+        self.calls = []
+        target = patch.object(analysis_views.httpx, "Client", FakeBackend(routes, self.calls))
+        target.start()
+        self.addCleanup(target.stop)
+
+    def start(self, **form):
+        response = self.client.post(
+            reverse("analysis"), {"action": "start_pipeline", **form}, follow=True
+        )
+        body = next(body for method, path, body in self.calls if path == "/pipeline")
+        return response, body
+
+    def test_the_start_form_offers_the_versions(self):
+        self.backend()
+        response = self.client.get(reverse("analysis"))
+        self.assertContains(response, 'name="chunking"')
+        self.assertContains(response, '<option value="small"')
+
+    def test_the_chosen_version_is_sent_only_with_the_retrieval_method(self):
+        for form, sent in (
+            ({"methods": ["prompted", "retrieval"], "chunking": "small"}, "small"),
+            ({"methods": ["prompted"], "chunking": "small"}, None),
+            ({"methods": ["retrieval"], "chunking": ""}, None),
+        ):
+            with self.subTest(form):
+                self.backend()
+                _, body = self.start(**form)
+                self.assertEqual(body.get("chunking"), sent)
+
+    def test_an_unknown_version_shows_the_backends_message(self):
+        self.backend()
+        response, _ = self.start(chunking="nope")
+        self.assertContains(response, "no Chunk version &#x27;nope&#x27;; there are: window")
+
+    def test_the_run_list_and_run_page_show_the_version(self):
+        for run, shown in (
+            (scoped_run("r1", "corpus", method="retrieval", chunk_version="small"), "small"),
+            (scoped_run("r2", "corpus", method="retrieval"), "not recorded"),
+            (scoped_run("r3", "corpus"), "-"),
+        ):
+            with self.subTest(run["id"]):
+                self.backend([run])
+                listed = self.client.get(reverse("analysis"))
+                self.assertContains(listed, f'<td class="chunk-version">{shown}</td>')
+                page = self.client.get(reverse("analysis_run", args=[run["id"]]))
+                self.assertContains(page, f'<span class="kv-value chunk-version">{shown}</span>')
+
+
+class TrialChunkVersionTest(SimpleTestCase):
+    TRIAL_RESULT = PromptsPageTest.TRIAL_RESULT
+    backend = PromptsPageTest.backend
+
+    def trial(self, method):
+        self.backend(
+            {
+                ("GET", "/chunk-versions"): (200, CHUNK_VERSIONS),
+                ("POST", "/analysis/trial"): (
+                    200,
+                    self.TRIAL_RESULT | {"method": method, "chunk_version": "small"},
+                ),
+            }
+        )
+        response = self.client.post(
+            reverse("prompt_set_trial", args=["stability"]),
+            {"doi": "10.1/a", "rendition": "ocr", "method": method, "chunking": "small"},
+        )
+        return response, next(body for m, _, body in self.calls if m == "POST")
+
+    def test_a_retrieval_trial_sends_the_chosen_version_and_keeps_it_chosen(self):
+        response, body = self.trial("retrieval")
+        self.assertEqual(body["chunking"], "small")
+        self.assertContains(response, '<option value="small" selected')
+
+    def test_a_prompted_trial_sends_no_version(self):
+        _, body = self.trial("prompted")
+        self.assertNotIn("chunking", body)

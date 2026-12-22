@@ -514,6 +514,16 @@ pre {
     margin-top: 0.3rem;
 }
 
+.chunk-sets {
+    margin-top: 0.3rem;
+    font-size: 0.85rem;
+}
+
+.chunk-sets ul {
+    margin: 0.2rem 0 0;
+    padding-left: 1.1rem;
+}
+
 .rendition-line .muted {
     width: 2.6rem;
 }

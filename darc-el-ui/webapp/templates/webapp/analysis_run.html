@@ -19,6 +19,7 @@
     <div class="kv-list">
         <div class="kv-item"><span class="kv-key">Method / Rendition</span><span class="kv-value">{{ run.method }}/{{ run.rendition }}</span></div>
         <div class="kv-item"><span class="kv-key">Model</span><span class="kv-value">{{ run.model }}</span></div>
+        <div class="kv-item"><span class="kv-key">Chunk version</span><span class="kv-value chunk-version">{% include "webapp/_run_chunk_version.html" %}</span></div>
         <div class="kv-item"><span class="kv-key">Settings</span><span class="kv-value">{{ run.settings|default:"-" }}</span></div>
         <div class="kv-item"><span class="kv-key">State</span><span class="kv-value">{{ run.state }} · {{ run.message|default:"" }}</span></div>
         <div class="kv-item"><span class="kv-key">Started / finished</span><span class="kv-value">{{ run.started_at|slice:":19" }} / {{ run.finished_at|slice:":19"|default:"-" }}</span></div>

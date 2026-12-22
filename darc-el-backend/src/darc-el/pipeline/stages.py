@@ -25,7 +25,7 @@ from analysis import (
 from benchmark import BenchmarkReport, BenchmarkService, NoGroundTruthInScope
 from corpus import CorpusService
 from ground_truth import GroundTruth
-from indexing import IndexOutcome, RenditionIndexService
+from indexing import CHUNKING_FIELD, IndexOutcome, RenditionIndexService
 from infra.doi import normalize_doi
 from infra.llm import ReasoningEffort
 from pydantic import BaseModel, Field
@@ -102,6 +102,10 @@ class PipelineRequest(BaseModel):
         ge=1,
         description="Missing = the chat model's registry value; null = not sent.",
     )
+    chunking: str | None = Field(
+        default=None,
+        description=f"{CHUNKING_FIELD} Used by Indexing and the Retrieval Method only.",
+    )
     overwrite_extraction: bool = False
     overwrite_index: bool = False
     overwrite_findings: bool = False
@@ -158,7 +162,7 @@ class Pipeline:
     - `corpus`: the source PDFs, and where Text Extraction writes the Markdown Renditions
     - `ground_truth`: the Documents in scope by default; None when there is none
     - `text_extraction(methods)`: a Text Extraction able to run these methods
-    - `indexer()`: Indexing's indexer, only asked for when the retrieval method runs
+    - `indexer(chunking)`: Indexing's indexer of that Chunk version (None: the default), only asked for when the retrieval method runs
     - `analysis_runs`: planning and executing Analysis Runs, and which Documents have a
       Rendition
     - `benchmark()`: the Benchmark, only asked for when there is a Ground Truth to score against
@@ -170,7 +174,7 @@ class Pipeline:
         corpus: CorpusService,
         ground_truth: GroundTruth | None,
         text_extraction: Callable[[list[ExtractionMethod]], MarkdownExtractionService],
-        indexer: Callable[[], RenditionIndexService],
+        indexer: Callable[[str | None], RenditionIndexService],
         analysis_runs: AnalysisRunService,
         benchmark: Callable[[], BenchmarkService],
     ) -> None:
@@ -184,9 +188,10 @@ class Pipeline:
     # -- scope --------------------------------------------------------------
 
     def check(self, request: PipelineRequest) -> None:
-        """NotConfigured when an Analysis Method of the request is not set up."""
+        """NotConfigured when an Analysis Method of the request is not set up, ValueError when
+        the Retrieval Method is asked for with an unknown Chunk version."""
         for method in request.methods:
-            self.analysis_runs.check(method)
+            self.analysis_runs.check(method, request.chunking)
 
     def run_scope(self, request: PipelineRequest) -> RunScope:
         """The scope the pipeline's Analysis Runs record."""
@@ -297,7 +302,7 @@ class Pipeline:
     def _indexing(self, request, report, pdfs, events, should_stop) -> StageReport:
         if AnalysisMethod.RETRIEVAL not in request.methods:
             return StageReport(name="indexing", state="skipped", message="No retrieval method.")
-        indexer = self.indexer()
+        indexer = self.indexer(request.chunking)
         details: dict[str, Any] = {}
         failed = 0
         for rendition in request.renditions:
@@ -363,6 +368,7 @@ class Pipeline:
                     dois=dois,
                     scope=report.scope,
                     overwrite=request.overwrite_findings,
+                    chunking=request.chunking,
                     **overrides,
                 )
                 run, prompt_sets, asker = self.analysis_runs.plan(run_request)

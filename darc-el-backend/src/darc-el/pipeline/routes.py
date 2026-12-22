@@ -23,7 +23,9 @@ router = APIRouter()
         "Poll GET /pipeline/status."
     ),
     responses={
-        400: {"description": "No Documents with a PDF, or invalid Prompt Set."},
+        400: {
+            "description": "No Documents with a PDF, invalid Prompt Set or unknown Chunk version."
+        },
         404: {"description": "The PDF source folder or a Prompt Set file is missing."},
         409: {
             "description": "A pipeline, an Analysis Run, Text Extraction or Indexing is running."

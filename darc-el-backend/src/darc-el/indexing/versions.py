@@ -90,6 +90,12 @@ class ChunkSet(BaseModel):
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:24]
 
 
+# The `chunking` field of the requests that cut or search Chunks.
+CHUNKING_FIELD = (
+    "Name of the Chunk version, as listed by GET /chunk-versions; missing or null = the default."
+)
+
+
 class _VersionsFile(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

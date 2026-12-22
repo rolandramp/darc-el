@@ -236,13 +236,16 @@
                 {% for value, name in methods %}<option value="{{ value }}"{% if trial_form.method == value %} selected{% endif %}>{{ name }}</option>{% endfor %}
             </select>
         </p>
+        <p data-retrieval-only>
+            {% include "webapp/_chunk_version_select.html" with id="trial_chunking" selected=trial_form.chunking %}
+        </p>
         <p class="form-actions"><button class="btn" type="submit">Run Prompt Trial</button></p>
     </form>
     {% if trial_error %}
     <p class="error">{{ trial_error }}</p>
     {% endif %}
     {% if trial_result %}
-    <h3 class="section-title">Result <span class="muted">· {{ trial_result.doi }} · {{ trial_result.prompt_version }} · {{ trial_result.model }}</span></h3>
+    <h3 class="section-title">Result <span class="muted">· {{ trial_result.doi }} · {{ trial_result.prompt_version }} · {{ trial_result.model }}{% if trial_result.chunk_version %} · {{ trial_result.chunk_version }}{% endif %}</span></h3>
     {% if trial_result.used_as_example %}<p class="note">This Document is a few-shot example source of the Prompt Set.</p>{% endif %}
     <div class="finding-value">
         <strong>Finding: {% if trial_result.finding.reported %}<span class="status-badge status-ok">reported</span>{% else %}<span class="status-badge status-warn">not reported</span>{% endif %}</strong>
@@ -267,6 +270,7 @@
     {% endif %}
     {% endif %}
 </section>
+{% include "webapp/_chunk_version_toggle.html" %}
 {% endif %}
 {% endif %}
 {% endblock %}

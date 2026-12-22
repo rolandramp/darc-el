@@ -15,6 +15,7 @@ from .neo4j_store import Neo4jChunkStore
 from .operation import KIND, IndexingWorkspace, RenditionIndexRequest, start
 from .store import ChunkStore, IndexRecord, InMemoryChunkStore, RenditionChunk, RetrievedChunk
 from .versions import (
+    CHUNKING_FIELD,
     ChunkSet,
     ChunkVersion,
     ChunkVersions,
@@ -23,6 +24,7 @@ from .versions import (
 )
 
 __all__ = [
+    "CHUNKING_FIELD",
     "CUTTERS",
     "KIND",
     "ChunkSet",

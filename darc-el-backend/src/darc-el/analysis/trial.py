@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 from corpus import RenditionStore
 from ground_truth import ExpectedFinding, GroundTruth
-from indexing import RetrievedChunk
+from indexing import CHUNKING_FIELD, RetrievedChunk
 from infra import tracing
 from infra.doi import normalize_doi
 from pydantic import BaseModel, Field
@@ -33,6 +33,9 @@ class PromptTrialRequest(BaseModel):
     version: int | None = Field(
         default=None, ge=1, description="Prompt Set version number; empty = the latest version."
     )
+    chunking: str | None = Field(
+        default=None, description=f"{CHUNKING_FIELD} The Prompted Method ignores it."
+    )
 
 
 class PromptTrialResult(BaseModel):
@@ -42,6 +45,9 @@ class PromptTrialResult(BaseModel):
     rendition: Rendition
     model: str
     prompt_version: str = Field(description="Tag of the Prompt Set version used, e.g. v3+1a2b….")
+    chunk_version: str | None = Field(
+        default=None, description="Retrieval Method: name of the Chunk version searched."
+    )
     finding: PropertyFinding
     expected: ExpectedFinding | None = Field(
         default=None, description="None when the Document is not in the Ground Truth."
@@ -79,7 +85,7 @@ class PromptTrialService:
         request: PromptTrialRequest,
         on_page: Callable[[PageOutcome], None] | None = None,
     ) -> PromptTrialResult:
-        self.methods.check(request.method)
+        chunk_version = self.methods.version(request.method, request.chunking)
         doi = normalize_doi(request.doi)
         if request.version is None:
             version = self.prompt_sets.latest(request.property)
@@ -89,7 +95,7 @@ class PromptTrialService:
         if doi not in self.store.available(request.rendition):
             raise FileNotFoundError(f"no {request.rendition.value} Rendition for {doi}")
         asker = self.asker_factory(request.model)
-        method = self.methods.build(request.method, asker)
+        method = self.methods.build(request.method, asker, request.chunking)
 
         started = time.monotonic()
         with tracing.trace_scope(
@@ -119,6 +125,7 @@ class PromptTrialService:
             rendition=request.rendition,
             model=asker.model,
             prompt_version=version.tag,
+            chunk_version=chunk_version.name if chunk_version else None,
             finding=result.finding,
             expected=self._expected(doi, request.property),
             used_as_example=doi in prompt_set.excluded_dois(),
@@ -149,7 +156,7 @@ def format_trial(result: PromptTrialResult) -> str:
         lines.append("! this Document is a few-shot example source: excluded from the Benchmark")
     errors = [p for p in result.pages if p.error]
     if result.retrieved:
-        lines.append(f"retrieved {len(result.retrieved)} Chunks:")
+        lines.append(f"retrieved {len(result.retrieved)} Chunks ({result.chunk_version}):")
         for chunk in result.retrieved:
             preview = " ".join(chunk.text.split())[:90]
             lines.append(f"  p{chunk.page} #{chunk.index} score {chunk.score:.3f}  {preview}")

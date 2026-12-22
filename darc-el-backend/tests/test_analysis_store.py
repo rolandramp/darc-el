@@ -60,6 +60,13 @@ class StoreContract:
                     self.assertEqual({name: getattr(record, name) for name in sent}, parameters)
                     self.assertIs(record.use_json_schema, True)
 
+    def test_a_run_keeps_the_chunk_version_it_searched(self):
+        run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+        self.assertIsNone(self.store.get_run(run.id).chunk_version)
+        self.store.save_run(run.model_copy(update={"chunk_version": "small"}))
+        self.assertEqual(self.store.get_run(run.id).chunk_version, "small")
+        self.assertEqual([r.chunk_version for r in self.store.list_runs()], ["small"])
+
     def test_a_finding_gets_a_trace_id_only_when_it_has_none(self):
         run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
         finding = self.store.run_findings(run.id)[0]

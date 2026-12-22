@@ -60,6 +60,7 @@ class IndexingOperationTest(IndexingFixture):
                 "rendition": "ocr",
                 "dois": [DOI],
                 "overwrite": True,
+                "chunk_version": "window-1200-150",
                 "done": 0,
                 "total": None,
                 "recent": [],
@@ -68,7 +69,13 @@ class IndexingOperationTest(IndexingFixture):
         )
         self.assertEqual(
             launch.reply,
-            {"status": "started", "rendition": "ocr", "dois": [DOI], "overwrite": True},
+            {
+                "status": "started",
+                "rendition": "ocr",
+                "dois": [DOI],
+                "overwrite": True,
+                "chunk_version": "window-1200-150",
+            },
         )
 
     def test_work_reports_each_document_and_stores_its_chunks(self):

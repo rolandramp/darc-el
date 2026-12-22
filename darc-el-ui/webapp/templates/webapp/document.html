@@ -154,13 +154,18 @@
             <span class="kv-key">Indexing</span>
             <span class="kv-value">
                 <span class="status-badge {% if index_status.state == 'completed' %}status-ok{% elif index_status.state == 'failed' %}status-fail{% else %}status-warn{% endif %}">{{ index_status.state|default:"unknown" }}</span>
-                {% if index_status.state == 'running' %}{{ index_status.rendition }}: {{ index_status.done }} / {{ index_status.total|default:"?" }}{% if index_status.current %} · {{ index_status.current }}{% endif %}{% else %}{{ index_status.message }}{% endif %}
+                {% if index_status.state == 'running' %}{{ index_status.rendition }}{% if index_status.chunk_version %} ({{ index_status.chunk_version }}){% endif %}: {{ index_status.done }} / {{ index_status.total|default:"?" }}{% if index_status.current %} · {{ index_status.current }}{% endif %}{% else %}{{ index_status.message }}{% endif %}
             </span>
         </div>
         {% if busy and busy != 'Text Extraction' and busy != 'Indexing' %}
         <div class="kv-item"><span class="kv-key">Busy</span><span class="kv-value">{{ busy }} is running (see Analysis).</span></div>
         {% endif %}
     </div>
+    <form method="get" class="form-actions">
+        {% include "webapp/_chunk_version_select.html" with id="chunking" selected=chunking reload=True %}
+        <noscript><button class="btn" type="submit">Show</button></noscript>
+        <span class="note">Indexing on this page uses it, and the Indexing states below are its.</span>
+    </form>
     <div class="form-actions">
         {% for item in pending %}
         <form method="post" class="inline-form" id="extract-pending-{{ item.key }}">
@@ -215,6 +220,7 @@
         <span>Readiness</span>
         <span class="pill">{{ rows|length }} Documents</span>
     </div>
+    {% if chunking %}<p class="note">Indexed with the Chunk version {{ chunking }}.</p>{% endif %}
     <div class="kv-list">
         {% for ready in readiness %}
         <div class="kv-item">
@@ -323,6 +329,16 @@
                                 <button class="btn btn-small" type="submit" {% if cell.index_blocked %}disabled title="{{ cell.index_blocked }}"{% endif %}>{% if cell.reindex %}Re-index{% else %}Index{% endif %}</button>
                             </form>
                         </div>
+                        {% if cell.chunk_sets %}
+                        <details class="chunk-sets">
+                            <summary>Chunk sets ({{ cell.chunk_sets|length }})</summary>
+                            <ul>
+                                {% for set in cell.chunk_sets %}
+                                <li title="{% if set.indexed_at %}Indexed {{ set.indexed_at|slice:':19' }}{% endif %}{% if set.embedding_model %} with {{ set.embedding_model }}{% endif %}{% if set.error %}; {{ set.error }}{% endif %}">{{ set.chunk_version|default:"unnamed version" }}{% if set.other_model %} ({{ set.embedding_model|default:"embedding model not recorded" }}){% endif %}: {{ set.label }}, {{ set.chunk_count }} Chunks</li>
+                                {% endfor %}
+                            </ul>
+                        </details>
+                        {% endif %}
                     </td>
                     {% endfor %}
                     <td>
