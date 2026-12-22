@@ -28,8 +28,11 @@ from tests.fakes import (
     CHAT_PARAMETERS,
     FakeChatClient,
     InMemoryPromptSetRepository,
+    answer_timeout,
+    connect_timeout,
     last_passage,
     markdown,
+    unreachable,
 )
 from tests.paths import REPO_ROOT
 
@@ -183,6 +186,33 @@ class AnalysisRunServiceTest(RunFixture):
         self.assertEqual(service.run(request).summary()["reused"], 1)
         bigger = service.run(request.model_copy(update={"max_tokens": 4096}))
         self.assertEqual(bigger.summary()["analysed"], 1)
+
+    def test_a_timed_out_page_fails_alone_and_the_run_completes(self):
+        def slow_intro(messages, n):
+            return answer_timeout() if "intro" in last_passage(messages) else reply(messages, n)
+
+        self.client = FakeChatClient(slow_intro)
+        run = self.service().run(
+            AnalysisRunRequest(properties=[Property.OVERPOTENTIAL], dois=[A, B])
+        )
+        self.assertEqual(run.state, "completed")
+        self.assertEqual(run.summary()["analysed"], 2)
+        self.assertEqual(len(self.client.calls), 3)  # A's two pages and B's one, each once
+        finding = next(f for f in self.store.run_findings(run.id) if f.doi == A)
+        self.assertEqual((finding.pages_asked, finding.pages_failed), (2, 1))
+        self.assertTrue(finding.reported)
+
+    def test_a_provider_that_cannot_be_reached_fails_the_run_after_its_retries(self):
+        for name, error in {"refused": unreachable(), "connect timeout": connect_timeout()}.items():
+            with self.subTest(name):
+                self.client = FakeChatClient(lambda messages, n: error)
+                service = self.service()
+                service.asker_factory = lambda model: PropertyAsker(
+                    self.client, "m", **CHAT_PARAMETERS, sleep=lambda seconds: None
+                )
+                run = service.run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+                self.assertEqual((run.state, run.outcomes), ("failed", []))
+                self.assertEqual(len(self.client.calls), 3)
 
     def test_overwrite_asks_again(self):
         request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL])

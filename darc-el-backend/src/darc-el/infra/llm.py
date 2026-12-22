@@ -392,7 +392,8 @@ class OpenAIClientService(BaseModel):
 
     def _build_client(self, model_name: str) -> Any:
         """A client from the client factory as it comes, else one through infra.tracing:
-        traced for chat and OCR models, never for embedding models."""
+        traced for chat and OCR models, never for embedding models, and without its own retries
+        for models with chat parameters (a role-less one can be used for chat too)."""
         model = self.models[model_name]
         provider_name = model.provider
         provider = self.providers[provider_name]
@@ -409,7 +410,12 @@ class OpenAIClientService(BaseModel):
             return self.client_factory(base_url, api_key)
         from infra.tracing import openai_client
 
-        return openai_client(base_url, api_key, traced=model.role != "embedding")
+        return openai_client(
+            base_url,
+            api_key,
+            traced=model.role != "embedding",
+            client_retries=not isinstance(model.parameters, ChatParameters),
+        )
 
     def get_client(self, model_name: str | None = None) -> Any:
         """The client for a registered model (the default chat model when none is named).

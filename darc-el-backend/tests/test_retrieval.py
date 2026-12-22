@@ -29,6 +29,7 @@ from tests.fakes import (
     CHAT_PARAMETERS,
     FakeChatClient,
     FakeModels,
+    answer_timeout,
     config_prompt_set_map,
     config_prompt_sets,
     last_passage,
@@ -209,6 +210,28 @@ class MethodBuilderTest(RetrievalFixture):
 
 
 class RetrievalRunAndTrialTest(RetrievalFixture):
+    def test_a_timeout_fails_that_finding_and_the_run_goes_on(self):
+        self.client = FakeChatClient(
+            lambda messages, n: answer_timeout() if n == 1 else answer_from_passage(messages, n)
+        )
+        run = AnalysisRunService(
+            renditions=self.renditions,
+            prompt_sets=config_prompt_sets(),
+            asker_factory=self.asker,
+            store=InMemoryAnalysisStore(),
+            methods=self.methods,
+        ).run(
+            AnalysisRunRequest(
+                method=AnalysisMethod.RETRIEVAL,
+                properties=[Property.STABILITY, Property.OVERPOTENTIAL],
+                dois=[DOI],
+            )
+        )
+        self.assertEqual(run.state, "completed")
+        self.assertEqual([o.status for o in run.outcomes], ["failed", "analysed"])
+        self.assertIn("did not answer within 600 s", run.outcomes[0].error)
+        self.assertEqual(len(self.client.calls), 2)
+
     def test_run_with_retrieval_keeps_findings_apart_from_prompted(self):
         store = InMemoryAnalysisStore()
         service = AnalysisRunService(

@@ -351,6 +351,51 @@ class UrlOverrideClientsTest(EnabledTracingTestCase):
         self.assertIs(type(models.embedder().client), openai.OpenAI)
 
 
+class ClientRetriesTestCase:
+    """Chat clients don't retry by themselves (PropertyAsker does); OCR and embedding clients
+    keep the OpenAI client's default."""
+
+    def test_registry_clients(self):
+        from infra.llm import OpenAIClientService
+        from infra.llm_registry import parse_registry
+
+        from tests.fakes import CHAT_PARAMETERS, parameter_registry
+
+        config = parameter_registry()[0].registry_config.model_dump()
+        config["models"]["roleless-chat"] = {"provider": "local", "parameters": CHAT_PARAMETERS}
+        registry = OpenAIClientService(registry_config=parse_registry(config))
+        for model, retries in {
+            "chat-a": 0,
+            "roleless-chat": 0,
+            "bare": openai.DEFAULT_MAX_RETRIES,  # no chat parameters: can't be asked
+            "ocr-a": openai.DEFAULT_MAX_RETRIES,
+            "embed": openai.DEFAULT_MAX_RETRIES,
+        }.items():
+            with self.subTest(model):
+                self.assertEqual(registry.get_client(model).max_retries, retries)
+
+    def test_url_clients(self):
+        from workspace import LlmModels
+
+        models = LlmModels(
+            live_registry,
+            chat_url="http://localhost:1235",
+            embed_url="http://localhost:8201",
+            ocr_url="http://localhost:8200",
+        )
+        self.assertEqual(models.asker(None).client.max_retries, 0)
+        self.assertEqual(models.ocr().client.max_retries, openai.DEFAULT_MAX_RETRIES)
+        self.assertEqual(models.embedder().client.max_retries, openai.DEFAULT_MAX_RETRIES)
+
+
+class TracedClientRetriesTest(ClientRetriesTestCase, EnabledTracingTestCase):
+    pass
+
+
+class PlainClientRetriesTest(ClientRetriesTestCase, DisabledTracingTestCase):
+    pass
+
+
 class DisabledRegistryClientsTest(DisabledTracingTestCase):
     def test_every_model_gets_a_plain_client(self):
         registry = live_registry()

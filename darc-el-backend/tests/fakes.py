@@ -12,6 +12,9 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
+import httpx2
+import openai
+
 # Model Parameters for tests, as a registry entry would give them.
 CHAT_PARAMETERS: dict[str, Any] = {
     "temperature": 0.0,
@@ -19,6 +22,10 @@ CHAT_PARAMETERS: dict[str, Any] = {
     "use_json_schema": True,
     "top_p": None,
     "reasoning_effort": None,
+    "seed": None,
+    "presence_penalty": None,
+    "top_k": None,
+    "request_timeout": 600,
 }
 OCR_PARAMETERS: dict[str, Any] = {
     "temperature": 0.0,
@@ -49,6 +56,25 @@ class FakeChatClient:
         if content is not None and not isinstance(content, str):
             content = json.dumps(content)
         return {"choices": [{"message": {"content": content}, "finish_reason": finish_reason}]}
+
+
+def _client_error(error_class: type, cause: Exception) -> Exception:
+    """An error as the OpenAI client raises it: its own class, with the transport's as cause."""
+    error = error_class(request=httpx2.Request("POST", "http://provider.invalid/v1"))
+    error.__cause__ = cause
+    return error
+
+
+def answer_timeout() -> Exception:
+    return _client_error(openai.APITimeoutError, httpx2.ReadTimeout("slow"))
+
+
+def connect_timeout() -> Exception:
+    return _client_error(openai.APITimeoutError, httpx2.ConnectTimeout("no route"))
+
+
+def unreachable() -> Exception:
+    return _client_error(openai.APIConnectionError, httpx2.ConnectError("refused"))
 
 
 def last_passage(messages: list[dict[str, str]]) -> str:

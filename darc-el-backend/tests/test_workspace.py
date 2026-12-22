@@ -11,6 +11,7 @@ from vocabulary import AnalysisMethod, Property, Rendition
 from workspace import LlmModels, MemoryStorage, Neo4jStorage, Workspace
 
 from tests.fakes import (
+    CHAT_PARAMETERS,
     BrokenStorage,
     FakeChatClient,
     FakeModels,
@@ -261,6 +262,21 @@ class LlmModelsTest(unittest.TestCase):
         self.assertNotIn("top_p", payload)
         self.assertNotIn("reasoning_effort", payload)
 
+    def test_the_asker_takes_the_sampling_parameters_and_timeout_of_the_registry(self):
+        parameters = CHAT_PARAMETERS | {
+            "seed": 3,
+            "presence_penalty": 0.0,
+            "top_k": 40,
+            "request_timeout": 75,
+        }
+        registry, _ = parameter_registry(
+            sampled={"provider": "local", "role": "chat", "parameters": parameters}
+        )
+        payload = sent(LlmModels(lambda: registry).asker("sampled"))
+        self.assertEqual((payload["seed"], payload["presence_penalty"]), (3, 0.0))
+        self.assertEqual(payload["extra_body"], {"top_k": 40})
+        self.assertEqual(payload["timeout"].read, 75)
+
     def test_a_role_less_model_without_chat_parameters_is_refused(self):
         registry, _ = parameter_registry()
         with self.assertRaisesRegex(ValueError, "model 'bare' has no chat parameters"):
@@ -280,7 +296,7 @@ class LlmModelsTest(unittest.TestCase):
             payload = sent(models.asker("chat-b"))
             self.assertEqual((payload["model"], payload["max_tokens"]), ("chat-b", 99))
             self.assertNotIn("top_p", payload)
-        built.assert_called_once_with("http://localhost:1235/", traced=True)
+        built.assert_called_once_with("http://localhost:1235/", traced=True, client_retries=False)
 
     def test_ocr_takes_the_registry_parameters_of_the_default_ocr_model(self):
         registry, _ = parameter_registry()
