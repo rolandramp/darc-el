@@ -75,6 +75,7 @@ from .retrieval_check import (
     format_retrieval_check,
     prompted_findings,
 )
+from .retrieval_options import RetrievalOption
 from .runs import FINDING_ERRORS, AnalysisRunService, RunCancelled
 from .store import AnalysisStore, InMemoryAnalysisStore
 from .trace_migration import MigrationSummary, TraceLookup, migrate_traces
@@ -128,6 +129,7 @@ __all__ = [
     "RetrievalCheck",
     "RetrievalCheckReport",
     "RetrievalMethod",
+    "RetrievalOption",
     "RunCancelled",
     "RunScope",
     "RunState",

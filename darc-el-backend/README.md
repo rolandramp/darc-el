@@ -907,6 +907,8 @@ python src/analyze_cli.py benchmark --latest
 python src/analyze_cli.py retrieval-check --embed-base-url http://localhost:8201
 # the same for another Chunk version of config/chunking.yaml
 python src/analyze_cli.py retrieval-check --chunking <name> --embed-base-url http://localhost:8201
+# the same with keyword search on top (or: neighbours)
+python src/analyze_cli.py retrieval-check --option keyword --embed-base-url http://localhost:8201
 
 # everything: PDFs -> Markdown -> Chunks -> 4 runs -> Benchmark
 python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \
@@ -964,6 +966,14 @@ targets missed in the top 8, with their pages.
 
 `--chunking <name>` checks another [Chunk version](#chunk-versions) than the default; the result
 names the version and its effective values.
+
+`--option` tries something on top of the Retrieval Method's ranking, in the check only; the
+result names it:
+
+- `keyword`: the Chunks are also ranked by keyword (BM25, with the words of the Property's queries),
+  and the two rankings are fused by rank;
+- `neighbours`: each retrieved Chunk brings along the ones before and after it. This sends more text,
+  so compare within the 9,600 characters too.
 
 It cuts and embeds in memory and only reads from Neo4j. Without Neo4j it uses the Ground Truth
 only and says so. A Property without a Prompt Set in Neo4j takes its queries from `config/prompts`,

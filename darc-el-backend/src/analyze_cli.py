@@ -24,6 +24,7 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import get_args
 
 PACKAGE_ROOT = Path(__file__).resolve().parent / "darc-el"
 if str(PACKAGE_ROOT) not in sys.path:
@@ -111,6 +112,7 @@ def _add_storage_options(parser: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from analysis import RetrievalOption
     from vocabulary import Property, Rendition
 
     parser = argparse.ArgumentParser(description="Property Analysis (DARC-EL)")
@@ -219,6 +221,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Comma-separated DOIs (default: every Document with a Ground Truth value or quote)",
     )
     _add_chunking_option(check)
+    check.add_argument(
+        "--option",
+        default=None,
+        choices=get_args(RetrievalOption),
+        help="Try this on top of the Retrieval Method's ranking (default: nothing)",
+    )
     check.add_argument("--source", default=str(REPO_ROOT / "data"), help="Folder with the PDFs")
     check.add_argument(
         "--neo4j-uri",
@@ -548,7 +556,7 @@ def cmd_retrieval_check(args: argparse.Namespace, workspace) -> int:
         )
 
     try:
-        report = workspace.retrieval_check(PROMPT_SEED_DIR, args.chunking).run(
+        report = workspace.retrieval_check(PROMPT_SEED_DIR, args.chunking, args.option).run(
             [Rendition(name) for name in _split(args.renditions)],
             _split(args.dois) or None,
             on_progress,

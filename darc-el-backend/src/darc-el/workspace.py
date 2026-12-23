@@ -22,6 +22,7 @@ from analysis import (
     PromptTrialService,
     PropertyAsker,
     RetrievalCheck,
+    RetrievalOption,
     excluded_dois,
     prompted_findings,
     read_seed,
@@ -500,11 +501,14 @@ class Workspace:
         )
 
     def retrieval_check(
-        self, prompt_seed_dir: Path = SEED_DIR, chunking: str | None = None
+        self,
+        prompt_seed_dir: Path = SEED_DIR,
+        chunking: str | None = None,
+        option: RetrievalOption | None = None,
     ) -> RetrievalCheck:
-        """The retrieval check of the Chunk version named (default: the file's default), with the
-        stored Prompt Sets and Prompted Findings. Without Neo4j it has no Findings; a Property
-        without a stored Prompt Set takes its seed file."""
+        """The retrieval check of the Chunk version named (default: the file's default), with an
+        option on top if one is given, and the stored Prompt Sets and Prompted Findings. Without
+        Neo4j it has no Findings; a Property without a stored Prompt Set takes its seed file."""
         from neo4j.exceptions import DriverError, Neo4jError
 
         version = self.chunk_versions.get(chunking)
@@ -527,6 +531,7 @@ class Workspace:
             pdfs=document_pdfs(self.source_root, self.doi_overrides),
             without_neo4j=without_neo4j,
             seeded=seeds.keys(),
+            option=option,
         )
 
     def benchmark_service(self) -> BenchmarkService:

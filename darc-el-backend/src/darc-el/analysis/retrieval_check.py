@@ -6,7 +6,8 @@ found when one retrieved Chunk contains it, so one cut in two by a Chunk border 
 target the Rendition doesn't contain is counted apart: no Chunk could hold it. "The Rendition" is
 the text both Analysis Methods read, without its back matter.
 
-Chunks are cut and embedded in memory, and ranked by the Retrieval Method's own code.
+Chunks are cut and embedded in memory, and ranked by the Retrieval Method's own code. An option from
+`retrieval_options` can be tried on top of that ranking.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from .evidence import EvidenceChecker, comparable
 from .models import StoredFinding
 from .prompt_sets import PromptSetVersion
 from .retrieval import DEFAULT_TOP_K, query_vectors, rank_chunks
+from .retrieval_options import RetrievalOption, retrieve_with
 from .store import AnalysisStore
 from .value_text import ValueFinder
 
@@ -65,7 +67,7 @@ class Target(BaseModel):
         default_factory=list, description="Pages with the target; empty = not in the text."
     )
     rank: int | None = Field(
-        default=None, description="Rank of the best Chunk containing it; None = in no Chunk."
+        default=None, description="Best rank that gives a Chunk containing it; None = in no Chunk."
     )
     in_budget: bool = False
 
@@ -103,6 +105,9 @@ class RetrievalCheckReport(BaseModel):
     chunk_version: str
     chunks: str = Field(description="The Chunk version's effective values.")
     cleanup: bool = Field(description="Whether the version's cleanup was on.")
+    option: RetrievalOption | None = Field(
+        default=None, description="What was tried on top of the Retrieval Method's own ranking."
+    )
     embedding_model: str
     prompt_versions: dict[Property, str]
     queries: dict[Property, list[str]]
@@ -220,6 +225,7 @@ class RetrievalCheck:
         pdfs: Mapping[str, Path] | None = None,
         without_neo4j: str | None = None,
         seeded: Collection[Property] = (),
+        option: RetrievalOption | None = None,
     ) -> None:
         self.renditions = renditions
         self.embedder = embedder
@@ -230,6 +236,7 @@ class RetrievalCheck:
         self.pdfs = pdfs or {}
         self.without_neo4j = without_neo4j
         self.seeded = seeded
+        self.option = option
         self._vectors: dict[Property, list[list[float]]] = {}
 
     def run(
@@ -278,6 +285,7 @@ class RetrievalCheck:
             chunk_version=self.version.name,
             chunks=self.version.settings,
             cleanup=self.version.cleanup,
+            option=self.option,
             embedding_model=self.embedder.model_name,
             prompt_versions={prop: self._prompt_set(prop).tag for prop in used},
             queries={prop: self._prompt_set(prop).prompt_set.retrieval_queries for prop in used},
@@ -321,11 +329,19 @@ class RetrievalCheck:
                 self._query_vectors(prop),
                 top_k=outcome.chunk_count,
             )
-            chunks = [_Text(chunk.text) for chunk in ranked]
-            budget = [_Text(text) for text in within_budget(ranked, BUDGET_CHARACTERS)]
+            queries = self._prompt_set(prop).prompt_set.retrieval_queries
+            sent = retrieve_with(self.option, ranked, queries)
+            texts = [[_Text(chunk.text) for chunk in chunks] for chunks in sent]
+            in_order = [chunk for chunks in sent for chunk in chunks]
+            budget = [_Text(text) for text in within_budget(in_order, BUDGET_CHARACTERS)]
             for target in looked_for:
                 target.rank = next(
-                    (rank for rank, chunk in enumerate(chunks, 1) if chunk.contains(target)), None
+                    (
+                        rank
+                        for rank, chunks in enumerate(texts, 1)
+                        if any(chunk.contains(target) for chunk in chunks)
+                    ),
+                    None,
                 )
                 target.in_budget = any(text.contains(target) for text in budget)
         return CheckedDocument(
@@ -378,6 +394,8 @@ def _rows(targets: Sequence[Target]) -> list[CheckRow]:
 def format_retrieval_check(report: RetrievalCheckReport) -> str:
     """The table, what it leaves out, and the targets missed at the Retrieval Method's top k."""
     lines = [f"Chunks {report.chunk_version} ({report.chunks}), {report.embedding_model}"]
+    if report.option:
+        lines[0] += f", with {report.option}"
     if report.without_neo4j:
         lines.append(f"Ground Truth only: Neo4j could not be read ({report.without_neo4j})")
     if report.seeded_prompt_sets:

@@ -376,6 +376,76 @@ class RetrievalCheckTest(unittest.TestCase):
             self.assertIn(f"Chunks {version} (", stdout)
         self.assertIn("structure;revision=1;size=1200", report["chunks"])
 
+    def test_neighbours_bring_the_chunks_beside_each_retrieved_one(self):
+        # Ten Chunks on topic outrank the values. 310 mV stands right after the best one, 350 mV
+        # two Chunks further, beside no other Chunk on topic.
+        best, others = "overpotential " * 20, "overpotential stability " * 10
+        pages = {1: best, 2: OFF_TOPIC, 3: "cost cost cost", 4: "cost cost cost: 350 mV."}
+        pages |= {5: "cost cost cost"} | {n: others for n in range(6, 15)}
+        self.write(pages)
+        _, _, _, plain = self.check("--renditions", "ocr")
+        _, stdout, _, report = self.check("--renditions", "ocr", "--option", "neighbours")
+
+        self.assertEqual((plain["option"], report["option"]), (None, "neighbours"))
+        self.assertIn("with neighbours", stdout)
+        self.assertEqual(self.row(plain)["found_in_top"]["8"], 0)
+        self.assertEqual(self.row(report)["found_in_top"]["8"], 1)
+        ranks = {t["value"]: t["rank"] for t in report["targets"] if t["value"] in (310, 350)}
+        self.assertEqual(ranks[310], 1)
+        self.assertGreater(ranks[350], 8)
+
+    def test_neighbours_use_up_the_budget(self):
+        # The four best Chunks and their neighbours are 8 x 1,200 characters: the fifth on topic,
+        # which holds the value, no longer fits.
+        on_topic, off_topic = "overpotential " * 20, "cost cost cost"
+        pages = {n: (on_topic if n % 2 else off_topic).ljust(1200, "x") for n in range(1, 9)}
+        pages[9] = ("overpotential stability " * 20 + "310 mV").ljust(1200, ".")
+        self.write(pages)
+        _, _, _, plain = self.check("--renditions", "ocr")
+        _, _, _, report = self.check("--renditions", "ocr", "--option", "neighbours")
+
+        self.assertEqual(self.row(plain)["found_in_budget"], 1)
+        row = self.row(report)
+        self.assertEqual((row["found_in_top"]["8"], row["found_in_budget"]), (1, 0))
+
+    def test_keyword_search_finds_the_terms_of_the_queries_however_they_are_written(self):
+        # Closest to the queries' vectors are ten Chunks on topic. The value stands in a Chunk that
+        # shares only the terms "η10" and "mA cm-2" with the queries.
+        pages = {n: "overpotential stability " * 10 + "mV" for n in range(1, 11)}
+        for terms in (
+            "η10 and mA cm-2",
+            r"$\eta_{10}$ and $\mathrm{mA~cm^{-2}}$",
+            "η<sub>10</sub> and mA cm⁻²",
+            "η10 and mA cm −2",
+        ):
+            self.write(pages | {11: f"cost cost cost {terms}: 310 mV."})
+            _, _, _, plain = self.check("--renditions", "ocr")
+            _, stdout, _, report = self.check("--renditions", "ocr", "--option", "keyword")
+
+            self.assertEqual(self.row(plain)["found_in_top"]["8"], 0)
+            self.assertEqual(self.row(report)["found_in_top"]["8"], 1, terms)
+            self.assertIn("with keyword", stdout)
+
+    def test_a_term_counts_the_same_in_every_spelling(self):
+        # Ten other Chunks share all terms but "cm-2" with the value's, and are shorter.
+        others = {n: "cost cost cost η10 mA mV" for n in range(2, 12)}
+
+        def rank(terms):
+            self.write({1: f"cost cost cost {terms}: 310 mV."} | others)
+            _, _, _, report = self.check("--renditions", "ocr", "--option", "keyword")
+            [target] = [t for t in report["targets"] if t["value"] == 310]
+            return target["rank"]
+
+        self.assertGreater(rank("η10 mA"), 1)
+        for terms in (
+            "η10 mA cm-2",
+            "η10 mA cm /C02",  # a minus sign pypdf couldn't decode
+            "η10 mA cm⁻²geo",
+            "η10 mA/cm²",
+            "pH < 3 η10 mA cm-2 pH > 1",  # no tag
+        ):
+            self.assertEqual(rank(terms), 1, terms)
+
     def test_an_unknown_chunk_version_is_refused(self):
         code, _, stderr, report = self.check("--chunking", "nope")
         self.assertEqual((code, report), (2, None))
