@@ -160,3 +160,14 @@ python manage.py test webapp
 ```
 
 The tests replace the backend with a fake, so no backend needs to run.
+
+They do not run the pages' JavaScript. The paging and Columns menus of the Analysis page have
+browser tests in `browser_tests/`; run them from the repository root after changing those tables
+or their scripts:
+
+```bash
+make test-ui-browser   # .\make.ps1 test-ui-browser on Windows
+```
+
+They start the UI with a fake backend on free ports and drive headless Chrome, and need Node 22 or
+newer, `uv` and Chrome (set `CHROME` to its executable if it is not found), but no npm packages.
