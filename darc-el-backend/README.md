@@ -794,8 +794,14 @@ versions:
     context: false      # embed title and section before the text
 ```
 
-The shipped file also has `structure-1200` (with cleanup), `structure-1200-context` and
-`structure-2000-context` (both with cleanup and context).
+The shipped file has four versions, all with an overlap of 150:
+
+| Version | Cutter | Size | Cleanup | Context |
+| --- | --- | --- | --- | --- |
+| `window-1200-150` (default) | window | 1200 | no | no |
+| `structure-1200` | structure | 1200 | yes | no |
+| `structure-1200-context` | structure | 1200 | yes | yes |
+| `structure-2000-context` | structure | 2000 | yes | yes |
 
 - **`window`** cuts character windows, wherever they end.
 - **`structure`** cuts at headings, then between paragraphs, then between sentences, and joins small
@@ -807,7 +813,9 @@ The shipped file also has `structure-1200` (with cleanup), `structure-1200-conte
   whatever their digits, and references that have no usable heading: a run of numbered entries up to
   the end of the Document. It keeps tables, captions, images and everything before the references.
   The Prompted Method's text is not cleaned.
-- **`context`** embeds "title, section" before each Chunk's text. The title is the first level-1
+- **`context`** embeds "title, section" before each Chunk's text. This helps the search find a passage
+  that doesn't name its own topic: "The value reached 222 mV after 10 h" is embedded with the paper's
+  title and "Stability tests" in front. The title is the first level-1
   heading, or for `pypdf` the PDF's own title when it looks like one; `pypdf` text has no sections. The
   stored text, which the chat model reads and quotes are checked against, never has it.
 
