@@ -4,8 +4,10 @@
     one page, so what they are said not to report may be on the missing pages.
 </p>
 {% endif %}
+<div class="table-tools" data-columns-menu="benchmark"></div>
 <div class="table-wrap">
-    <table class="data-table numbers">
+    <table class="data-table numbers" data-columns="benchmark" data-columns-fixed="Method / Rendition,Property"
+           data-columns-hidden="Temperature,Max tokens,Top P,Reasoning effort,Seed,Presence penalty,Top K,JSON schema">
         <thead>
             <tr>
                 <th>Method / Rendition</th>
