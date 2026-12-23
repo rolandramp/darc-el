@@ -174,7 +174,8 @@ def pipeline_payload(post) -> dict[str, Any]:
     ValueError when Selected Documents is chosen with none ticked, since the backend would
     otherwise quietly run the Ground Truth Documents, or when a changed Model Parameter is out
     of bounds. Only Model Parameters changed from their prefilled values are sent; one changed
-    to "not sent" is sent as null. The Chunk version is sent only with the Retrieval Method.
+    to "not sent" is sent as null. The Chunk version and keyword search are sent only with the
+    Retrieval Method.
     """
     scope = str(post.get("scope", "")).strip()
     payload: dict[str, Any] = {
@@ -200,6 +201,8 @@ def pipeline_payload(post) -> dict[str, Any]:
     chunking = str(post.get("chunking", "")).strip()
     if chunking and "retrieval" in payload["methods"]:
         payload["chunking"] = chunking
+    if "keyword_search" in post and "retrieval" in payload["methods"]:
+        payload["keyword_search"] = True
     payload.update(overrides(post, CHAT_OVERRIDES, CHAT_NOT_SENT))
     return payload
 

@@ -71,6 +71,7 @@ def run_to_node(run: AnalysisRun) -> dict[str, Any]:
         "model": data["model"],
         "settings": data["settings"],
         "chunk_version": data["chunk_version"],
+        "keyword_search": data["keyword_search"],
         "temperature": data["temperature"],
         "max_tokens": data["max_tokens"],
         "top_p": data["top_p"],
@@ -122,6 +123,7 @@ def node_to_run(node: dict[str, Any]) -> AnalysisRun:
         )
     }
     data["settings"] = data["settings"] or ""  # runs stored before Phase 3
+    data["keyword_search"] = bool(node.get("keyword_search"))  # older runs had none
     data["properties"] = list(data["properties"] or [])
     data["dois"] = list(data["dois"] or [])
     data["prompt_versions"] = json.loads(node.get("prompt_versions_json") or "{}")

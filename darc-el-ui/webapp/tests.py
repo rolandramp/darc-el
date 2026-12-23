@@ -3408,6 +3408,20 @@ class AnalysisChunkVersionTest(SimpleTestCase):
                 _, body = self.start(**form)
                 self.assertEqual(body.get("chunking"), sent)
 
+    def test_keyword_search_is_off_by_default_and_sent_only_with_the_retrieval_method(self):
+        self.backend()
+        page = self.client.get(reverse("analysis"))
+        self.assertContains(page, '<input type="checkbox" name="keyword_search">')
+        for form, sent in (
+            ({"methods": ["prompted", "retrieval"], "keyword_search": "on"}, True),
+            ({"methods": ["prompted"], "keyword_search": "on"}, None),
+            ({"methods": ["retrieval"]}, None),
+        ):
+            with self.subTest(form):
+                self.backend()
+                _, body = self.start(**form)
+                self.assertEqual(body.get("keyword_search"), sent)
+
     def test_an_unknown_version_shows_the_backends_message(self):
         self.backend()
         response, _ = self.start(chunking="nope")
@@ -3418,6 +3432,12 @@ class AnalysisChunkVersionTest(SimpleTestCase):
             (scoped_run("r1", "corpus", method="retrieval", chunk_version="small"), "small"),
             (scoped_run("r2", "corpus", method="retrieval"), "not recorded"),
             (scoped_run("r3", "corpus"), "-"),
+            (
+                scoped_run(
+                    "r4", "corpus", method="retrieval", chunk_version="small", keyword_search=True
+                ),
+                "small, keyword search",
+            ),
         ):
             with self.subTest(run["id"]):
                 self.backend([run])
@@ -3431,19 +3451,20 @@ class TrialChunkVersionTest(SimpleTestCase):
     TRIAL_RESULT = PromptsPageTest.TRIAL_RESULT
     backend = PromptsPageTest.backend
 
-    def trial(self, method):
+    def trial(self, method, **form):
         self.backend(
             {
                 ("GET", "/chunk-versions"): (200, CHUNK_VERSIONS),
                 ("POST", "/analysis/trial"): (
                     200,
-                    self.TRIAL_RESULT | {"method": method, "chunk_version": "small"},
+                    self.TRIAL_RESULT
+                    | {"method": method, "chunk_version": "small", "keyword_search": bool(form)},
                 ),
             }
         )
         response = self.client.post(
             reverse("prompt_set_trial", args=["stability"]),
-            {"doi": "10.1/a", "rendition": "ocr", "method": method, "chunking": "small"},
+            {"doi": "10.1/a", "rendition": "ocr", "method": method, "chunking": "small"} | form,
         )
         return response, next(body for m, _, body in self.calls if m == "POST")
 
@@ -3451,6 +3472,20 @@ class TrialChunkVersionTest(SimpleTestCase):
         response, body = self.trial("retrieval")
         self.assertEqual(body["chunking"], "small")
         self.assertContains(response, '<option value="small" selected')
+
+    def test_a_retrieval_trial_sends_keyword_search_only_when_ticked_and_keeps_it_ticked(self):
+        response, body = self.trial("retrieval", keyword_search="on")
+        self.assertIs(body["keyword_search"], True)
+        self.assertContains(response, 'name="keyword_search" checked>')
+        self.assertContains(response, "· small, keyword search</span>")
+        response, body = self.trial("retrieval")
+        self.assertNotIn("keyword_search", body)
+        self.assertContains(response, 'name="keyword_search">')
+        self.assertContains(response, "· small</span>")
+
+    def test_a_prompted_trial_sends_no_keyword_search(self):
+        _, body = self.trial("prompted", keyword_search="on")
+        self.assertNotIn("keyword_search", body)
 
     def test_a_prompted_trial_sends_no_version(self):
         _, body = self.trial("prompted")

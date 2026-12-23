@@ -21,6 +21,7 @@ from .methods import MethodBuilder
 from .models import Evidence, PropertyFinding
 from .prompt_sets import PromptSetRepository
 from .prompted import PageOutcome
+from .retrieval_options import KEYWORD_SEARCH_FIELD
 from .runs import trace_metadata
 
 
@@ -36,6 +37,7 @@ class PromptTrialRequest(BaseModel):
     chunking: str | None = Field(
         default=None, description=f"{CHUNKING_FIELD} The Prompted Method ignores it."
     )
+    keyword_search: bool = Field(default=False, description=KEYWORD_SEARCH_FIELD)
 
 
 class PromptTrialResult(BaseModel):
@@ -47,6 +49,10 @@ class PromptTrialResult(BaseModel):
     prompt_version: str = Field(description="Tag of the Prompt Set version used, e.g. v3+1a2b….")
     chunk_version: str | None = Field(
         default=None, description="Retrieval Method: name of the Chunk version searched."
+    )
+    keyword_search: bool = Field(
+        default=False,
+        description="Retrieval Method: whether the Chunks were also ranked by keyword.",
     )
     finding: PropertyFinding
     expected: ExpectedFinding | None = Field(
@@ -95,7 +101,7 @@ class PromptTrialService:
         if doi not in self.store.available(request.rendition):
             raise FileNotFoundError(f"no {request.rendition.value} Rendition for {doi}")
         asker = self.asker_factory(request.model)
-        method = self.methods.build(request.method, asker, request.chunking)
+        method = self.methods.build(request.method, asker, request.chunking, request.keyword_search)
 
         started = time.monotonic()
         with tracing.trace_scope(
@@ -126,6 +132,7 @@ class PromptTrialService:
             model=asker.model,
             prompt_version=version.tag,
             chunk_version=chunk_version.name if chunk_version else None,
+            keyword_search=self.methods.keyword_search(request.method, request.keyword_search),
             finding=result.finding,
             expected=self._expected(doi, request.property),
             used_as_example=doi in prompt_set.excluded_dois(),
@@ -160,7 +167,8 @@ def format_trial(result: PromptTrialResult) -> str:
         lines.append("! this Document is a few-shot example source: excluded from the Benchmark")
     errors = [p for p in result.pages if p.error]
     if result.retrieved:
-        lines.append(f"retrieved {len(result.retrieved)} Chunks ({result.chunk_version}):")
+        how = f"{result.chunk_version}{', keyword search' if result.keyword_search else ''}"
+        lines.append(f"retrieved {len(result.retrieved)} Chunks ({how}):")
         for chunk in result.retrieved:
             preview = " ".join(chunk.text.split())[:90]
             lines.append(f"  p{chunk.page} #{chunk.index} score {chunk.score:.3f}  {preview}")

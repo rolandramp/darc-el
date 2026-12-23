@@ -1,1 +1,1 @@
-{% if run.method != "retrieval" %}-{% else %}{{ run.chunk_version|default:"not recorded" }}{% endif %}
+{% if run.method != "retrieval" %}-{% else %}{{ run.chunk_version|default:"not recorded" }}{% if run.keyword_search %}, keyword search{% endif %}{% endif %}

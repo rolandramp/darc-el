@@ -75,7 +75,7 @@ from .retrieval_check import (
     format_retrieval_check,
     prompted_findings,
 )
-from .retrieval_options import RetrievalOption
+from .retrieval_options import KEYWORD_SEARCH_FIELD, RetrievalOption
 from .runs import FINDING_ERRORS, AnalysisRunService, RunCancelled
 from .store import AnalysisStore, InMemoryAnalysisStore
 from .trace_migration import MigrationSummary, TraceLookup, migrate_traces
@@ -89,6 +89,7 @@ __all__ = [
     "DEFAULT_TOP_K",
     "ECONOMIC_ASSESSMENTS",
     "FINDING_ERRORS",
+    "KEYWORD_SEARCH_FIELD",
     "KIND",
     "NO_ASSESSMENT",
     "NOT_SENT",

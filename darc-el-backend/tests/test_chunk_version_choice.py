@@ -39,7 +39,7 @@ class ChoiceFixture(PipelineFixture):
         return tuple(self.chunks.count(A, Rendition.OCR, s) for s in (WINDOW_SET, SMALL_SET))
 
 
-class ChunkVersionRouteTest(ChoiceFixture):
+class RouteFixture(ChoiceFixture):
     def setUp(self):
         super().setUp()
         config = str(REPO_ROOT / "config" / "llm_models.yaml")
@@ -69,6 +69,8 @@ class ChunkVersionRouteTest(ChoiceFixture):
         self.finish("/analysis/status")
         return response.json()["run"]["id"]
 
+
+class ChunkVersionRouteTest(RouteFixture):
     def test_lists_the_versions_with_their_values_and_the_default(self):
         body = self.http.get("/chunk-versions").json()
         self.assertEqual(body["default"], "window-1200-150")
@@ -205,7 +207,7 @@ class ChunkVersionRouteTest(ChoiceFixture):
         self.assertEqual(self.http.post("/analysis/trial", json=trial).status_code, 200)
 
 
-class ChunkVersionCliTest(ChoiceFixture):
+class CliFixture(ChoiceFixture):
     def run_cli(self, command, *args):
         stdout, stderr = io.StringIO(), io.StringIO()
         workspace = self.workspace()
@@ -233,6 +235,8 @@ class ChunkVersionCliTest(ChoiceFixture):
             "pipeline": ("--dois", A, *out),
         }
 
+
+class ChunkVersionCliTest(CliFixture):
     def test_every_command_uses_the_chosen_version(self):
         for command, args in self.commands().items():
             with self.subTest(command):

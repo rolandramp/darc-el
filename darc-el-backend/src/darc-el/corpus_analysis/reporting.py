@@ -16,7 +16,7 @@ from typing import Any, Literal
 from analysis import CSV_COLUMNS, AnalysisRun, StoredFinding, finding_rows, run_payload
 from corpus import CorpusDocument, DocumentList
 from pydantic import BaseModel, Field
-from vocabulary import Property
+from vocabulary import AnalysisMethod, Property
 
 # A Reporting Matrix cell. Empty: the Document x Property was not analysed in that run.
 MatrixCell = Literal["yes", "unverified", "no", "failed", ""]
@@ -72,10 +72,12 @@ def matrix_cell(finding: StoredFinding | None, failed: bool) -> MatrixCell:
 
 
 def _run_labels(runs: list[AnalysisRun]) -> dict[str, str]:
-    """A column label per run: method:rendition, plus the model, Chunk version, "figures" (some text held
-    values read from figures) or run id when needed."""
+    """A column label per run: method:rendition, plus the model, Chunk version, "keyword-search",
+    "figures" (some text held values read from figures) or run id when needed."""
     with_model = len({run.model for run in runs}) > 1
     with_version = len({run.chunk_version for run in runs if run.chunk_version}) > 1
+    retrieval = [run for run in runs if run.method is AnalysisMethod.RETRIEVAL]
+    with_keywords = len({run.keyword_search for run in retrieval}) > 1
     with_figures = len({run.figure_documents > 0 for run in runs}) > 1
     labels: dict[str, str] = {}
     for run in runs:
@@ -84,6 +86,8 @@ def _run_labels(runs: list[AnalysisRun]) -> dict[str, str]:
             label += f":{run.model}"
         if with_version and run.chunk_version:
             label += f":{run.chunk_version}"
+        if with_keywords and run.keyword_search:
+            label += ":keyword-search"
         if with_figures and run.figure_documents:
             label += ":figures"
         labels[run.id] = label

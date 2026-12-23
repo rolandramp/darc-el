@@ -405,6 +405,7 @@ async def upload_prompt_set(
         "identical output for the same seed is not promised. `use_json_schema` and "
         "`request_timeout` are set only in the registry. `chunking` names the Chunk version the "
         "Retrieval Method searches, indexing Documents that have no Chunks of it yet. "
+        "`keyword_search` makes it rank the Chunks by keyword as well. "
         "Poll GET /analysis/status for progress."
     ),
     response_description="The planned run.",

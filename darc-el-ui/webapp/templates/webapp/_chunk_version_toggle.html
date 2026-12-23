@@ -1,6 +1,6 @@
 <script>
-    // The Chunk version select is shown only while the Retrieval Method is chosen. Without this
-    // script it is always shown; the server sends it only with the Retrieval Method.
+    // The Chunk version select and keyword search are shown only while the Retrieval Method is
+    // chosen. Without this script they are always shown; the server sends them only with it.
     document.querySelectorAll("[data-retrieval-only]").forEach((field) => {
         const form = field.closest("form");
         const update = () => {

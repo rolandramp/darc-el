@@ -93,7 +93,7 @@ There is one page for every Run Scope; there is no separate Corpus page.
 - **Pipeline:** start the full pipeline (`POST /pipeline`) for a Run Scope: **Ground Truth
   Documents** (the default, scope `ground_truth`), **Whole Corpus** (`corpus`) or **Selected
   Documents** (`custom`, the ticked DOIs are sent). Choose methods, Renditions, Properties,
-  chat model, Chunk version (shown and sent only with the Retrieval Method), overwrite options and whether to benchmark at the end. The optional **Model
+  chat model, Chunk version and keyword search (both shown and sent only with the Retrieval Method; keyword search is off by default), overwrite options and whether to benchmark at the end. The optional **Model
   parameters** (`temperature`, `max_tokens`, `top_p`, `reasoning_effort`, `seed`,
   `presence_penalty`, `top_k`) are prefilled from
   the chosen chat model's registry values (`GET /llm/registry`; a little JavaScript refills
@@ -112,7 +112,7 @@ There is one page for every Run Scope; there is no separate Corpus page.
   work and the server rejects Selected Documents with none ticked.
 - **Analysis Runs:** one table of every stored run (`GET /analysis/runs`), filtered by
   scope (`?scope=all|ground_truth|corpus|custom`), with its Chunk version (`-` for the
-  Prompted Method, "not recorded" for older runs), state, Scope, model, temperature,
+  Prompted Method, "not recorded" for older runs) and whether it used keyword search, state, Scope, model, temperature,
   max tokens, Top P, reasoning effort, seed, presence penalty, Top K (`–` when not sent, `?` for
   runs that did not record them) and JSON schema (on, off, or `?` when not recorded), Documents, Not
   covered (Corpus runs only: the Corpus Documents the run has no Finding for) and Latest. **Select

@@ -17,8 +17,9 @@ PROMPTED_SETTINGS = "pages;back_matter_cut"
 
 
 class MethodBuilder:
-    """Everywhere, `chunking` names the Chunk version Retrieval uses (None: the default). The
-    Prompted Method ignores it, whatever it says."""
+    """Everywhere, `chunking` names the Chunk version Retrieval uses (None: the default),
+    and `keyword_search` says whether it also ranks by keyword. The Prompted Method ignores both,
+    whatever they say."""
 
     def __init__(
         self,
@@ -53,15 +54,25 @@ class MethodBuilder:
             raise NotConfigured(f"{needs}: {self.missing}" if self.missing else needs)
         return self.versions.get(chunking)
 
-    def settings(self, method: AnalysisMethod, chunking: str | None = None) -> str:
+    def keyword_search(self, method: AnalysisMethod, asked: bool) -> bool:
+        """Whether the method ranks by keyword when `asked` to: never the Prompted Method."""
+        return asked and method is AnalysisMethod.RETRIEVAL
+
+    def settings(
+        self, method: AnalysisMethod, chunking: str | None = None, keyword_search: bool = False
+    ) -> str:
         """Inputs besides model and Prompt Set that change what the method finds."""
         version = self.version(method, chunking)
         if version is None:
             return PROMPTED_SETTINGS
-        return retrieval_settings(self.embedder.model_name, version, self.top_k)
+        return retrieval_settings(self.embedder.model_name, version, self.top_k, keyword_search)
 
     def build(
-        self, method: AnalysisMethod, asker: PropertyAsker, chunking: str | None = None
+        self,
+        method: AnalysisMethod,
+        asker: PropertyAsker,
+        chunking: str | None = None,
+        keyword_search: bool = False,
     ) -> PromptedMethod | RetrievalMethod:
         version = self.version(method, chunking)
         if version is not None:
@@ -73,5 +84,6 @@ class MethodBuilder:
                 version,
                 indexer=RenditionIndexService(self.renditions, self.embedder, self.chunks, version),
                 top_k=self.top_k,
+                keyword_search=keyword_search,
             )
         return PromptedMethod(asker, self.renditions)

@@ -434,7 +434,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `property` | string | The Property, e.g. `overpotential`, `stability`. |
 | `method`, `rendition`, `model` | string | Analysis Method, Rendition and chat model. |
 | `prompt_version` | string | Version of the Prompt Set used. |
-| `settings` | string | The method's own inputs: for `retrieval` the number of Chunks (`top_k`), the Chunk version's effective values and the embedding model. |
+| `settings` | string | The method's own inputs: for `retrieval` the number of Chunks (`top_k`), the Chunk version's effective values, the embedding model and, when it is on, [keyword search](#keyword-search). |
 | `temperature`, `top_p`, `presence_penalty` | float | Model Parameters. Null means not sent (or not recorded when `max_tokens` is null). |
 | `max_tokens` | int | Requested token budget. Null for Findings stored before it was recorded. |
 | `reasoning_effort` | string | Model Parameter. Null as for `temperature`. |
@@ -457,6 +457,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `id` | string | Run id. Unique. |
 | `method`, `rendition`, `model`, `settings` | string | As on the Finding. |
 | `chunk_version` | string | Name of the Chunk version searched, when the run was planned. Null for the Prompted Method and for older runs. |
+| `keyword_search` | bool | Whether the Chunks were also ranked by keyword. Null on older runs, which means no. |
 | `temperature`, `max_tokens`, `top_p`, `reasoning_effort`, `seed`, `presence_penalty`, `top_k`, `use_json_schema` | | The effective Model Parameters, as on the Finding. |
 | `properties`, `dois` | list of string | What the run was asked to cover. |
 | `scope` | string | `corpus`, `ground_truth` or `custom`. Null for older runs. |
@@ -707,7 +708,8 @@ works:
   prompt; the values from all pages are merged.
 - **`retrieval`**: the Rendition is cut into page-bound chunks (by the chosen
   [Chunk version](#chunk-versions)), embedded and stored in Neo4j (see [Neo4j schema](#neo4j-schema)). For each Property, its retrieval queries
-  pick the 8 most similar chunks *of that Document, Rendition and Chunk version*. These go to the model
+  pick the 8 most similar chunks *of that Document, Rendition and Chunk version*, ranked by keyword too
+  with [keyword search](#keyword-search). These go to the model
   in reading order, with their page numbers, in one call with the same prompt.
 
 Both methods ask for JSON that matches a schema, with the evidence quote first. Each
@@ -795,6 +797,24 @@ alters its Chunks) and, when they are on, those of `cleanup` and `context`; `win
 [Chunk sets](#neo4j-schema)). A `retrieval` run indexes what the new version doesn't have yet; an
 existing set is searched as it is, also when it is Stale, until it is indexed again with
 `overwrite`. Renaming a version keeps its Chunks, editing its values makes a new set.
+
+### Keyword search
+
+Off by default. With it, the Retrieval Method ranks a Document's Chunks a second time by keyword
+(BM25, with the words of the Property's queries) and fuses the two rankings by rank (reciprocal
+rank fusion), which helps with exact terms such as "η10" or "mA cm⁻²". The number of Chunks sent
+to the chat model stays the same, and nothing has to be indexed again. It is the same code as
+[`retrieval-check --option keyword`](#the-retrieval-check).
+
+`POST /analysis/runs`, `POST /analysis/trial` and `POST /pipeline` take `keyword_search: true`, the
+CLI's `run`, `trial` and `pipeline` a `--keyword-search`. The Prompted Method ignores it. A run
+records it as `keyword_search` and in its `settings`, so results with and without it are never
+reused for each other, are separate Benchmark groups, and are named in the Reporting Matrix's
+columns when its runs differ in it. The settings also hold a revision (`KEYWORD_REVISION` in
+`analysis/retrieval_options.py`), to be raised when a code change alters the ranking.
+
+It works for both Renditions, but in the check only `ocr` gained without a loss: on `pypdf` it found
+more targets overall and 1 or 2 fewer for Economic Viability.
 
 ### Prompt Sets
 
@@ -914,6 +934,10 @@ python src/analyze_cli.py index --rendition ocr --embed-base-url http://localhos
 # index, run, trial and pipeline take another Chunk version of config/chunking.yaml
 python src/analyze_cli.py index --rendition ocr --chunking <name> --embed-base-url http://localhost:8201
 
+# run, trial and pipeline can also rank the Chunks by keyword
+python src/analyze_cli.py run --method retrieval --rendition ocr --keyword-search \
+  --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
+
 # score the newest completed run per method x Rendition x model x Model Parameters
 # (temperature, max_tokens, top_p, reasoning_effort, seed, presence_penalty, top_k, use_json_schema)
 # x settings (e.g. the Chunk version's values) x whether any Document had figure values
@@ -985,12 +1009,10 @@ targets missed in the top 8, with their pages.
 `--chunking <name>` checks another [Chunk version](#chunk-versions) than the default; the result
 names the version and its effective values.
 
-`--option` tries something on top of the Retrieval Method's ranking, in the check only; the
-result names it:
+`--option` tries something on top of the Retrieval Method's default ranking; the result names it:
 
-- `keyword`: the Chunks are also ranked by keyword (BM25, with the words of the Property's queries),
-  and the two rankings are fused by rank;
-- `neighbours`: each retrieved Chunk brings along the ones before and after it. This sends more text,
+- `keyword`: what runs do with [keyword search](#keyword-search);
+- `neighbours`: each retrieved Chunk brings along the ones before and after it. Only the check can do this. It sends more text,
   so compare within the 9,600 characters too.
 
 It cuts and embeds in memory and only reads from Neo4j. Without Neo4j it uses the Ground Truth
@@ -1065,7 +1087,7 @@ missing or Langfuse unreachable, it exits 1 and changes nothing.
 ### Benchmark metrics
 
 Runs are grouped by Analysis Method, Rendition, chat model, every recorded Model Parameter, the
-method's `settings` (number of Chunks, the Chunk version's effective values, embedding model) and whether
+method's `settings` (number of Chunks, the Chunk version's effective values, embedding model, keyword search) and whether
 any Document's text held figure values; older runs count as without. By default the newest completed run of
 each group is scored. Runs with different seeds are separate
 groups; nothing is averaged over them. An unrecorded `use_json_schema` groups with on. The CLI's

@@ -144,8 +144,11 @@ class AnalysisRunService:
             method=request.method,
             rendition=request.rendition,
             model=asker.model,
-            settings=self.methods.settings(request.method, request.chunking),
+            settings=self.methods.settings(
+                request.method, request.chunking, request.keyword_search
+            ),
             chunk_version=chunk_version.name if chunk_version else None,
+            keyword_search=self.methods.keyword_search(request.method, request.keyword_search),
             temperature=asker.temperature,
             max_tokens=asker.max_tokens,
             top_p=asker.top_p,
@@ -196,7 +199,7 @@ class AnalysisRunService:
         run.state, run.message = "running", "Run in progress."
         self.store.save_run(run)
         try:
-            method = self.methods.build(run.method, asker, run.chunk_version)
+            method = self.methods.build(run.method, asker, run.chunk_version, run.keyword_search)
             for doi in run.dois:
                 # One Trace per Document, in the run's Session. This runs in the operation's
                 # worker thread, so the Trace holds every call the method makes for it.

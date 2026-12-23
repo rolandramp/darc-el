@@ -2,7 +2,7 @@
 
 Runs are grouped by method x Rendition x model x temperature x max_tokens x top_p x
 reasoning_effort x seed x presence_penalty x top_k x use_json_schema x settings (for the
-Retrieval Method: Chunk version values, number of Chunks and embedding model) x whether the text of
+Retrieval Method: Chunk version values, number of Chunks, embedding model and keyword search) x whether the text of
 any Document held values read from figures. Runs stored before the
 Model Parameters were recorded (max_tokens None) form their own group, with every parameter
 "not recorded". Otherwise a None in a nullable parameter was not sent, so runs stored before

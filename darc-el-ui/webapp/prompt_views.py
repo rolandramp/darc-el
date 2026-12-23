@@ -302,6 +302,7 @@ def prompt_set_trial(request, prop: str):
         "rendition": _choice(request.POST.get("rendition"), RENDITIONS),
         "method": _choice(request.POST.get("method"), METHODS),
         "chunking": str(request.POST.get("chunking", "")).strip(),
+        "keyword_search": "keyword_search" in request.POST,
     }
     body: dict[str, Any] = {
         "doi": form["doi"],
@@ -313,6 +314,8 @@ def prompt_set_trial(request, prop: str):
         body["version"] = int(form["version"])
     if form["chunking"] and form["method"] == "retrieval":
         body["chunking"] = form["chunking"]
+    if form["keyword_search"] and form["method"] == "retrieval":
+        body["keyword_search"] = True
     # A Prompted trial asks the chat model once per page, which can take minutes.
     answer = _ask("POST", "/analysis/trial", timeout=TRIAL_TIMEOUT, json=body)
     context.update(trial_form=form, trial_result=answer.payload if not answer.error else None)

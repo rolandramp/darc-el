@@ -15,6 +15,7 @@ from analysis import (
     RetrievalMethod,
     StoredFinding,
 )
+from corpus import RenditionStore
 from ground_truth import parse_ground_truth_rows
 from indexing import InMemoryChunkStore, RenditionIndexService
 from pypdf import PdfWriter
@@ -257,28 +258,40 @@ class RetrievalCheckTest(unittest.TestCase):
         self.assertEqual((row["found_in_top"]["8"], row["found_in_budget"]), (0, 1))
 
     def test_ranks_agree_with_what_the_retrieval_method_retrieves(self):
-        topics = ("overpotential", "stability", "cost", "neutral words")
+        topics = ("overpotential", "stability", "cost", "neutral words", "mA cm⁻²")
         self.write(
-            {n: f"{topics[n % 4]} " * (n % 7 + 1) + f"value {300 + n} mV" for n in range(1, 21)}
+            {n: f"{topics[n % 5]} " * (n % 7 + 1) + f"value {300 + n} mV" for n in range(1, 21)}
         )
         truth = parse_ground_truth_rows(
             [("doi", "Material", "Overpotential (mV)")]
             + [(DOI, str(n), 300 + n) for n in range(1, 21)]
         )
-        from corpus import RenditionStore
-
         renditions, chunks = RenditionStore(root=self.root), InMemoryChunkStore()
         indexer = RenditionIndexService(renditions, self.embedder, chunks, WINDOW)
-        for top_k in (4, 8, 12, 16):
-            method = RetrievalMethod(
-                None, self.embedder, chunks, renditions, WINDOW, indexer, top_k=top_k
-            )
-            retrieved = method.retrieve(DOI, Rendition.OCR, PROMPT_SETS[Property.OVERPOTENTIAL])
-            _, _, _, report = self.check("--renditions", "ocr", ground_truth=truth)
-            self.assertEqual(
-                {t["pages"][0] for t in report["targets"] if t["rank"] <= top_k},
-                {c.page for c in retrieved},
-            )
+        pages = {}
+        for keyword_search, option in ((False, ()), (True, ("--option", "keyword"))):
+            _, _, _, report = self.check("--renditions", "ocr", *option, ground_truth=truth)
+            for top_k in (4, 8, 12, 16):
+                method = RetrievalMethod(
+                    None,
+                    self.embedder,
+                    chunks,
+                    renditions,
+                    WINDOW,
+                    indexer,
+                    top_k=top_k,
+                    keyword_search=keyword_search,
+                )
+                retrieved = method.retrieve(DOI, Rendition.OCR, PROMPT_SETS[Property.OVERPOTENTIAL])
+                found = pages[keyword_search, top_k] = {c.page for c in retrieved}
+                with self.subTest(keyword_search=keyword_search, top_k=top_k):
+                    self.assertEqual(
+                        {t["pages"][0] for t in report["targets"] if t["rank"] <= top_k}, found
+                    )
+                    self.assertEqual(
+                        [c.index for c in retrieved], sorted(c.index for c in retrieved)
+                    )
+        self.assertNotEqual(pages[False, 4], pages[True, 4])
 
     def test_names_documents_left_out_and_one_page_pdfs(self):
         self.pdf(STEM, pages=1)

@@ -68,6 +68,12 @@ class StoreContract:
         self.assertEqual(self.store.get_run(run.id).chunk_version, "small")
         self.assertEqual([r.chunk_version for r in self.store.list_runs()], ["small"])
 
+    def test_a_run_keeps_whether_it_searched_by_keyword(self):
+        run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+        self.assertIs(self.store.get_run(run.id).keyword_search, False)
+        self.store.save_run(run.model_copy(update={"keyword_search": True}))
+        self.assertIs(self.store.get_run(run.id).keyword_search, True)
+
     def test_a_finding_gets_a_trace_id_only_when_it_has_none(self):
         run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
         finding = self.store.run_findings(run.id)[0]
@@ -175,6 +181,7 @@ class Neo4jStoreTest(StoreContract, RunFixture):
         old = self.store.get_run("old")
         self.assertEqual(old.prompt_versions, {Property.OVERPOTENTIAL: "v3+0123456789ab"})
         self.assertEqual(old.prompt_numbers, {})
+        self.assertIs(old.keyword_search, False)
         self.assertEqual(self.used_prompts("old"), [])
 
     def cypher(self, query, **params):

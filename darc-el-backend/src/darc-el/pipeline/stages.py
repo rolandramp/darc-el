@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from analysis import (
+    KEYWORD_SEARCH_FIELD,
     NULLABLE_PARAMETERS,
     AnalysisRun,
     AnalysisRunRequest,
@@ -107,6 +108,7 @@ class PipelineRequest(BaseModel):
         default=None,
         description=f"{CHUNKING_FIELD} Used by Indexing and the Retrieval Method only.",
     )
+    keyword_search: bool = Field(default=False, description=KEYWORD_SEARCH_FIELD)
     read_figures: bool = Field(
         default=True,
         description="OCR only: also read the values printed in figures of the PDFs extracted now.",
@@ -383,6 +385,7 @@ class Pipeline:
                     scope=report.scope,
                     overwrite=request.overwrite_findings,
                     chunking=request.chunking,
+                    keyword_search=request.keyword_search,
                     **overrides,
                 )
                 run, prompt_sets, asker = self.analysis_runs.plan(run_request)

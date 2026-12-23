@@ -10,6 +10,8 @@ from infra.llm import ReasoningEffort
 from pydantic import BaseModel, Field, computed_field, model_validator
 from vocabulary import PROPERTY_QUANTITIES, AnalysisMethod, Property, Quantity, Rendition
 
+from .retrieval_options import KEYWORD_SEARCH_FIELD
+
 # Version of how a Prompt Set is put to the model (message layout, JSON schema, field
 # order). It is part of every Prompt Set's fingerprint, so changing the format gives
 # new Findings instead of reusing ones asked the old way.
@@ -373,6 +375,7 @@ class AnalysisRunRequest(BaseModel):
     chunking: str | None = Field(
         default=None, description=f"{CHUNKING_FIELD} The Prompted Method ignores it."
     )
+    keyword_search: bool = Field(default=False, description=KEYWORD_SEARCH_FIELD)
 
     def nullable_overrides(self) -> dict[str, Any]:
         """The overrides of NULLABLE_PARAMETERS given: a field present as null is an override
@@ -414,6 +417,10 @@ class AnalysisRun(BaseModel):
             "Name of the Chunk version searched, when the run was planned; None for the "
             "Prompted Method, or for runs stored before it was recorded."
         ),
+    )
+    keyword_search: bool = Field(
+        default=False,
+        description="Retrieval Method: whether the Chunks were also ranked by keyword.",
     )
     temperature: float | None = Field(
         default=None,

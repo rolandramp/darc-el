@@ -1,5 +1,5 @@
-"""Ways to retrieve more than the closest Chunks, tried in the retrieval check only: the Retrieval
-Method uses none of them."""
+"""Ways to retrieve more than the closest Chunks. The retrieval check can try each; the Retrieval
+Method offers keyword search, off by default."""
 
 from __future__ import annotations
 
@@ -13,6 +13,16 @@ from typing import Literal
 from indexing import RetrievedChunk
 
 RetrievalOption = Literal["keyword", "neighbours"]
+
+# Raise when a code change alters how `with_keywords` ranks: it is part of a run's settings, so that
+# Findings made before are not reused.
+KEYWORD_REVISION = 1
+
+# The `keyword_search` field of the requests that search Chunks.
+KEYWORD_SEARCH_FIELD = (
+    "Rank the Chunks by keyword as well (BM25, with the words of the Property's queries), fused "
+    "with the vector ranking. The Prompted Method ignores it."
+)
 
 # The usual BM25 constants, and the usual one of reciprocal rank fusion.
 _K1, _B = 1.5, 0.75

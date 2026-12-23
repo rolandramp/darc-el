@@ -89,6 +89,14 @@ def _add_chunking_option(parser: argparse.ArgumentParser, help_suffix: str = "")
 PROMPTED_IGNORES_IT = "; the prompted method ignores it"
 
 
+def _add_keyword_search_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--keyword-search",
+        action="store_true",
+        help=f"Rank the Chunks by keyword as well as by vector{PROMPTED_IGNORES_IT}",
+    )
+
+
 def _add_storage_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--neo4j-uri",
@@ -138,6 +146,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_model_options(trial)
     _add_storage_options(trial)
     _add_chunking_option(trial, PROMPTED_IGNORES_IT)
+    _add_keyword_search_option(trial)
     trial.add_argument("--json", action="store_true", help="Print the full result as JSON")
 
     run = commands.add_parser(
@@ -147,6 +156,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_model_options(run)
     _add_storage_options(run)
     _add_chunking_option(run, PROMPTED_IGNORES_IT)
+    _add_keyword_search_option(run)
     run.add_argument(
         "--properties",
         default=",".join(p.value for p in Property),
@@ -274,6 +284,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_model_options(pipeline, one_method=False)
     _add_storage_options(pipeline)
     _add_chunking_option(pipeline, PROMPTED_IGNORES_IT)
+    _add_keyword_search_option(pipeline)
     pipeline.add_argument("--source", default=str(REPO_ROOT / "data"), help="Folder with the PDFs")
     pipeline.add_argument(
         "--renditions", default="ocr", help="Comma-separated: pypdf, ocr (default: ocr)"
@@ -402,6 +413,7 @@ def cmd_trial(args: argparse.Namespace, workspace) -> int:
         model=args.model,
         version=args.version,
         chunking=args.chunking,
+        keyword_search=args.keyword_search,
     )
 
     def on_page(outcome) -> None:
@@ -451,6 +463,7 @@ def cmd_run(args: argparse.Namespace, workspace) -> int:
             dois=_split(args.dois) or None,
             overwrite=args.overwrite,
             chunking=args.chunking,
+            keyword_search=args.keyword_search,
         )
         launch = analysis.start(request, retrieval=request.method is AnalysisMethod.RETRIEVAL)(
             workspace
@@ -464,7 +477,8 @@ def cmd_run(args: argparse.Namespace, workspace) -> int:
         f"run {planned['id']}: {len(planned['dois'])} Documents x "
         f"{len(planned['properties'])} Properties, "
         f"{planned['method']}/{planned['rendition']}, {planned['model']}"
-        + (f", {planned['chunk_version']}" if planned["chunk_version"] else ""),
+        + (f", {planned['chunk_version']}" if planned["chunk_version"] else "")
+        + (", keyword search" if planned["keyword_search"] else ""),
         flush=True,
     )
     store = workspace.analysis_store()
@@ -635,6 +649,7 @@ def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
             dois=_split(args.dois) or None,
             model=args.model,
             chunking=args.chunking,
+            keyword_search=args.keyword_search,
             read_figures=not args.no_figures,
             overwrite_extraction=args.overwrite_extraction,
             overwrite_index=args.overwrite_index,
