@@ -258,7 +258,7 @@ class RunScopeTest(RunFixture):
         self.assertEqual(run.scope, "custom")
 
     def test_corpus_scope_takes_every_document_with_the_rendition(self):
-        extra = self.root / "extracted" / "ocr" / "10.1000_not-in-truth.md"
+        extra = self.root / "extracted" / "ocr" / "plain" / "10.1000_not-in-truth.md"
         extra.write_text(
             "---\nsource: 10.1000_not-in-truth.pdf\n---\n## Page 1\nx", encoding="utf-8"
         )
@@ -313,7 +313,7 @@ class CorpusRouteTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
-        source, ocr = root / "data", root / "extracted" / "ocr"
+        source, ocr = root / "data", root / "extracted" / "ocr" / "plain"
         source.mkdir()
         ocr.mkdir(parents=True)
         chunks = InMemoryChunkStore()

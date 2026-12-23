@@ -29,7 +29,9 @@ class Rendition(str, Enum):
     """Which Markdown Rendition of a Document is read (matches ExtractionMethod values)."""
 
     PYPDF = "pypdf"
+    # Never holds Figure Values; OCR_FIGURES is that text with them added.
     OCR = "ocr"
+    OCR_FIGURES = "ocr_figures"
 
 
 class Quantity(str, Enum):

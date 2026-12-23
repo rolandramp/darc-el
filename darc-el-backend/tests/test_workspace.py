@@ -67,8 +67,8 @@ class WorkspaceFixture(unittest.TestCase):
         self.source.mkdir()
         (self.source / "10.1039_D3MH02090H.pdf").write_bytes(b"%PDF-1.4 fake")
         self.extracted = self.root / "extracted"
-        (self.extracted / "ocr").mkdir(parents=True)
-        (self.extracted / "ocr" / "10.1039_D3MH02090H.md").write_text(
+        (self.extracted / "ocr" / "plain").mkdir(parents=True)
+        (self.extracted / "ocr" / "plain" / "10.1039_D3MH02090H.md").write_text(
             markdown({1: "η = 310 mV"}), encoding="utf-8"
         )
         self.store = ClosingStore()

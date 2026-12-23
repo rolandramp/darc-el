@@ -125,7 +125,7 @@ class PipelineServiceTest(PipelineFixture):
         self.assertEqual(
             [s.name for s in seen], ["extraction", "indexing", "analysis", "benchmark"]
         )
-        self.assertTrue((self.extracted / "ocr" / "10.1039_D3MH02090H.md").exists())
+        self.assertTrue((self.extracted / "ocr" / "plain" / "10.1039_D3MH02090H.md").exists())
         self.assertEqual(stages(report)["extraction"].details["summary"]["written"], 2)
         self.assertEqual(stages(report)["indexing"].details["ocr"]["summary"]["indexed"], 2)
         self.assertEqual(len(report.run_ids), 2)
@@ -192,7 +192,9 @@ class PipelineServiceTest(PipelineFixture):
                         read_figures=read_figures,
                     )
                 )
-                text = (self.extracted / "ocr" / "10.1039_D3MH02090H.md").read_text("utf-8")
+                text = (self.extracted / "ocr" / "plain" / "10.1039_D3MH02090H.md").read_text(
+                    "utf-8"
+                )
                 self.assertEqual("- Pt: 31" in text, expected)
                 self.assertEqual(
                     "2 values from 2 figures" in stages(report)["extraction"].message, expected

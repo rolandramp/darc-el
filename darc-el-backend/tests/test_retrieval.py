@@ -105,8 +105,10 @@ class RetrievalFixture(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        (self.root / "ocr").mkdir()
-        (self.root / "ocr" / "10.1039_D3MH02090H.md").write_text(markdown(PAGES), encoding="utf-8")
+        (self.root / "ocr" / "plain").mkdir(parents=True)
+        (self.root / "ocr" / "plain" / "10.1039_D3MH02090H.md").write_text(
+            markdown(PAGES), encoding="utf-8"
+        )
         self.renditions = RenditionStore(root=self.root)
         self.embedder = FakeEmbedder()
         self.chunks = InMemoryChunkStore()
@@ -125,7 +127,7 @@ class IndexingTest(RetrievalFixture):
         self.assertEqual([(c.index, c.page) for c in chunks], [(0, 1), (1, 2), (2, 3)])
 
     def test_long_page_gives_overlapping_chunks_on_that_page(self):
-        (self.root / "ocr" / "10.1039_D3MH02090H.md").write_text(
+        (self.root / "ocr" / "plain" / "10.1039_D3MH02090H.md").write_text(
             markdown({1: "x" * 3000, 2: "short"}), encoding="utf-8"
         )
         chunks, _ = chunk_document(self.renditions.read(DOI, Rendition.OCR), WINDOW)
@@ -179,7 +181,7 @@ class RetrievalMethodTest(RetrievalFixture):
         prompt_set = PROMPT_SETS[Property.OVERPOTENTIAL]
         self.method().retrieve(DOI, Rendition.OCR, prompt_set)
         self.assertEqual(self.embedder.documents, 3)
-        (self.root / "ocr" / "10.1039_D3MH02090H.md").write_text(
+        (self.root / "ocr" / "plain" / "10.1039_D3MH02090H.md").write_text(
             markdown({1: "Rewritten: overpotential 200 mV."}), encoding="utf-8"
         )
 
@@ -268,7 +270,7 @@ class RetrievalRunAndTrialTest(RetrievalFixture):
         def write(value, *frontmatter):
             pages = PAGES | {2: PAGES[2].replace("310", value)}
             head = "\n".join(["---", *frontmatter, "---", "", ""])
-            path = self.root / "ocr" / "10.1039_D3MH02090H.md"
+            path = self.root / "ocr" / "plain" / "10.1039_D3MH02090H.md"
             path.write_text(head + markdown(pages), encoding="utf-8")
 
         store = InMemoryAnalysisStore()

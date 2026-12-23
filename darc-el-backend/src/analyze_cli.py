@@ -384,11 +384,12 @@ def cmd_documents(args: argparse.Namespace, workspace) -> int:
     available = {r: store.available(r) for r in Rendition}
     truth = workspace.ground_truth
     dois = truth.dois() if truth else sorted(set().union(*available.values()))
-    header = "doi".ljust(36) + "".join(r.value.ljust(7) for r in Rendition)
+    widths = {r: max(7, len(r.value) + 2) for r in Rendition}
+    header = "doi".ljust(36) + "".join(r.value.ljust(widths[r]) for r in Rendition)
     print(header + ("materials" if truth else ""))
     for doi in dois:
         line = doi.ljust(36) + "".join(
-            ("yes" if doi in available[r] else "-").ljust(7) for r in Rendition
+            ("yes" if doi in available[r] else "-").ljust(widths[r]) for r in Rendition
         )
         if truth:
             line += str(len(truth.papers[doi]))

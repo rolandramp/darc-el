@@ -15,7 +15,7 @@ from analysis import (
     RetrievalMethod,
     StoredFinding,
 )
-from corpus import RenditionStore
+from corpus import RenditionStore, rendition_file
 from ground_truth import parse_ground_truth_rows
 from indexing import InMemoryChunkStore, RenditionIndexService
 from pypdf import PdfWriter
@@ -121,9 +121,9 @@ class RetrievalCheckTest(unittest.TestCase):
         self.pdf(STEM, pages=3)
 
     def write(self, pages, stem=STEM, rendition="ocr"):
-        folder = self.root / rendition
-        folder.mkdir(exist_ok=True)
-        (folder / f"{stem}.md").write_text(markdown(pages), encoding="utf-8")
+        path = rendition_file(self.root, Rendition(rendition), stem)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(markdown(pages), encoding="utf-8")
 
     def pdf(self, stem, pages):
         writer = PdfWriter()
@@ -179,6 +179,13 @@ class RetrievalCheckTest(unittest.TestCase):
 
         self.assertEqual(self.row(report, rendition="pypdf")["in_text"], 1)
         self.assertEqual(self.row(report, rendition="ocr")["in_text"], 2)
+
+    def test_the_longest_rendition_name_keeps_the_columns_apart(self):
+        pages = {n: "overpotential " * 20 for n in range(1, 10)}
+        self.write(pages | {10: OFF_TOPIC}, rendition="ocr_figures")
+        _, stdout, _, _ = self.check("--renditions", "ocr_figures")
+        self.assertRegex(stdout, r"(?m)^ocr_figures +overpotential +value")
+        self.assertRegex(stdout, rf"(?m)^  ocr_figures +{DOI} +p\. 10 ")
 
     def test_a_quote_cut_in_two_by_a_chunk_border_is_a_miss(self):
         quote = "overpotential " + "q" * 200 + " of 310 mV"  # longer than the overlap of 150

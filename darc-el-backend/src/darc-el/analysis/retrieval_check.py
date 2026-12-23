@@ -401,11 +401,11 @@ def format_retrieval_check(report: RetrievalCheckReport) -> str:
     if report.seeded_prompt_sets:
         names = ", ".join(prop.value for prop in report.seeded_prompt_sets)
         lines.append(f"Queries from config/prompts, not from Neo4j: {names}")
-    header = f"{'rendition':10}{'property':20}{'kind':7}{'in text':>8}"
+    header = f"{'rendition':13}{'property':20}{'kind':7}{'in text':>8}"
     header += "".join(f"{f'top {k}':>8}" for k in TOP_KS)
     lines += ["", header + f"{f'{report.budget_characters} chars':>12}{'not in text':>13}"]
     for row in report.rows:
-        line = f"{row.rendition.value:10}{row.property.value:20}{row.kind:7}{row.in_text:8}"
+        line = f"{row.rendition.value:13}{row.property.value:20}{row.kind:7}{row.in_text:8}"
         line += "".join(f"{row.found_in_top[k]:8}" for k in TOP_KS)
         lines.append(line + f"{row.found_in_budget:12}{row.not_in_text:13}")
     lines.append("")
@@ -423,7 +423,7 @@ def format_retrieval_check(report: RetrievalCheckReport) -> str:
         why = f"rank {target.rank}" if target.rank else in_no_chunk
         pages = ", ".join(str(page) for page in target.pages)
         lines.append(
-            f"  {target.rendition.value:6}{target.doi}  p. {pages}  "
+            f"  {target.rendition.value:13}{target.doi}  p. {pages}  "
             f"{target.property.value}: {target.describe()}  ({why})"
         )
     return "\n".join(lines)

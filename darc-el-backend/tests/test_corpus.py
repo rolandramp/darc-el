@@ -1,3 +1,4 @@
+import contextlib
 import io
 import tempfile
 import time
@@ -12,7 +13,10 @@ from corpus import (
     RenditionStore,
     SourceText,
     UploadRejected,
+    body_hash,
     fingerprint,
+    rendition_file,
+    with_frontmatter,
 )
 from fastapi.testclient import TestClient
 from indexing import (
@@ -35,6 +39,7 @@ from text_extraction import (
 from vocabulary import Rendition
 from workspace import Neo4jStorage
 
+import analyze_cli
 import main
 from tests.fakes import (
     WINDOW,
@@ -101,7 +106,7 @@ class CorpusFixture(unittest.TestCase):
         )
 
     def write_rendition(self, stem, rendition, pages=None):
-        path = self.extracted / rendition / f"{stem}.md"
+        path = rendition_file(self.extracted, Rendition(rendition), stem)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(markdown(pages or {1: "Overpotential of 300 mV."}, stem), encoding="utf-8")
         return path
@@ -251,6 +256,56 @@ class ListDocumentsTest(CorpusFixture):
         self.assertEqual(listing.documents[0].renditions["pypdf"].indexing.state, "unknown")
 
 
+class OcrFiguresTest(CorpusFixture):
+    STEM = "10.1002_adfm.202107862"
+
+    def write_figures(self, **frontmatter):
+        path = self.write_rendition(self.STEM, "ocr_figures")
+        text = with_frontmatter(path.read_text(encoding="utf-8"), **frontmatter)
+        path.write_text(text, encoding="utf-8")
+
+    def extraction(self, rendition="ocr_figures"):
+        return self.documents()[DOI_A].renditions[rendition].extraction
+
+    def test_figures_are_told_for_ocr_figures_only(self):
+        counts = {"figures_read": 3, "figure_values": 8, "figures_failed": ["2:1"]}
+        self.write_figures(**counts)
+        ocr = self.write_rendition(self.STEM, "ocr")
+        ocr.write_text(
+            with_frontmatter(ocr.read_text(encoding="utf-8"), **counts), encoding="utf-8"
+        )
+        figures = self.extraction().figures
+        self.assertEqual((figures.read, figures.values, figures.failed), (3, 8, ["2:1"]))
+        self.assertIsNone(self.extraction("ocr").figures)
+
+    def test_from_an_earlier_ocr_once_the_ocr_text_is_another(self):
+        ocr = self.write_rendition(self.STEM, "ocr")
+        self.write_figures(ocr_text=body_hash(ocr.read_text(encoding="utf-8")))
+        self.assertIs(self.extraction().from_earlier_ocr, False)
+
+        # Repeated with the same result: only the frontmatter is another.
+        ocr.write_text(
+            with_frontmatter(ocr.read_text(encoding="utf-8"), extracted_at="later"),
+            encoding="utf-8",
+        )
+        self.assertIs(self.extraction().from_earlier_ocr, False)
+
+        self.write_rendition(self.STEM, "ocr", {1: "Another OCR."})
+        self.assertIs(self.extraction().from_earlier_ocr, True)
+        self.assertIsNone(self.extraction("ocr").from_earlier_ocr)
+        self.assertIsNone(self.extraction("pypdf").from_earlier_ocr)
+
+    def test_from_an_earlier_ocr_is_unknown_without_either_text_or_the_hash(self):
+        ocr = self.write_rendition(self.STEM, "ocr")
+        self.assertIsNone(self.extraction().from_earlier_ocr)  # no ocr_figures file
+        self.write_figures()
+        self.assertIsNone(self.extraction().from_earlier_ocr)  # no ocr_text
+        self.write_figures(ocr_text="ab12")
+        self.assertIs(self.extraction().from_earlier_ocr, True)
+        ocr.unlink()
+        self.assertIsNone(self.extraction().from_earlier_ocr)  # no ocr file
+
+
 class PossiblyIncompleteTest(CorpusFixture):
     def flags(self):
         return {doi: d.possibly_incomplete for doi, d in self.documents().items()}
@@ -318,6 +373,27 @@ class IndexOutcomeTest(CorpusFixture):
             self.documents(self.chunks.index_states())[DOI_A].renditions["ocr"].indexing.state,
             "stale",
         )
+
+    def test_a_changed_ocr_text_makes_only_its_own_chunks_stale(self):
+        stem = "10.1002_adfm.202107862"
+        self.write_rendition(stem, "ocr_figures")
+        index = RenditionIndexService(self.renditions, FakeEmbedder(), self.chunks, WINDOW).index
+
+        def states():
+            renditions = self.documents(self.chunks.index_states())[DOI_A].renditions
+            return {name: status.indexing.state for name, status in renditions.items()}
+
+        for changed, other in (("ocr", "ocr_figures"), ("ocr_figures", "ocr")):
+            with self.subTest(changed=changed):
+                for rendition in (Rendition.OCR, Rendition.OCR_FIGURES):
+                    index(DOI_A, rendition, overwrite=True)
+                self.assertEqual(
+                    states(), {"pypdf": "not_indexed", "ocr": "indexed", "ocr_figures": "indexed"}
+                )
+                self.write_rendition(stem, changed, {1: f"{changed} was rewritten."})
+                self.assertEqual(
+                    states(), {"pypdf": "not_indexed", changed: "stale", other: "indexed"}
+                )
 
     def test_failure_is_recorded(self):
         outcome = RenditionIndexService(
@@ -396,6 +472,7 @@ class DeleteTest(CorpusFixture):
 
     def test_removes_pdf_renditions_outcomes_and_chunks(self):
         self.write_rendition("10.1002_adfm.202107862", "ocr")
+        self.write_rendition("10.1002_adfm.202107862", "ocr_figures")
         self.write_rendition("10.1002_adfm.202107862", "pypdf")
         result = self.corpus.delete(DOI_A)
         self.assertEqual(
@@ -403,13 +480,13 @@ class DeleteTest(CorpusFixture):
             {
                 "doi": DOI_A,
                 "file_name": "10.1002_adfm.202107862.pdf",
-                "renditions_removed": ["pypdf", "ocr"],
+                "renditions_removed": ["pypdf", "ocr", "ocr_figures"],
                 "chunks_removed": 3,
                 "chunk_error": None,
             },
         )
         self.assertNotIn(DOI_A, self.corpus.pdfs())
-        self.assertEqual(list(self.extracted.glob("*/10.1002_adfm.202107862.md")), [])
+        self.assertEqual(list(self.extracted.rglob("10.1002_adfm.202107862.md")), [])
         self.assertEqual(list(self.outcomes.last()), [("10.1039_D3MH02090H.pdf", "ocr")])
         self.assertEqual(set(self.chunks.index_states()), {(DOI_B, Rendition.OCR, WINDOW_SET.id)})
 
@@ -438,6 +515,29 @@ class DeleteTest(CorpusFixture):
         with self.assertRaises(FileNotFoundError):
             self.corpus.delete("10.9999/none")
         self.assertEqual(len(self.chunks.index_states()), 3)
+
+
+class DocumentsCommandTest(CorpusFixture):
+    def test_a_separate_column_per_rendition(self):
+        self.write_rendition("10.1002_adfm.202107862", "ocr_figures")
+        self.write_rendition("10.1039_D3MH02090H", "pypdf")
+        printed = io.StringIO()
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(io.StringIO()):
+            code = analyze_cli.main(
+                [
+                    "documents",
+                    "--extracted-root",
+                    str(self.extracted),
+                    "--ground-truth",
+                    str(self.source / "none.xlsx"),
+                ]
+            )
+        self.assertEqual(code, 0)
+        header, *rows = printed.getvalue().splitlines()
+        self.assertEqual(header.split(), ["doi", "pypdf", "ocr", "ocr_figures"])
+        starts = [header.index(f" {name} ") + 1 for name in ("pypdf", "ocr", "ocr_figures")]
+        cells = {row.split()[0]: [row[at:].split()[0] for at in starts] for row in rows}
+        self.assertEqual(cells, {DOI_A: ["-", "-", "yes"], DOI_B: ["yes", "-", "-"]})
 
 
 class DocumentRoutesTest(CorpusFixture):
@@ -490,9 +590,11 @@ class DocumentRoutesTest(CorpusFixture):
             body = client.get("/documents").json()
         self.assertEqual(body["count"], 2)
         self.assertIsNone(body["index_error"])
-        self.assertEqual(
-            body["documents"][0]["renditions"]["ocr"]["extraction"]["state"], "missing"
-        )
+        for document in body["documents"]:
+            self.assertEqual(list(document["renditions"]), ["pypdf", "ocr", "ocr_figures"])
+            for status in document["renditions"].values():
+                self.assertEqual(status["extraction"]["state"], "missing")
+                self.assertEqual(status["indexing"]["state"], "not_indexed")
 
     def test_list_documents_when_neo4j_is_down(self):
         self.chunk_store.index_states.side_effect = RuntimeError("no Neo4j")
@@ -578,11 +680,16 @@ class DocumentRoutesTest(CorpusFixture):
 
     def test_read_rendition(self):
         self.write_rendition("10.1039_D3MH02090H", "ocr")
+        self.write_rendition("10.1039_D3MH02090H", "ocr_figures", {1: "With figures."})
         with TestClient(main.app) as client:
+            figures = client.get(f"/documents/{DOI_B}/renditions/ocr_figures")
             found = client.get(f"/documents/{DOI_B}/renditions/ocr")
             missing = client.get(f"/documents/{DOI_B}/renditions/pypdf")
         self.assertEqual(found.status_code, 200)
         self.assertIn("## Page 1", found.text)
+        self.assertNotIn("With figures.", found.text)
+        self.assertEqual(figures.status_code, 200)
+        self.assertIn("With figures.", figures.text)
         self.assertEqual(missing.status_code, 404)
 
     def test_delete_document(self):

@@ -59,7 +59,7 @@ class FigureFixture(unittest.TestCase):
         root = Path(temp.name)
         self.source, self.extracted = root / "data", root / "extracted"
         self.source.mkdir()
-        self.ocr_dir = self.extracted / "ocr"
+        self.ocr_dir = self.extracted / "ocr" / "plain"
         for stem in ("10.1002_adfm.202107862", "10.1039_D3MH02090H"):
             (self.source / f"{stem}.pdf").write_bytes(build_pdf(["Pt 31"]))
         self.plain_answers = []  # one per figure, then the default
@@ -250,7 +250,7 @@ class ReadFiguresTest(FigureFixture):
         self.read()
         self.assertNotRegex(self.text(), r"(?<!\r)\n")
 
-    def test_the_document_list_tells_how_far_it_is_and_the_chunks_are_stale(self):
+    def test_the_chunks_are_stale_afterwards(self):
         self.write_old("10.1039_D3MH02090H")
         embedder = FakeEmbedder()
         workspace = self.workspace.replace(
@@ -260,17 +260,15 @@ class ReadFiguresTest(FigureFixture):
             workspace.renditions(), embedder, workspace.chunk_store(), WINDOW
         ).index(DOI_B, Rendition.OCR)
 
-        def listed():
+        def indexing_state():
             documents = {d.doi: d for d in workspace.corpus().list_documents().documents}
             status = documents[DOI_B].renditions["ocr"]
-            return status.extraction.figures, status.indexing.state
+            return status.indexing.state
 
-        self.assertEqual(listed(), (None, "indexed"))
+        self.assertEqual(indexing_state(), "indexed")
         self.plain_answers = [answer_timeout()]
         self.read()
-        figures, indexing = listed()
-        self.assertEqual((figures.read, figures.values, len(figures.failed)), (1, 2, 1))
-        self.assertEqual(indexing, "stale")
+        self.assertEqual(indexing_state(), "stale")
 
 
 class FigureRoutesTest(FigureFixture):

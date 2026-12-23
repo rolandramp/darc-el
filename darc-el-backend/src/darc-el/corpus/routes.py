@@ -61,10 +61,12 @@ def upload_status(request: Request) -> dict[str, object | None]:
     summary="List Documents",
     description=(
         "Every Document: a PDF in EXTRACTION_SOURCE_ROOT named after its DOI. Per Rendition "
-        "(pypdf, ocr) it gives the Text Extraction state (exists, missing, failed) and the "
+        "(pypdf, ocr, ocr_figures) it gives the Text Extraction state (exists, missing, failed) and the "
         "Indexing state (indexed, not_indexed, failed, stale; unknown when Neo4j is unavailable or "
         "no embedding model is configured) of the default Chunk version with the current "
         "embedding model. `other_chunk_sets` gives the state of the Chunks kept beside those. "
+        "For ocr_figures, `extraction.from_earlier_ocr` is true when it was made from another "
+        "text than `ocr` now has, null when that can't be told. "
         "`possibly_incomplete` is true when the PDF has only one page, null when no Rendition "
         "says how many it has."
     ),

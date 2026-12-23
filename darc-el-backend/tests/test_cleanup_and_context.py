@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from corpus import Page, RenditionDocument, RenditionStore
+from corpus import Page, RenditionDocument, RenditionStore, rendition_file
 from indexing import ChunkVersion, InMemoryChunkStore, RenditionIndexService, chunk_document
 from vocabulary import Rendition
 
@@ -174,8 +174,8 @@ class ContextTest(unittest.TestCase):
     def index(self, body, rendition=Rendition.OCR, title=None, **options):
         """The embedded texts and the stored Chunks' texts."""
         with tempfile.TemporaryDirectory() as root:
-            path = Path(root) / rendition.value / "10.1000_x.md"
-            path.parent.mkdir()
+            path = rendition_file(Path(root), rendition, "10.1000_x")
+            path.parent.mkdir(parents=True)
             front = f'title: "{title}"\n' if title else ""
             path.write_text(f"---\n{front}---\n\n# 10.1000_x\n\n{body}\n", encoding="utf-8")
             embedder, store = RecordingEmbedder(), InMemoryChunkStore()

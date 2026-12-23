@@ -588,7 +588,7 @@ class BenchmarkRouteTest(unittest.TestCase):
         self.assertEqual(len(response.json()["rows"]), 3)
 
     def test_possibly_incomplete_documents_come_from_the_renditions(self):
-        ocr = self.root / "extracted" / "ocr"
+        ocr = self.root / "extracted" / "ocr" / "plain"
         ocr.mkdir(parents=True)
         for doi, count in ((A, 1), (B, 8)):
             text = f"---\npage_count: {count}\n---\n\n## Page 1\n\nText.\n"

@@ -32,8 +32,10 @@ class IndexingFixture(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = root = Path(temp.name)
-        (root / "ocr").mkdir()
-        (root / "ocr" / "10.1039_D3MH02090H.md").write_text(markdown(PAGES), encoding="utf-8")
+        (root / "ocr" / "plain").mkdir(parents=True)
+        (root / "ocr" / "plain" / "10.1039_D3MH02090H.md").write_text(
+            markdown(PAGES), encoding="utf-8"
+        )
         self.chunks = InMemoryChunkStore()
         self.workspace = Workspace(
             source_root=root / "data",

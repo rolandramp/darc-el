@@ -1,4 +1,4 @@
-"""Reading Markdown Renditions, and where each one lives: <root>/<rendition>/<file stem>.md."""
+"""Reading Markdown Renditions, and where each one lives. Only this module knows their folders."""
 
 from __future__ import annotations
 
@@ -37,10 +37,24 @@ _FIGURE_VALUES_KEY = re.compile(r"^figure_values:[ \t]*(\d+)[ \t]*$", re.MULTILI
 _FIGURES_READ_KEY = re.compile(r"^figures_read:[ \t]*(\d+)[ \t]*$", re.MULTILINE)
 _FIGURES_FAILED_KEY = re.compile(r"^figures_failed:[ \t]*(\[.*\])[ \t]*$", re.MULTILINE)
 
+# Only in an `ocr_figures` text: the body hash of the `ocr` text it was made from.
+_OCR_TEXT_KEY = re.compile(r'^ocr_text:[ \t]*(".*")[ \t]*$', re.MULTILINE)
+
+# Below the extracted folder. A file directly in `ocr/` is not a Rendition.
+_FOLDERS = {
+    Rendition.PYPDF: Path("pypdf"),
+    Rendition.OCR: Path("ocr", "plain"),
+    Rendition.OCR_FIGURES: Path("ocr", "figures"),
+}
+
+
+def _directory(root: Path, rendition: Rendition) -> Path:
+    return Path(root) / _FOLDERS[rendition]
+
 
 def rendition_file(root: Path, rendition: Rendition, file_stem: str) -> Path:
     """Where the Rendition of the Document whose PDF is `<file_stem>.pdf` lives under `root`."""
-    return Path(root) / rendition.value / f"{file_stem}.md"
+    return _directory(root, rendition) / f"{file_stem}.md"
 
 
 def fingerprint(path: Path) -> str:
@@ -66,7 +80,7 @@ class SourceText(BaseModel):
 
 
 class FiguresRead(BaseModel):
-    """How far the figures of an `ocr` Rendition have been read."""
+    """How far the figures of an `ocr_figures` Rendition have been read."""
 
     read: int
     values: int
@@ -141,13 +155,25 @@ def figures_read(markdown: str) -> FiguresRead | None:
     )
 
 
+def body_hash(markdown: str) -> str:
+    """Hash of the text without its frontmatter, whether or not it has a text_version. Line ends don't
+    count: some readers of a Rendition keep CRLF, others don't."""
+    _, body = _split_frontmatter(markdown.replace("\r\n", "\n"))
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
+
+
+def ocr_text_hash(markdown: str) -> str | None:
+    """The body hash of the `ocr` text this `ocr_figures` text was made from, if it says so."""
+    frontmatter, _ = _split_frontmatter(markdown)
+    made_from = _OCR_TEXT_KEY.search(frontmatter)
+    return json.loads(made_from.group(1)) if made_from else None
+
+
 def source_text(markdown: str) -> SourceText:
-    frontmatter, body = _split_frontmatter(markdown)
+    frontmatter, _ = _split_frontmatter(markdown)
     figure_values = _FIGURE_VALUES_KEY.search(frontmatter)
     return SourceText(
-        text_hash=hashlib.sha256(body.encode("utf-8")).hexdigest()
-        if _TEXT_VERSION_KEY.search(frontmatter)
-        else None,
+        text_hash=body_hash(markdown) if _TEXT_VERSION_KEY.search(frontmatter) else None,
         figure_values=figure_values is not None and int(figure_values.group(1)) > 0,
     )
 
@@ -196,7 +222,7 @@ class RenditionStore(BaseModel):
     doi_overrides: dict[str, str] = Field(default_factory=dict)
 
     def directory(self, rendition: Rendition) -> Path:
-        return self.root / rendition.value
+        return _directory(self.root, rendition)
 
     def available(self, rendition: Rendition) -> dict[str, Path]:
         """DOI -> Markdown path for every Document that has this Rendition."""

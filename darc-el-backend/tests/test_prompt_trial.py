@@ -65,8 +65,8 @@ class TrialFixture(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        (self.root / "ocr").mkdir()
-        (self.root / "ocr" / "10.1039_D3MH02090H.md").write_text(
+        (self.root / "ocr" / "plain").mkdir(parents=True)
+        (self.root / "ocr" / "plain" / "10.1039_D3MH02090H.md").write_text(
             markdown(
                 {
                     1: "PAGE-1 introduction",

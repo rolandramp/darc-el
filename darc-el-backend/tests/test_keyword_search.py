@@ -24,7 +24,7 @@ class HiddenAnswer:
         super().setUp()
         pages = {n: "overpotential " * 20 for n in range(1, 10)}
         pages[10] = "cost cost cost: η = 310 mV, the η10 at 10 mA cm⁻²."
-        (self.extracted / "ocr" / "10.1039_D3MH02090H.md").write_text(
+        (self.extracted / "ocr" / "plain" / "10.1039_D3MH02090H.md").write_text(
             markdown(pages), encoding="utf-8"
         )
 

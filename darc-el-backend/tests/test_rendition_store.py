@@ -2,7 +2,15 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from corpus import Page, RenditionStore, cut_back_matter, split_pages
+from corpus import (
+    Page,
+    RenditionStore,
+    body_hash,
+    cut_back_matter,
+    ocr_text_hash,
+    rendition_file,
+    split_pages,
+)
 from vocabulary import Rendition
 
 from tests.fakes import markdown
@@ -55,8 +63,8 @@ class RenditionStoreTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        ocr = self.root / "ocr"
-        ocr.mkdir()
+        ocr = self.root / "ocr" / "plain"
+        ocr.mkdir(parents=True)
         (ocr / "10.1039_D3MH02090H.md").write_text(
             markdown({1: "a", 2: "", 3: "c", 4: "References\n[1]"}), encoding="utf-8"
         )
@@ -72,13 +80,32 @@ class RenditionStoreTest(unittest.TestCase):
         self.assertEqual(set(available), {"10.1039/d3mh02090h", "10.21203/rs.3.rs-9014110/v1"})
         self.assertEqual(self.store.available(Rendition.PYPDF), {})
 
+    def test_each_rendition_has_its_own_folder_for_writing_and_reading(self):
+        for rendition, folder in (
+            (Rendition.PYPDF, "pypdf"),
+            (Rendition.OCR, "ocr/plain"),
+            (Rendition.OCR_FIGURES, "ocr/figures"),
+        ):
+            with self.subTest(rendition):
+                path = rendition_file(self.root, rendition, "10.1000_x")
+                self.assertEqual(path, self.root / folder / "10.1000_x.md")
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(markdown({1: folder}), encoding="utf-8")
+                self.assertEqual(self.store.available(rendition)["10.1000/x"], path)
+                self.assertEqual(self.store.read("10.1000/x", rendition).pages[0].text, folder)
+
+    def test_a_file_directly_in_the_ocr_folder_is_no_rendition(self):
+        (self.root / "ocr" / "10.1000_old.md").write_text(markdown({1: "a"}), encoding="utf-8")
+        for rendition in Rendition:
+            self.assertNotIn("10.1000/old", self.store.available(rendition))
+
     def test_read_drops_empty_pages_and_back_matter(self):
         document = self.store.read("10.1039/D3MH02090H", Rendition.OCR)
         self.assertEqual([p.number for p in document.pages], [1, 3])
         self.assertEqual(document.back_matter_from, 4)
 
     def text(self, content):
-        (self.root / "ocr" / "10.1000_t.md").write_text(content, encoding="utf-8")
+        (self.root / "ocr" / "plain" / "10.1000_t.md").write_text(content, encoding="utf-8")
         return self.store.read("10.1000/t", Rendition.OCR).source_text
 
     def test_the_text_hash_covers_the_body_but_not_the_frontmatter(self):
@@ -94,6 +121,24 @@ class RenditionStoreTest(unittest.TestCase):
         body = markdown({1: "text_version: 2"})
         self.assertIsNone(self.text(body).text_hash)
         self.assertIsNone(self.text(f'---\nmethod: "ocr"\n---\n\n{body}').text_hash)
+
+    def test_the_body_hash_does_not_need_a_text_version(self):
+        body = markdown({1: "a"})
+        old = f'---\nmethod: "ocr"\n---\n\n{body}'
+        new = f"---\ntext_version: 2\n---\n\n{body}"
+        self.assertEqual(body_hash(old), body_hash(new))
+        self.assertEqual(body_hash(new), self.text(new).text_hash)
+        self.assertNotEqual(body_hash(old), body_hash(old + "more"))
+
+    def test_the_body_hash_is_the_same_whatever_the_line_ends(self):
+        text = f"---\ntext_version: 2\n---\n\n{markdown({1: 'a'})}"
+        self.assertEqual(body_hash(text.replace("\n", "\r\n")), body_hash(text))
+
+    def test_ocr_text_is_read_from_the_frontmatter_only(self):
+        body = markdown({1: 'ocr_text: "in the text"'})
+        self.assertEqual(ocr_text_hash(f'---\nocr_text: "ab12"\n---\n\n{body}'), "ab12")
+        self.assertIsNone(ocr_text_hash(f"---\ntext_version: 2\n---\n\n{body}"))
+        self.assertIsNone(ocr_text_hash(body))
 
     def test_a_text_has_figure_values_when_the_frontmatter_counts_some(self):
         body = markdown({1: "a"})
