@@ -1159,14 +1159,15 @@ BACKEND_SERVICES = [
 
 
 class MonitorServiceHealthTest(SimpleTestCase):
-    """The Monitor page shows what the backend's GET /services/health returns."""
+    """The Monitor page's Service Health card shows what the backend's GET /services/health
+    returns."""
 
-    def monitor_page(self, services=BACKEND_SERVICES, fail=None):
+    def services_card(self, services=BACKEND_SERVICES, fail=None):
         with fake_backend(backend_answers(services, fail=fail)):
-            return self.client.get(reverse("monitor"))
+            return self.client.get(reverse("monitor_services"))
 
     def test_shows_the_backends_rows_and_the_ui_row(self):
-        response = self.monitor_page()
+        response = self.services_card()
         services = response.context["services"]
         self.assertEqual(
             [s.name for s in services],
@@ -1197,7 +1198,7 @@ class MonitorServiceHealthTest(SimpleTestCase):
         }
         for label, (fail, error) in failures.items():
             with self.subTest(label):
-                response = self.monitor_page(fail=fail)
+                response = self.services_card(fail=fail)
                 rows = {s.name: s for s in response.context["services"]}
                 self.assertEqual(len(rows), 9)
                 self.assertEqual(rows["DARC-EL UI"].state, "up")
@@ -1253,9 +1254,47 @@ class DocumentServiceHealthTest(SimpleTestCase):
 
 
 class MonitorPageTest(SimpleTestCase):
+    """The page opens at once; its two cards are loaded after it, each from its own URL."""
+
+    def get(self, handler, name):
+        """The page or card called `name`, with the backend paths it asked for in `asked`."""
+        self.asked = []
+
+        def recording(request):
+            self.asked.append(request.url.path)
+            return handler(request)
+
+        with fake_backend(recording):
+            return self.client.get(reverse(name))
+
     def monitor_page(self, handler):
-        with fake_backend(handler):
-            return self.client.get(reverse("monitor"))
+        return self.get(handler, "monitor")
+
+    def test_the_page_opens_without_waiting_for_the_backend(self):
+        # A service that is not running can take seconds to answer.
+        response = self.monitor_page(backend_answers())
+        self.assertEqual(self.asked, [])
+        self.assertContains(response, "Service Health")
+        self.assertContains(response, "Model Registry")
+        self.assertContains(response, f'data-card="{reverse("monitor_services")}"')
+        self.assertContains(response, f'data-card="{reverse("monitor_models")}"')
+
+    def test_each_card_asks_only_for_what_it_shows(self):
+        for name, path in (
+            ("monitor_services", "/services/health"),
+            ("monitor_models", "/llm/status"),
+        ):
+            with self.subTest(name):
+                response = self.get(backend_answers(), name)
+                self.assertEqual(self.asked, [path])
+                self.assertNotContains(response, "<html")  # goes inside the page
+
+    def test_the_model_registry_card_says_why_it_has_no_status(self):
+        def refused(request):
+            raise httpx.ConnectError("Connection refused", request=request)
+
+        response = self.get(refused, "monitor_models")
+        self.assertContains(response, '<p class="error">Connection refused</p>', html=True)
 
     def test_monitor_page_links_to_langfuse_ui(self):
         with override_settings(LANGFUSE_UI_URL="http://langfuse.example:3000"):
@@ -1268,10 +1307,12 @@ class MonitorPageTest(SimpleTestCase):
 
 
 class VersionDisplayTest(SimpleTestCase):
-    monitor_page = MonitorPageTest.monitor_page
+    def services_card(self, handler):
+        with fake_backend(handler):
+            return self.client.get(reverse("monitor_services"))
 
     def test_ui_row_is_up_with_ui_version(self):
-        response = self.monitor_page(backend_answers())
+        response = self.services_card(backend_answers())
         ui = next(s for s in response.context["services"] if s.name == health.ui_health().name)
         self.assertEqual((ui.state, ui.badge, ui.version), ("up", "status-ok", settings.UI_VERSION))
         self.assertRegex(settings.UI_VERSION, r"^\d+\.\d+\.\d+")
@@ -1280,7 +1321,7 @@ class VersionDisplayTest(SimpleTestCase):
     def test_versions_appear_only_in_the_service_table(self):
         services = [backend_row(name, profile=profile) for name, profile in health.BACKEND_SERVICES]
         services[0] = backend_row("Backend API", version="9.8.7", url=None)
-        response = self.monitor_page(backend_answers(services))
+        response = self.services_card(backend_answers(services))
         self.assertNotContains(response, "UI version")
         self.assertNotContains(response, "Backend version")
         self.assertContains(response, "9.8.7", count=1)
@@ -1290,7 +1331,7 @@ class VersionDisplayTest(SimpleTestCase):
         def handler(request):
             raise httpx.ConnectError("refused", request=request)
 
-        response = self.monitor_page(handler)
+        response = self.services_card(handler)
         self.assertContains(response, "1 / 9 up")
 
 
@@ -3080,10 +3121,9 @@ class ModelsPageTest(SimpleTestCase):
 
 
 class MonitorModelRegistryTest(SimpleTestCase):
-    monitor_page = MonitorPageTest.monitor_page
-
     def test_monitor_shows_provider_status_and_links_to_models(self):
-        response = self.monitor_page(backend_answers(llm_status=LLM_STATUS))
+        with fake_backend(backend_answers(llm_status=LLM_STATUS)):
+            response = self.client.get(reverse("monitor_models"))
         self.assertContains(response, "not configured")
         self.assertContains(response, "set CLOUD_KEY")
         self.assertContains(response, reverse("models"))

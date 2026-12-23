@@ -23,12 +23,14 @@ from webapp.prompt_views import (
     prompt_sets_zip,
     prompts_page,
 )
-from webapp.views import home, monitor
+from webapp.views import home, monitor, monitor_models, monitor_services
 
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("", home, name="home"),
     path("monitor/", monitor, name="monitor"),
+    path("monitor/services/", monitor_services, name="monitor_services"),
+    path("monitor/models/", monitor_models, name="monitor_models"),
     path("models/", models_page, name="models"),
     path("document/", document_page, name="document"),
     path("document/ground-truth.xlsx", ground_truth_download, name="ground_truth_download"),

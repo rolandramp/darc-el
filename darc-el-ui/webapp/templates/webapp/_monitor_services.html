@@ -1,0 +1,35 @@
+{# The Service Health card; without `services`, as it is while they are being checked. #}
+<div class="title-row">
+    <span>Service Health</span>
+    <span class="pill">{% if services %}{{ services_up }} / {{ services|length }} up{% else %}Checking…{% endif %}</span>
+</div>
+<p class="note">Traces of chat and OCR calls are in Langfuse: <a href="{{ langfuse_ui_url }}" target="_blank" rel="noopener">Open Langfuse</a></p>
+{% if services %}
+<div class="table-wrap">
+    <table class="data-table">
+        <thead>
+            <tr>
+                <th>Service</th>
+                <th>Status</th>
+                <th>Version</th>
+                <th>Health URL</th>
+                <th>Detail</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for service in services %}
+                <tr>
+                    <td>
+                        {{ service.name }}
+                        {% if service.profile %}<span class="pill">profile: {{ service.profile }}</span>{% endif %}
+                    </td>
+                    <td><span class="status-badge {{ service.badge }}">{{ service.state }}</span></td>
+                    <td>{{ service.version|default:"-" }}</td>
+                    <td class="wrap">{{ service.url|default:"-" }}</td>
+                    <td class="wrap">{{ service.detail }}</td>
+                </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endif %}

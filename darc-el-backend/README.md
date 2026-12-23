@@ -71,7 +71,7 @@ docker compose up -d --build --force-recreate darc-el-backend
 
 - `GET /health` checks backend service health.
 - `GET /upload/status` reports the state of the latest upload.
-- `GET /services/health` probes every service in the compose stack now and returns each one's state (`up`, `loading`, `down`, `not running`, `unreachable`), detail and live version, in the Monitor page's order; the Backend API row is built without a request.
+- `GET /services/health` probes every service in the compose stack now and returns each one's state (`up`, `loading`, `down`, `not running`, `unreachable`), detail and live version, in the Monitor page's order; the Backend API row is built without a request. A container whose name Docker does not resolve within 0.5 s counts as not running; `GET /llm/status` gives up on one as soon.
 - `GET /llm/status` probes every Provider now and returns its Provider Status (`available`, `unreachable`, `not configured`) and the models it lists; keys are only described.
 - `GET`, `PUT /llm/registry` read and save the Model Registry (with `base_revision`; a save is live at once).
 - `POST /llm/providers/{name}/probe` tests a Provider, saved or not, and lists its models.

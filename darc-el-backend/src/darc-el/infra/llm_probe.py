@@ -13,6 +13,7 @@ from typing import Any, Literal
 
 import httpx
 from infra.llm import ApiKey, OpenAIClientService, ProviderDefinition, normalize_base_url
+from infra.probe_client import probe_client
 from pydantic import BaseModel, Field
 
 ProviderState = Literal["available", "unreachable", "not configured"]
@@ -125,7 +126,7 @@ def probe_providers(
     names = list(service.providers)
     if not names:
         return {}
-    with httpx.Client(transport=transport, timeout=timeout) as client:
+    with probe_client(timeout, transport) as client:
         with ThreadPoolExecutor(max_workers=min(8, len(names))) as pool:
             probes = pool.map(
                 lambda name: probe_provider(service.providers[name], service.api_key(name), client),

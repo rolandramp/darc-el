@@ -4,12 +4,17 @@ from __future__ import annotations
 
 from typing import Any
 
-import httpx
 from fastapi import APIRouter, HTTPException, Request
 from infra.errors import NotFound
 from infra.llm import ApiKey, OpenAIClientService, ProviderDefinition, resolve_api_key
-from infra.llm_probe import probe_provider, probe_providers, registry_status
+from infra.llm_probe import (
+    PROBE_TIMEOUT_SECONDS,
+    probe_provider,
+    probe_providers,
+    registry_status,
+)
 from infra.llm_registry import LlmRegistryFile, registry_document, validation_message
+from infra.probe_client import probe_client
 from infra.version import backend_version
 from pydantic import BaseModel, Field, ValidationError
 
@@ -178,7 +183,7 @@ def probe_llm_provider(
         key = service.api_key(name)
     else:
         key = ApiKey()
-    with httpx.Client(transport=_transport(request), timeout=5.0) as client:
+    with probe_client(PROBE_TIMEOUT_SECONDS, _transport(request)) as client:
         probe = probe_provider(provider, key, client)
     return {"provider": name} | probe.model_dump()
 

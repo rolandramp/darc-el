@@ -7,138 +7,33 @@
 <p>Backend target: {{ backend_base_url }}</p>
 
 <section class="grid">
-    <article class="card span-all">
-        <div class="title-row">
-            <span>Service Health</span>
-            <span class="pill">{{ services_up }} / {{ services|length }} up</span>
-        </div>
-        <p class="note">Traces of chat and OCR calls are in Langfuse: <a href="{{ langfuse_ui_url }}" target="_blank" rel="noopener">Open Langfuse</a></p>
-        <div class="table-wrap">
-            <table class="data-table">
-                <thead>
-                    <tr>
-                        <th>Service</th>
-                        <th>Status</th>
-                        <th>Version</th>
-                        <th>Health URL</th>
-                        <th>Detail</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {% for service in services %}
-                        <tr>
-                            <td>
-                                {{ service.name }}
-                                {% if service.profile %}<span class="pill">profile: {{ service.profile }}</span>{% endif %}
-                            </td>
-                            <td><span class="status-badge {{ service.badge }}">{{ service.state }}</span></td>
-                            <td>{{ service.version|default:"-" }}</td>
-                            <td class="wrap">{{ service.url|default:"-" }}</td>
-                            <td class="wrap">{{ service.detail }}</td>
-                        </tr>
-                    {% endfor %}
-                </tbody>
-            </table>
-        </div>
+    <article class="card span-all" data-card="{% url 'monitor_services' %}" aria-busy="true">
+        {% include "webapp/_monitor_services.html" %}
     </article>
 
-    <article class="card span-all">
-        <div class="title-row">
-            <span>Model Registry</span>
-            <span class="pill">GET /llm/status</span>
-        </div>
-        <p class="note">Each Provider was asked for its models just now. <a href="{% url 'models' %}">Edit Providers, keys and defaults on the Models page.</a></p>
-        {% if llm_error %}
-            <p class="error">{{ llm_error }}</p>
-        {% else %}
-            <div class="kv-list">
-                <div class="kv-item">
-                    <span class="kv-key">Chat model</span>
-                    <span class="kv-value">{{ llm_payload.chat_model|default:"-" }}</span>
-                </div>
-                <div class="kv-item">
-                    <span class="kv-key">Embedding model</span>
-                    <span class="kv-value">{{ llm_payload.embedding_model|default:"-" }}</span>
-                </div>
-                <div class="kv-item">
-                    <span class="kv-key">OCR model</span>
-                    <span class="kv-value">{{ llm_payload.ocr_model|default:"-" }}</span>
-                </div>
-            </div>
-
-            <h3 class="section-title">Providers</h3>
-            <div class="table-wrap">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>Provider</th>
-                            <th>Status</th>
-                            <th>Base URL</th>
-                            <th>Models</th>
-                            <th>Detail</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {% for provider_name, provider_data in llm_payload.providers.items %}
-                            <tr>
-                                <td>
-                                    {{ provider_name }}
-                                    {% if provider_data.profile %}<span class="pill">profile: {{ provider_data.profile }}</span>{% endif %}
-                                </td>
-                                <td>
-                                    <span class="status-badge {% if provider_data.state == 'available' %}status-ok{% elif provider_data.state == 'not configured' %}status-warn{% else %}status-fail{% endif %}">
-                                        {{ provider_data.state|default:"unknown" }}
-                                    </span>
-                                </td>
-                                <td class="wrap">{{ provider_data.base_url|default:"-" }}</td>
-                                <td>{{ provider_data.models|length }}</td>
-                                <td class="wrap">{{ provider_data.detail }}</td>
-                            </tr>
-                        {% empty %}
-                            <tr>
-                                <td colspan="5">No provider data available.</td>
-                            </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
-            </div>
-
-            <h3 class="section-title">Registered Models</h3>
-            <div class="table-wrap">
-                <table class="data-table">
-                    <thead>
-                        <tr>
-                            <th>Model</th>
-                            <th>Provider</th>
-                            <th>Role</th>
-                            <th>Status</th>
-                            <th>Listed by the endpoint</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        {% for model_name, model_data in llm_payload.models.items %}
-                            <tr>
-                                <td>{{ model_name }}</td>
-                                <td>{{ model_data.provider|default:"-" }}</td>
-                                <td>{{ model_data.role|default:"any" }}</td>
-                                <td>
-                                    <span class="status-badge {% if model_data.state == 'available' %}status-ok{% elif model_data.state == 'not configured' %}status-warn{% else %}status-fail{% endif %}">
-                                        {{ model_data.state|default:"unknown" }}
-                                    </span>
-                                </td>
-                                <td>
-                                    {% if model_data.listed is None %}<span class="muted">unknown</span>{% elif model_data.listed %}yes{% else %}<span class="status-badge status-warn">no</span>{% endif %}
-                                </td>
-                            </tr>
-                        {% empty %}
-                            <tr>
-                                <td colspan="5">No model data available.</td>
-                            </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
-            </div>
-        {% endif %}
+    <article class="card span-all" data-card="{% url 'monitor_models' %}" aria-busy="true">
+        {% include "webapp/_monitor_models.html" %}
     </article>
 </section>
+<noscript><p class="error">The states are loaded with JavaScript, which is turned off.</p></noscript>
+<script>
+    // Load each card by itself, so neither the page nor the other card waits for it: a service
+    // that is not running can take seconds to answer.
+    document.querySelectorAll("[data-card]").forEach(async (card) => {
+        try {
+            const response = await fetch(card.dataset.card, { cache: "no-store" });
+            if (!response.ok) throw new Error(`the UI returned ${response.status}`);
+            card.innerHTML = await response.text();
+        } catch (error) {
+            const pill = card.querySelector(".pill");
+            if (pill) pill.textContent = "Not loaded";
+            const message = document.createElement("p");
+            message.className = "error";
+            message.textContent = `Could not load this: ${error.message}. Reload the page to try again.`;
+            card.append(message);
+        } finally {
+            card.removeAttribute("aria-busy");
+        }
+    });
+</script>
 {% endblock %}

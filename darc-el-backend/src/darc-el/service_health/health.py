@@ -11,6 +11,7 @@ from typing import Any, Literal
 
 import httpx
 from infra.llm import OpenAIClientService
+from infra.probe_client import probe_client
 from infra.version import backend_version
 
 PROBE_TIMEOUT_SECONDS = 3.0
@@ -190,7 +191,7 @@ def check_all(
     checks: list[ServiceCheck], transport: httpx.BaseTransport | None = None
 ) -> list[ServiceHealth]:
     """Every check probed in parallel, through one client, in the order given."""
-    with httpx.Client(transport=transport, timeout=PROBE_TIMEOUT_SECONDS) as client:
+    with probe_client(PROBE_TIMEOUT_SECONDS, transport) as client:
         with ThreadPoolExecutor(max_workers=max(len(checks), 1)) as pool:
             return list(pool.map(lambda check: probe(client, check), checks))
 
