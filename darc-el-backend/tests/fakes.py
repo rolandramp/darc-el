@@ -167,10 +167,10 @@ class FixedChunkRecords:
 class BrokenStorage:
     """Storage whose stores cannot be set up, like Neo4j being down."""
 
-    def analysis_store(self, doi_overrides: Any) -> Any:
+    def analysis_store(self) -> Any:
         raise RuntimeError("neo4j down")
 
-    def chunk_store(self, doi_overrides: Any) -> Any:
+    def chunk_store(self) -> Any:
         raise RuntimeError("neo4j down")
 
 

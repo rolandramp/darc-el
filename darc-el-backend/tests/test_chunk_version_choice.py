@@ -26,8 +26,8 @@ UNKNOWN = "no Chunk version 'nope'; there are: window-1200-150, small"
 class ChoiceFixture(PipelineFixture):
     def setUp(self):
         super().setUp()
-        (self.extracted / "ocr").mkdir(parents=True)
-        (self.extracted / "ocr" / "10.1039_D3MH02090H.md").write_text(
+        (self.extracted / "ocr" / "plain").mkdir(parents=True)
+        (self.extracted / "ocr" / "plain" / "10.1039_D3MH02090H.md").write_text(
             markdown(PAGES), encoding="utf-8"
         )
 

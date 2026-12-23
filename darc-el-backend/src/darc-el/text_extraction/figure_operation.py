@@ -1,13 +1,14 @@
-""" "Read figures" as a Background Operation: adds the values printed in figures to the `ocr`
-Renditions that exist, without repeating their OCR.
+""" "Read figures" as a Background Operation: makes the `ocr_figures` Rendition of every Document
+with an `ocr` one, without repeating its OCR. The `ocr` Rendition is never changed.
 
 Documents whose figures are read are skipped, so it continues where a cancel or a failure left it.
+One made from an earlier OCR is made again; where images failed, only those are tried again.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from corpus import RenditionStore, document_pdfs
@@ -17,10 +18,14 @@ from pydantic import BaseModel, Field
 from vocabulary import Rendition
 
 from .markdown import StopExtraction
-from .models import ExtractionMethod, FigureCounts, FileOutcome
+from .models import BatchExtractionReport, ExtractionMethod, FigureCounts, FileOutcome
 from .operation import ExtractionWorkspace
 
 FIGURES_KIND = "figures"
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 class FigureReadingRequest(BaseModel):
@@ -41,6 +46,8 @@ def start_figures(request: FigureReadingRequest) -> Callable[[FigureWorkspace], 
 
     def setup(workspace: FigureWorkspace) -> Launch:
         available = workspace.renditions().available(Rendition.OCR)
+        existing = workspace.renditions().available(Rendition.OCR_FIGURES)
+        extracted_root = workspace.extracted_root
         pdfs = document_pdfs(workspace.source_root, workspace.doi_overrides)
         if request.dois:
             dois = list(dict.fromkeys(normalize_doi(doi) for doi in request.dois))
@@ -49,43 +56,46 @@ def start_figures(request: FigureReadingRequest) -> Callable[[FigureWorkspace], 
                     raise ValueError(f"No {what} for: {', '.join(missing)}")
         else:
             dois = [doi for doi in available if doi in pdfs]
-        service = workspace.text_extraction_service([ExtractionMethod.OCR])
+        service = workspace.text_extraction_service([ExtractionMethod.OCR_FIGURES])
         ocr = service.ocr_service.figure_parameters()
 
         def work(operation: OperationInterface) -> dict[str, Any]:
             outcomes: list[FileOutcome] = []
-            unreachable: str | None = None
+            aborted_reason: str | None = None
+            started_at = _now_iso()
 
             def stop_if_cancelled() -> None:
                 if operation.cancelled():
                     raise StopExtraction
 
-            def read(doi: str, target: Path) -> FileOutcome:
-                nonlocal unreachable
-                if unreachable is not None:
-                    return FileOutcome(
-                        source=pdfs[doi].name,
-                        method=ExtractionMethod.OCR,
-                        status="failed",
-                        error=f"Skipped after earlier failure: {unreachable}",
-                    )
+            def read(doi: str) -> FileOutcome:
+                nonlocal aborted_reason
+                pdf = pdfs[doi]
+                target = existing.get(doi) or service.target_path(
+                    extracted_root, ExtractionMethod.OCR_FIGURES, pdf
+                )
 
                 def before_figure(number: int, total: int) -> None:
                     operation.update(current=f"{doi}, figure {number} of {total}")
                     stop_if_cancelled()
 
                 outcome, server_down = service.read_figures(
-                    pdfs[doi], target, before_figure, trace_session=operation.id
+                    pdf,
+                    available[doi],
+                    target,
+                    before_figure,
+                    aborted_reason=aborted_reason,
+                    trace_session=operation.id,
                 )
                 if server_down:
-                    unreachable = outcome.error
+                    aborted_reason = f"Skipped after earlier failure: {outcome.error}"
                 return outcome
 
             stopped = False
             try:
                 for doi in dois:
                     stop_if_cancelled()
-                    outcomes.append(read(doi, available[doi]))
+                    outcomes.append(read(doi))
                     operation.progress(
                         outcomes[-1].model_dump(mode="json"),
                         done=len(outcomes),
@@ -94,6 +104,16 @@ def start_figures(request: FigureReadingRequest) -> Callable[[FigureWorkspace], 
                     )
             except StopExtraction:
                 stopped = True
+            # Kept like a Text Extraction's: a success here ends an earlier failure.
+            report = BatchExtractionReport(
+                source_dir=str(workspace.source_root),
+                output_dir=str(extracted_root),
+                started_at=started_at,
+                finished_at=_now_iso(),
+                total=len(dois),
+                outcomes=outcomes,
+            )
+            service.write_report(extracted_root, report)
             return _result(outcomes, len(dois), stopped)
 
         return Launch(

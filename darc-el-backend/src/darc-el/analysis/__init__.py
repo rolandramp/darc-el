@@ -78,7 +78,6 @@ from .retrieval_check import (
 from .retrieval_options import KEYWORD_SEARCH_FIELD, RetrievalOption
 from .runs import FINDING_ERRORS, AnalysisRunService, RunCancelled
 from .store import AnalysisStore, InMemoryAnalysisStore
-from .trace_migration import MigrationSummary, TraceLookup, migrate_traces
 from .trial import PromptTrialRequest, PromptTrialResult, PromptTrialService, format_trial
 from .units import normalize_unit, normalize_value
 from .value_text import ValueFinder, value_in_text
@@ -110,7 +109,6 @@ __all__ = [
     "InMemoryAnalysisStore",
     "MethodBuilder",
     "MethodResult",
-    "MigrationSummary",
     "Neo4jAnalysisStore",
     "Neo4jPromptSetRepository",
     "PageOutcome",
@@ -137,7 +135,6 @@ __all__ = [
     "SaveResult",
     "Statement",
     "StoredFinding",
-    "TraceLookup",
     "ValueFinder",
     "answer_schema",
     "answer_to_finding",
@@ -152,7 +149,6 @@ __all__ = [
     "format_trial",
     "json_schema_display",
     "merge_findings",
-    "migrate_traces",
     "node_to_finding",
     "node_to_run",
     "normalize_unit",

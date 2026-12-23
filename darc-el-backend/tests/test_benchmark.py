@@ -97,11 +97,12 @@ def make_run(
     use_json_schema=True,
     settings="",
     figure_dois=(),
+    rendition=Rendition.OCR,
 ):
     return AnalysisRun(
         id=run_id,
         method=method,
-        rendition=Rendition.OCR,
+        rendition=rendition,
         model="m",
         temperature=temperature,
         max_tokens=max_tokens,
@@ -337,10 +338,11 @@ class BenchmarkServiceTest(unittest.TestCase):
             ["no-penalty", "schema-off", "seed-1-newer", "seed-2", "top-20", "unsent"],
         )
 
-    def test_latest_separates_runs_by_settings_and_by_having_figure_values(self):
+    def test_latest_separates_runs_by_settings_and_rendition_not_by_having_figure_values(self):
         window = "top_k=8;chunks=1200/150;embedding=nomic"
         small = "top_k=8;chunks=600/150;embedding=nomic"
         retrieval = {"method": AnalysisMethod.RETRIEVAL}
+        figures = {"settings": window, "rendition": Rendition.OCR_FIGURES, **retrieval}
         older = run_to_node(
             make_run("window-old", "2026-12-08T09:00:00", settings=window, **retrieval)
         )
@@ -349,19 +351,15 @@ class BenchmarkServiceTest(unittest.TestCase):
         )
         store = InMemoryAnalysisStore()
         for run in (
-            node_to_run(older),  # its outcomes don't mention figure values: without
+            node_to_run(older),  # its outcomes don't mention figure values
             make_run("window", "2026-12-08T10:00:00", settings=window, **retrieval),
             make_run("small", "2026-12-08T11:00:00", settings=small, **retrieval),
-            make_run(
-                "figures-1", "2026-12-08T12:00:00", settings=window, figure_dois=[A], **retrieval
-            ),
-            make_run(
-                "figures-2", "2026-12-08T13:00:00", settings=window, figure_dois=[A, B], **retrieval
-            ),
+            make_run("figures-some", "2026-12-08T12:00:00", figure_dois=[A], **figures),
+            make_run("figures-none", "2026-12-08T13:00:00", **figures),
         ):
             store.save_run(run)
         service = BenchmarkService(store, GROUND_TRUTH)
-        self.assertEqual(sorted(service.latest_run_ids()), ["figures-2", "small", "window"])
+        self.assertEqual(sorted(service.latest_run_ids()), ["figures-none", "small", "window"])
 
     def test_rows_exports_and_label_carry_the_settings_and_figure_documents(self):
         settings = "top_k=8;chunks=600/150;embedding=nomic"
@@ -588,7 +586,7 @@ class BenchmarkRouteTest(unittest.TestCase):
         self.assertEqual(len(response.json()["rows"]), 3)
 
     def test_possibly_incomplete_documents_come_from_the_renditions(self):
-        ocr = self.root / "extracted" / "ocr"
+        ocr = self.root / "extracted" / "ocr" / "plain"
         ocr.mkdir(parents=True)
         for doi, count in ((A, 1), (B, 8)):
             text = f"---\npage_count: {count}\n---\n\n## Page 1\n\nText.\n"

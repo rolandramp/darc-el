@@ -1,4 +1,5 @@
 import json
+import re
 from unittest.mock import patch
 
 import httpx
@@ -116,13 +117,21 @@ class AnalysisPageTest(SimpleTestCase):
         target.start()
         self.addCleanup(target.stop)
 
-    def test_the_pipeline_can_skip_the_figures(self):
+    def test_the_pipeline_uses_ocr_with_figures_only_when_ticked(self):
         self.backend()
-        self.assertContains(self.client.get(reverse("analysis")), 'name="skip_figures"')
-        for data in ({}, {"skip_figures": "on"}):
+        page = self.client.get(reverse("analysis")).content.decode()
+        boxes = re.findall(r'<input[^>]*name="renditions" value="(\w+)"([^>]*)>', page)
+        self.assertEqual(
+            {value: "checked" in rest for value, rest in boxes},
+            {"ocr": True, "ocr_figures": False, "pypdf": False},
+        )
+        self.assertNotIn("skip_figures", page)
+        for data in ({}, {"renditions": ["ocr", "ocr_figures"]}):
             self.client.post(reverse("analysis"), {"action": "start_pipeline", **data})
         bodies = [body for m, path, body in self.calls if (m, path) == ("POST", "/pipeline")]
-        self.assertEqual([body["read_figures"] for body in bodies], [True, False])
+        self.assertEqual([body["renditions"] for body in bodies], [["ocr"], ["ocr", "ocr_figures"]])
+        for body in bodies:
+            self.assertNotIn("read_figures", body)
 
     def test_evidence_from_a_figure_is_marked(self):
         for from_figure, count in ((True, 1), (False, 0)):
@@ -504,7 +513,12 @@ class AnalysisPageTest(SimpleTestCase):
         )
 
 
-def corpus_document(doi, pypdf=("exists", "indexed"), ocr=("missing", "not_indexed")):
+def corpus_document(
+    doi,
+    pypdf=("exists", "indexed"),
+    ocr=("missing", "not_indexed"),
+    ocr_figures=("missing", "not_indexed"),
+):
     def rendition(extraction, indexing):
         return {
             "extraction": {"state": extraction, "written_at": "2026-12-08T10:00:00", "error": None},
@@ -517,7 +531,11 @@ def corpus_document(doi, pypdf=("exists", "indexed"), ocr=("missing", "not_index
         "size_bytes": 10,
         "added_at": "2026-12-08T09:00:00",
         "in_ground_truth": True,
-        "renditions": {"pypdf": rendition(*pypdf), "ocr": rendition(*ocr)},
+        "renditions": {
+            "pypdf": rendition(*pypdf),
+            "ocr": rendition(*ocr),
+            "ocr_figures": rendition(*ocr_figures),
+        },
     }
 
 
@@ -591,9 +609,11 @@ class DocumentPageTest(SimpleTestCase):
             ("GET", "/ground-truth/file"): (200, "workbook bytes"),
         }
         routes.update(overrides or {})
-        self.calls = []
+        self.calls, self.requests = [], []
         for target in (
-            patch.object(analysis_views.httpx, "Client", FakeBackend(routes, self.calls)),
+            patch.object(
+                analysis_views.httpx, "Client", FakeBackend(routes, self.calls, self.requests)
+            ),
             patch.object(
                 document_views,
                 "_service_health",
@@ -704,6 +724,20 @@ class DocumentPageTest(SimpleTestCase):
         self.backend(health_state="not running")
         content = self.client.get(reverse("document")).content.decode()
         self.assertIn("OCR Server is not running", content)
+        for value, blocked in (("pypdf", False), ("ocr", True), ("ocr_figures", True)):
+            with self.subTest(value):
+                upload = re.search(rf'<input[^>]*name="extract" value="{value}"[^>]*>', content)
+                self.assertEqual("disabled" in upload[0], blocked)
+                pending = content.split(f'id="extract-pending-{value}"', 1)[1].split("</form>")[0]
+                self.assertEqual("OCR Server is not running" in pending, blocked)
+                # In the table: each Rendition's own Extract form.
+                cell = re.search(
+                    rf'name="action" value="extract">(?:(?!</form>).)*value="{value}"'
+                    r"(?:(?!</form>).)*</form>",
+                    content,
+                    re.DOTALL,
+                )
+                self.assertEqual("OCR Server is not running" in cell[0], blocked)
 
     def test_busy_job_disables_actions_and_reloads(self):
         self.backend({("GET", "/renditions/index/status"): (200, {"state": "running", "done": 1})})
@@ -731,27 +765,56 @@ class DocumentPageTest(SimpleTestCase):
             [{"dois": [DOI_A, DOI_B], "methods": ["ocr"], "overwrite": False}],
         )
 
-    def test_an_ocr_extraction_can_skip_the_figures_and_pypdf_never_mentions_them(self):
+    def test_shows_extracts_and_indexes_ocr_with_figures_on_its_own(self):
+        document = corpus_document(DOI_A, ocr_figures=("exists", "not_indexed"))
+        self.backend(
+            {("GET", "/documents"): (200, {"documents": [document, corpus_document(DOI_B)]})}
+        )
+        response = self.client.get(reverse("document"))
+        self.assertContains(response, "<th>OCR with figures</th>", html=True)
+        self.assertContains(response, reverse("rendition", args=["ocr_figures", DOI_A]))
+        self.assertContains(response, "Extract OCR with figures for 1 missing")
+        self.assertContains(response, "Index OCR with figures for 1 that need it")
+        self.assertContains(response, "1 extracted · 0 indexed", count=1)
+        for action in ("extract_pending", "index_pending"):
+            data = {"action": action, "rendition": "ocr_figures"}
+            self.client.post(reverse("document"), data)
+        self.assertEqual(
+            self.posted("POST", "/extract/batch"),
+            [{"dois": [DOI_B], "methods": ["ocr_figures"], "overwrite": False}],
+        )
+        self.assertEqual(
+            self.posted("POST", "/renditions/index"),
+            [{"rendition": "ocr_figures", "dois": [DOI_A], "overwrite": True}],
+        )
+
+    def test_the_page_has_no_switch_for_the_figures(self):
         self.backend()
-        for rendition in ("ocr", "pypdf"):
-            data = {"doi": DOI_A, "rendition": rendition, "skip_figures": "on"}
-            self.client.post(reverse("document"), {"action": "extract", **data})
-        skipped, pypdf = self.posted("POST", "/extract/batch")
-        self.assertIs(skipped["read_figures"], False)
-        self.assertNotIn("read_figures", pypdf)
+        self.assertNotContains(self.client.get(reverse("document")), "skip_figures")
 
     def figures_backend(self, overrides=None):
-        """DOI_A has figures with a failed image; DOI_B is done; a third was never read."""
+        """Every case of an OCR with figures Rendition; the DOIs say which."""
+        done = {"read": 5, "values": 0, "failed": []}
+        failed = {"read": 7, "values": 12, "failed": ["2:1_2_3_4"]}
         documents = []
-        for doi, figures in (
-            (DOI_A, {"read": 7, "values": 12, "failed": ["2:1_2_3_4"]}),
-            (DOI_B, {"read": 5, "values": 0, "failed": []}),
-            ("10.1000/unread", None),
+        for doi, ocr, figures, earlier in (
+            ("10.1000/failed-images", "exists", failed, False),
+            ("10.1000/done", "exists", done, False),
+            ("10.1000/never-read", "exists", None, None),
+            ("10.1000/earlier", "exists", done, True),
+            ("10.1000/unknown-origin", "exists", done, None),
+            ("10.1000/no-ocr", "missing", None, None),
+            ("10.1000/ocr-gone", "missing", failed, None),
         ):
-            document = corpus_document(doi, ocr=("exists", "indexed"))
-            document["renditions"]["ocr"]["extraction"]["figures"] = figures
+            document = corpus_document(
+                doi,
+                ocr=(ocr, "not_indexed"),
+                ocr_figures=("exists" if figures else "missing", "not_indexed"),
+            )
+            extraction = document["renditions"]["ocr_figures"]["extraction"]
+            extraction |= {"figures": figures, "from_earlier_ocr": earlier}
             documents.append(document)
-        listing = {"documents": documents, "count": 3, "index_error": None}
+        listing = {"documents": documents, "count": len(documents), "index_error": None}
         self.backend(
             {
                 ("GET", "/documents"): (200, listing),
@@ -762,20 +825,65 @@ class DocumentPageTest(SimpleTestCase):
             }
         )
 
+    def figures_row(self, doi):
+        """The table row of one Document of figures_backend."""
+        table = self.client.get(reverse("document")).content.decode().split("GET /documents", 1)[1]
+        return next(row for row in table.split("<tr>") if f">{doi}<" in row)
+
     def test_shows_how_far_the_figures_are_read(self):
         self.figures_backend()
-        response = self.client.get(reverse("document"))
-        self.assertContains(response, "12 values from 7 figures, 1 failed")
-        self.assertContains(response, "0 values from 5 figures")
-        self.assertContains(response, "Read figures for 2 Documents")
+        self.assertIn(
+            "12 values from 7 figures, 1 failed", self.figures_row("10.1000/failed-images")
+        )
+        self.assertIn("0 values from 5 figures", self.figures_row("10.1000/done"))
+
+    def test_offers_read_figures_where_it_would_do_something(self):
+        self.figures_backend()
+        self.assertContains(
+            self.client.get(reverse("document")), "Read figures for 3 Documents", count=1
+        )
+        for doi, offered in (
+            ("10.1000/failed-images", True),
+            ("10.1000/never-read", True),
+            ("10.1000/earlier", True),
+            ("10.1000/done", False),
+            ("10.1000/unknown-origin", False),
+            ("10.1000/no-ocr", False),
+            ("10.1000/ocr-gone", False),
+        ):
+            with self.subTest(doi):
+                self.assertEqual('value="figures"' in self.figures_row(doi), offered)
+
+    def test_marks_only_a_rendition_known_to_be_from_an_earlier_ocr(self):
+        self.figures_backend()
+        self.assertContains(
+            self.client.get(reverse("document")), "from an earlier OCR</span>", count=1
+        )
+        row = self.figures_row("10.1000/earlier")
+        self.assertIn("from an earlier OCR</span>", row)
+        self.assertRegex(row, r'title="[^"]*Read figures[^"]*rebuilds it')
+
+    def test_only_reading_figures_again_warns_of_stale_chunks(self):
+        self.figures_backend()
+        warning = "OCR with figures Chunk Sets are Stale afterwards"
+        self.assertNotIn("Stale", self.figures_row("10.1000/never-read"))
+        self.assertIn(warning, self.figures_row("10.1000/failed-images"))
+        self.assertIn(warning, self.figures_row("10.1000/earlier"))
+        self.assertContains(
+            self.client.get(reverse("document")),
+            "2 of them already have an OCR with figures Rendition; those Chunk Sets are Stale afterwards.",
+        )
 
     def test_reads_the_figures_of_one_document_or_of_all_that_need_it(self):
         self.figures_backend()
-        self.client.post(reverse("document"), {"action": "figures", "doi": DOI_A})
+        self.client.post(reverse("document"), {"action": "figures", "doi": "10.1000/failed-images"})
         self.client.post(reverse("document"), {"action": "figures_pending"})
         self.assertEqual(
             self.posted("POST", "/extract/figures"),
-            [{"dois": [DOI_A]}, {"dois": [DOI_A, "10.1000/unread"]}],
+            [
+                {"dois": ["10.1000/failed-images"]},
+                {"dois": ["10.1000/failed-images", "10.1000/never-read", "10.1000/earlier"]},
+            ],
         )
 
     def test_reading_figures_can_be_cancelled(self):
@@ -808,32 +916,34 @@ class DocumentPageTest(SimpleTestCase):
         self.assertContains(response, "OCR model parameters unavailable")
 
     def test_changed_ocr_parameters_are_sent_with_the_extraction(self):
-        self.backend()
-        self.client.post(
-            reverse("document"),
-            {
-                "action": "extract_pending",
-                "rendition": "ocr",
-                "temperature": "0.0",
-                "prefilled_temperature": "0.0",
-                "max_tokens": "32000",
-                "prefilled_max_tokens": "16384",
-                "request_timeout": "900",
-                "prefilled_request_timeout": "600.0",
-            },
-        )
-        self.assertEqual(
-            self.posted("POST", "/extract/batch"),
-            [
-                {
-                    "dois": [DOI_A, DOI_B],
-                    "methods": ["ocr"],
-                    "overwrite": False,
-                    "max_tokens": 32000,
-                    "request_timeout": 900.0,
-                }
-            ],
-        )
+        for rendition in ("ocr", "ocr_figures"):
+            with self.subTest(rendition):
+                self.backend()
+                self.client.post(
+                    reverse("document"),
+                    {
+                        "action": "extract_pending",
+                        "rendition": rendition,
+                        "temperature": "0.0",
+                        "prefilled_temperature": "0.0",
+                        "max_tokens": "32000",
+                        "prefilled_max_tokens": "16384",
+                        "request_timeout": "900",
+                        "prefilled_request_timeout": "600.0",
+                    },
+                )
+                self.assertEqual(
+                    self.posted("POST", "/extract/batch"),
+                    [
+                        {
+                            "dois": [DOI_A, DOI_B],
+                            "methods": [rendition],
+                            "overwrite": False,
+                            "max_tokens": 32000,
+                            "request_timeout": 900.0,
+                        }
+                    ],
+                )
 
     def test_ocr_parameters_are_not_sent_for_pypdf(self):
         self.backend()
@@ -875,6 +985,19 @@ class DocumentPageTest(SimpleTestCase):
         self.assertContains(response, "stored as Document 10.1/a")
         self.assertContains(response, "b.pdf: not a DOI")
         self.assertContains(response, "Text Extraction (pypdf) started.")
+
+    def test_upload_extracts_ocr_with_figures_only_when_ticked(self):
+        self.backend()
+        page = self.client.get(reverse("document")).content.decode()
+        box = re.search(r'<input[^>]*name="extract" value="ocr_figures"[^>]*>', page)
+        self.assertNotIn("checked", box[0])
+        for extract in (["pypdf"], ["ocr_figures"]):
+            upload = SimpleUploadedFile("a.pdf", b"%PDF-1.7", content_type="application/pdf")
+            self.client.post(
+                reverse("document"), {"action": "upload", "files": [upload], "extract": extract}
+            )
+        sent = [kwargs["data"] for _, path, kwargs in self.requests if path == "/upload"]
+        self.assertEqual(sent, [{"extract": ["pypdf"]}, {"extract": ["ocr_figures"]}])
 
     def test_delete(self):
         self.backend()
@@ -2088,10 +2211,11 @@ class RunsTableTest(SimpleTestCase):
         rows = self.page(runs).context["runs_shown"]
         self.assertEqual([row["latest"] for row in rows], [True] * 4)
 
-    def test_latest_is_per_settings_and_having_figure_values_too(self):
-        # The same runs as in the backend's test of latest_run_ids.
+    def test_latest_is_per_rendition_and_settings_but_not_per_figure_documents(self):
+        # As in the backend's test of latest_run_ids: the Rendition says whether figures were read.
         window = {"method": "retrieval", "settings": "top_k=8;chunks=1200/150;embedding=nomic"}
         small = {"method": "retrieval", "settings": "top_k=8;chunks=600/150;embedding=nomic"}
+        figures = {**window, "rendition": "ocr_figures"}
         runs = [
             scoped_run("window-old", "corpus", "2026-12-08T09:00:00+00:00", **window),
             scoped_run(
@@ -2099,10 +2223,10 @@ class RunsTableTest(SimpleTestCase):
             ),
             scoped_run("small", "corpus", "2026-12-08T11:00:00+00:00", **small, figure_documents=0),
             scoped_run(
-                "figures-1", "corpus", "2026-12-08T12:00:00+00:00", **window, figure_documents=1
+                "figures-1", "corpus", "2026-12-08T12:00:00+00:00", **figures, figure_documents=1
             ),
             scoped_run(
-                "figures-2", "corpus", "2026-12-08T13:00:00+00:00", **window, figure_documents=2
+                "figures-2", "corpus", "2026-12-08T13:00:00+00:00", **figures, figure_documents=0
             ),
         ]
         rows = self.page(runs, "?select=latest").context["runs_shown"]

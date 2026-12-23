@@ -14,7 +14,6 @@ Examples (from darc-el-backend/, with the gpu compose profile up):
         --embed-base-url http://localhost:8201
     python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \\
         --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
-    python src/analyze_cli.py migrate-traces
 """
 
 from __future__ import annotations
@@ -38,7 +37,7 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--extracted-root",
         default=str(REPO_ROOT / "extracted"),
-        help="Text Extraction output folder: <root>/<rendition>/<stem>.md",
+        help="Text Extraction output folder: <root>/pypdf, <root>/ocr/plain and <root>/ocr/figures",
     )
     parser.add_argument(
         "--ground-truth",
@@ -222,8 +221,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(check)
     check.add_argument(
         "--renditions",
-        default=",".join(r.value for r in Rendition),
-        help="Comma-separated: pypdf, ocr (default: both)",
+        default="pypdf,ocr",
+        help="Comma-separated: pypdf, ocr, ocr_figures (default: pypdf,ocr)",
     )
     check.add_argument(
         "--dois",
@@ -258,23 +257,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Folder for retrieval_check_<time>.json",
     )
 
-    migrate = commands.add_parser(
-        "migrate-traces",
-        help="One-off: record which stored Analysis Runs were traced in Langfuse and link "
-        "their Findings to the Traces that produced them",
-    )
-    _add_common(migrate)
-    migrate.add_argument(
-        "--recheck",
-        action="store_true",
-        help="Also check the runs already marked untraced (their Traces may have arrived late)",
-    )
-    migrate.add_argument(
-        "--neo4j-uri",
-        default="bolt://localhost:7687",
-        help="Neo4j holding the runs (user/password from NEO4J_USER/NEO4J_PASS or .env)",
-    )
-
     pipeline = commands.add_parser(
         "pipeline",
         help="Everything: PDFs -> Markdown -> Chunks -> Analysis Runs -> Benchmark "
@@ -287,7 +269,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_keyword_search_option(pipeline)
     pipeline.add_argument("--source", default=str(REPO_ROOT / "data"), help="Folder with the PDFs")
     pipeline.add_argument(
-        "--renditions", default="ocr", help="Comma-separated: pypdf, ocr (default: ocr)"
+        "--renditions",
+        default="ocr",
+        help="Comma-separated: pypdf, ocr, ocr_figures (default: ocr)",
     )
     pipeline.add_argument(
         "--methods",
@@ -309,11 +293,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="OCR server URL, e.g. http://localhost:8200. Without it the URL comes from "
         "--llm-config-path.",
-    )
-    pipeline.add_argument(
-        "--no-figures",
-        action="store_true",
-        help="Don't read the values printed in figures during OCR",
     )
     pipeline.add_argument("--overwrite-extraction", action="store_true")
     pipeline.add_argument("--overwrite-index", action="store_true")
@@ -338,7 +317,7 @@ def workspace_from_args(args: argparse.Namespace):
     from workspace import LlmModels, MemoryStorage, Neo4jStorage, Workspace
 
     ground_truth = Path(args.ground_truth)
-    if args.command not in ("index", "migrate-traces") and not ground_truth.exists():
+    if args.command != "index" and not ground_truth.exists():
         print(f"(no Ground Truth at {ground_truth}: results are not compared)", file=sys.stderr)
     writes = args.command != "retrieval-check"
     config_path = getattr(args, "llm_config_path", str(REPO_ROOT / "config" / "llm_models.yaml"))
@@ -348,12 +327,12 @@ def workspace_from_args(args: argparse.Namespace):
 
         return LlmRegistryFile(config_path).client_service()
 
-    def neo4j(doi_overrides: dict[str, str]):
+    def neo4j():
         from dotenv import load_dotenv
         from infra.neo4j import Neo4jConnection
 
         load_dotenv(REPO_ROOT / ".env", override=False)
-        return Neo4jConnection(uri=args.neo4j_uri, doi_overrides=doi_overrides, apply_schema=writes)
+        return Neo4jConnection(uri=args.neo4j_uri, apply_schema=writes)
 
     neo4j_storage = Neo4jStorage(neo4j, prompt_seed_dir=PROMPT_SEED_DIR if writes else None)
     storage = (
@@ -384,11 +363,12 @@ def cmd_documents(args: argparse.Namespace, workspace) -> int:
     available = {r: store.available(r) for r in Rendition}
     truth = workspace.ground_truth
     dois = truth.dois() if truth else sorted(set().union(*available.values()))
-    header = "doi".ljust(36) + "".join(r.value.ljust(7) for r in Rendition)
+    widths = {r: max(7, len(r.value) + 2) for r in Rendition}
+    header = "doi".ljust(36) + "".join(r.value.ljust(widths[r]) for r in Rendition)
     print(header + ("materials" if truth else ""))
     for doi in dois:
         line = doi.ljust(36) + "".join(
-            ("yes" if doi in available[r] else "-").ljust(7) for r in Rendition
+            ("yes" if doi in available[r] else "-").ljust(widths[r]) for r in Rendition
         )
         if truth:
             line += str(len(truth.papers[doi]))
@@ -593,22 +573,6 @@ def cmd_retrieval_check(args: argparse.Namespace, workspace) -> int:
     return 0
 
 
-def cmd_migrate_traces(args: argparse.Namespace, workspace) -> int:
-    from analysis import migrate_traces
-    from infra import tracing
-
-    try:
-        summary = migrate_traces(workspace.analysis_store(), tracing, recheck=args.recheck)
-    except tracing.TracingUnavailable as exc:
-        print(f"{exc}: nothing was changed", file=sys.stderr)
-        return 1
-    print(
-        f"{summary.checked} Analysis Runs checked: {summary.traced} traced, "
-        f"{summary.untraced} untraced; {summary.findings_linked} Findings linked"
-    )
-    return 0
-
-
 def describe_pipeline_event(event: dict) -> str | None:
     """One line for each item, stage and run the pipeline announces."""
     kind = event["kind"]
@@ -650,7 +614,6 @@ def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
             model=args.model,
             chunking=args.chunking,
             keyword_search=args.keyword_search,
-            read_figures=not args.no_figures,
             overwrite_extraction=args.overwrite_extraction,
             overwrite_index=args.overwrite_index,
             overwrite_findings=args.overwrite_findings,
@@ -709,7 +672,6 @@ def main(argv: list[str] | None = None) -> int:
         "benchmark": cmd_benchmark,
         "pipeline": cmd_pipeline,
         "retrieval-check": cmd_retrieval_check,
-        "migrate-traces": cmd_migrate_traces,
     }
     from infra.tracing import load_tracing_env, tracing_active
 

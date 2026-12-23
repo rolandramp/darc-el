@@ -254,8 +254,6 @@ class Neo4jChunkStore:
                 chunk_values=json.loads(row["chunk_values_json"] or "null"),
                 embedding_model=row["embedding_model"],
             )
-        for key, count in chunk_counts.items():
-            states.setdefault(key, IndexRecord(status="indexed", chunk_count=count))
         return states
 
     def delete_document(self, doi: str) -> int:

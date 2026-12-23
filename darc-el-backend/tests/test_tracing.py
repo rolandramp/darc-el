@@ -11,7 +11,6 @@ import sys
 import tempfile
 import types
 import unittest
-from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -83,18 +82,6 @@ class FakeLangfuse:
         self.calls.append("shutdown")
         if self.shutdown_error is not None:
             raise self.shutdown_error
-
-    # Pages of observations `iter_observation_pages` yields, and an error it raises after them.
-    observation_pages: list[list[types.SimpleNamespace]] = []
-    observations_error: Exception | None = None
-
-    def iter_observation_pages(self, **query):
-        self.calls.append("iter_observation_pages")
-        self.query = query
-        for page in self.observation_pages:
-            yield types.SimpleNamespace(data=page)
-        if self.observations_error is not None:
-            raise self.observations_error
 
 
 PROPAGATED: list[dict] = []
@@ -182,8 +169,6 @@ class EnabledTracingTestCase(TracingTestCase):
         FakeLangfuse.instances = []
         FakeLangfuse.auth_result = True
         FakeLangfuse.shutdown_error = None
-        FakeLangfuse.observation_pages = []
-        FakeLangfuse.observations_error = None
         modules = patch.dict(sys.modules, fake_sdk(self.langfuse_class))
         modules.start()
         self.addCleanup(modules.stop)
@@ -499,85 +484,6 @@ class LangfuseLinksTest(unittest.TestCase):
                 "http://ui-from-file:3000/project/proj-file/sessions/abc123",
             )
             self.assertFalse(tracing.tracing_enabled())
-
-
-def observation(trace_id, doi, minute=0, name="analysis"):
-    """A root observation as Langfuse lists it: the Trace's metadata is on it."""
-    return types.SimpleNamespace(
-        trace_id=trace_id,
-        name=name,
-        start_time=datetime(2026, 1, 1, 12, minute, tzinfo=timezone.utc),
-        metadata=None if doi is None else {"doi": doi, "run_id": "run1"},
-    )
-
-
-class DisabledTraceLookupTest(DisabledTracingTestCase):
-    def test_langfuse_cannot_be_asked_without_the_keys(self):
-        for ask in (
-            tracing.check_reachable,
-            lambda: tracing.session_traces("run1", "analysis", "doi"),
-        ):
-            with self.subTest(ask=ask), self.assertRaises(tracing.TracingUnavailable) as caught:
-                ask()
-            self.assertIn("LANGFUSE_PUBLIC_KEY", str(caught.exception))
-
-
-class BrokenSdkTraceLookupTest(EnabledTracingTestCase):
-    langfuse_class = BrokenLangfuse
-
-    def test_langfuse_cannot_be_asked_when_its_client_cannot_be_set_up(self):
-        with self.assertLogs("infra.tracing", "WARNING"):
-            with self.assertRaises(tracing.TracingUnavailable):
-                tracing.check_reachable()
-        with self.assertRaises(tracing.TracingUnavailable):
-            tracing.session_traces("run1", "analysis", "doi")
-
-
-class TraceLookupTest(EnabledTracingTestCase):
-    def test_langfuse_is_reachable_when_it_accepts_the_keys(self):
-        tracing.check_reachable()
-        self.assertEqual(FakeLangfuse.instances[0].calls, ["auth_check"])
-
-    def test_langfuse_is_unavailable_when_it_refuses_the_keys_or_does_not_answer(self):
-        for result in (False, ConnectionError("refused")):
-            with self.subTest(result=result):
-                FakeLangfuse.auth_result = result
-                with self.assertRaises(tracing.TracingUnavailable) as caught:
-                    tracing.check_reachable()
-                self.assertIn(ENV["LANGFUSE_BASE_URL"], str(caught.exception))
-
-    def test_the_traces_of_a_session_are_its_named_root_observations_over_every_page(self):
-        FakeLangfuse.observation_pages = [
-            [observation("t1", "10.1/a", minute=1), observation("t2", "10.1/b", minute=2)],
-            [],  # a page can be empty before the end
-            [observation("t3", None, minute=3), observation("t1", "10.1/a", minute=1)],
-        ]
-
-        traces = tracing.session_traces("run1", "analysis", "doi")
-
-        def at(minute):
-            return datetime(2026, 1, 1, 12, minute, tzinfo=timezone.utc)
-
-        self.assertEqual(
-            traces,
-            [
-                tracing.TraceRef("t1", "analysis", at(1), metadata_value="10.1/a"),
-                tracing.TraceRef("t2", "analysis", at(2), metadata_value="10.1/b"),
-                tracing.TraceRef("t3", "analysis", at(3), metadata_value=None),
-            ],
-        )
-        query = FakeLangfuse.instances[0].query
-        self.assertEqual(
-            {name: query.get(name) for name in ("session_id", "name", "is_root_observation")},
-            {"session_id": "run1", "name": "analysis", "is_root_observation": True},
-        )
-        self.assertIn("metadata", query["fields"])
-
-    def test_a_failure_while_listing_is_unavailable(self):
-        FakeLangfuse.observation_pages = [[observation("t1", "10.1/a")]]
-        FakeLangfuse.observations_error = ConnectionError("reset")
-        with self.assertRaises(tracing.TracingUnavailable):
-            tracing.session_traces("run1", "analysis", "doi")
 
 
 class TracingActiveTest(EnabledTracingTestCase):

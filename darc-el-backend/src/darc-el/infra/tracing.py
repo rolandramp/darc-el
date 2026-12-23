@@ -12,8 +12,6 @@ import os
 import threading
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
-from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -278,81 +276,6 @@ def _project_url(kind: str, item_id: str) -> str | None:
     if not ui_url or not project_id:
         return None
     return f"{ui_url}/project/{quote(project_id, safe='')}/{kind}/{quote(item_id, safe='')}"
-
-
-class TracingUnavailable(RuntimeError):
-    """Langfuse can't be asked: the tracing keys are missing, or it is unreachable or refuses
-    them."""
-
-
-@dataclass(frozen=True)
-class TraceRef:
-    """One Trace of a Session, as Langfuse lists it, with the value its metadata holds under
-    the key the caller asked for (None when it holds none)."""
-
-    id: str
-    name: str
-    timestamp: datetime
-    metadata_value: str | None
-
-
-def check_reachable() -> None:
-    """Raise TracingUnavailable unless the tracing keys are set and Langfuse accepts them."""
-    client = _reachable_client()
-    try:
-        accepted = bool(client.auth_check())
-    except Exception as error:
-        raise _unavailable() from error
-    if not accepted:
-        raise _unavailable()
-
-
-def session_traces(session_id: str, name: str, metadata_key: str) -> list[TraceRef]:
-    """The Traces named `name` of a Session, every page of them, each with the value of its
-    metadata under `metadata_key`. Raises TracingUnavailable when Langfuse can't be asked."""
-    client = _reachable_client()
-    # A Trace is read through its root observation, which carries the Trace's metadata.
-    traces: dict[str, TraceRef] = {}
-    try:
-        for page in client.iter_observation_pages(
-            session_id=session_id,
-            name=name,
-            is_root_observation=True,
-            fields="core,basic,metadata",
-            limit=1000,
-        ):
-            for row in page.data:
-                value = (row.metadata or {}).get(metadata_key)
-                traces.setdefault(  # rows are not deduplicated
-                    row.trace_id,
-                    TraceRef(
-                        id=row.trace_id,
-                        name=row.name,
-                        timestamp=row.start_time,
-                        metadata_value=(
-                            value if isinstance(value, str) and value != "null" else None
-                        ),
-                    ),
-                )
-    except Exception as error:
-        raise _unavailable() from error
-    return list(traces.values())
-
-
-def _reachable_client() -> Any:
-    if not tracing_enabled():
-        raise TracingUnavailable(f"Langfuse can't be asked: set {', '.join(ENV_VARS)}")
-    client = _langfuse_client()
-    if client is None:
-        raise TracingUnavailable("Langfuse can't be asked: its client could not be set up")
-    return client
-
-
-def _unavailable() -> TracingUnavailable:
-    return TracingUnavailable(
-        f"Langfuse at {os.environ.get('LANGFUSE_BASE_URL', '').strip()} is unreachable or "
-        "refused the keys"
-    )
 
 
 def load_tracing_env(dotenv_path: Path) -> None:

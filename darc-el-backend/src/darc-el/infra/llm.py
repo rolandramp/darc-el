@@ -212,20 +212,6 @@ class LLMRegistryFileConfig(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def refuse_legacy_format(cls, data: Any) -> Any:
-        models = data.get("models") if isinstance(data, dict) else None
-        if isinstance(models, dict) and any(
-            isinstance(entry, dict) and "base_url" in entry for entry in models.values()
-        ):
-            raise ValueError(
-                "this is the old registry format, where each model has its own base_url: "
-                "move base_url and api_key into a `providers:` section and give each model a "
-                "`provider:` name (see config/llm_models.yaml in the repository)"
-            )
-        return data
-
-    @model_validator(mode="before")
-    @classmethod
     def require_parameters(cls, data: Any) -> Any:
         """Every chat and OCR model declares all of its parameters, and a role-less model that
         declares any declares all of them; the code has no defaults."""

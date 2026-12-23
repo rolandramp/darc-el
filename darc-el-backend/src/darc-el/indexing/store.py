@@ -95,8 +95,8 @@ class ChunkStore(Protocol):
     def index_states(self) -> dict[tuple[str, Rendition, str], IndexRecord]:
         """Per (DOI, Rendition, Chunk set id): embedded Chunk count and last Indexing outcome.
 
-        Chunks without a recorded outcome (indexed before outcomes were kept) are
-        included as `indexed` without date, fingerprint or version.
+        Chunks whose outcome is not recorded yet (`replace` stores them first) are included as
+        `indexed` without date, fingerprint or version.
         """
 
     def delete_document(self, doi: str) -> int:

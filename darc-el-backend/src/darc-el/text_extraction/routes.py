@@ -1,5 +1,5 @@
 """HTTP routes of Text Extraction: start a batch, read its status, read the figures of existing
-Renditions, transcribe uploads with OCR."""
+`ocr` Renditions, transcribe uploads with OCR."""
 
 from __future__ import annotations
 
@@ -29,13 +29,13 @@ def _workspace(request: Request) -> AbstractContextManager[Any]:
     summary="Extract PDFs to Markdown",
     description=(
         "Starts a background job that turns every PDF in `source_dir` (or only the Documents in "
-        "`dois`) into Markdown, one file per PDF and method, at `<output_dir>/<method>/<stem>.md`. "
+        "`dois`) into Markdown, one file per PDF and method, in a folder per method under `output_dir`. "
         "Paths are relative to the EXTRACTION_SOURCE_ROOT and EXTRACTION_OUTPUT_ROOT folders. "
         "Existing files are skipped unless `overwrite` is true. Outcomes are merged into "
         "`<output_dir>/_report.json`. `temperature`, `max_tokens` and `request_timeout` override "
-        "the OCR model's registry values for OCR only; the effective values are reported under "
-        "`ocr`, next to `model`. OCR also reads the values printed in figures unless "
-        "`read_figures` is false. Poll GET /extract/status for progress."
+        "the OCR model's registry values for `ocr` and `ocr_figures` only; the effective values are reported under "
+        "`ocr`, next to `model`. `ocr_figures` is the `ocr` text with the values printed in its "
+        "figures added; a Document without an `ocr` file gets one first. Poll GET /extract/status for progress."
     ),
     response_description="The started job.",
     responses={
@@ -65,10 +65,12 @@ def extract_status(request: Request) -> dict[str, Any]:
     status_code=202,
     summary="Read figures",
     description=(
-        "Starts a background job that adds the values printed in figures to the existing `ocr` "
-        "Renditions (or only those of `dois`), without repeating their OCR. A Document is written "
-        "once all its figures are done; its Chunks are Stale afterwards. Documents already done "
-        "are skipped, and images that could not be read are tried again. Poll "
+        "Starts a Background Operation that makes the `ocr_figures` Rendition of the Documents with an "
+        "`ocr` one (or only of `dois`): that text with the values printed in its figures added. "
+        "OCR is not repeated, and the `ocr` Rendition and its Chunk Sets stay as they are. A Document "
+        "is written once all its figures are done. Documents already done are skipped, unless "
+        "their OCR was repeated since: they are then made again. In the others only the images "
+        "that could not be read are tried again. Poll "
         "GET /extract/figures/status."
     ),
     response_description="The started job.",
@@ -106,7 +108,7 @@ def cancel_read_figures(request: Request) -> dict[str, Any]:
 
 
 async def start_text_extraction(
-    request: Request, methods: list[str], dois: list[str], read_figures: bool = True
+    request: Request, methods: list[str], dois: list[str]
 ) -> dict[str, Any]:
     """Start Text Extraction of these Documents, e.g. right after they were uploaded.
 
@@ -114,7 +116,6 @@ async def start_text_extraction(
     payload = BatchExtractionRequest(
         methods=[ExtractionMethod(method) for method in methods],
         dois=dois,
-        read_figures=read_figures,
     )
     return await _launch(request, payload)
 

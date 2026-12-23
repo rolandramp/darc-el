@@ -94,7 +94,7 @@ class RunFixture(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        ocr = self.root / "extracted" / "ocr"
+        ocr = self.root / "extracted" / "ocr" / "plain"
         ocr.mkdir(parents=True)
         (ocr / "10.1039_D3MH02090H.md").write_text(
             markdown({1: "intro", 2: "S-FeCo η = 310 mV, noble-metal-free"}), encoding="utf-8"
@@ -163,7 +163,7 @@ class AnalysisRunServiceTest(RunFixture):
     def write(self, stem, text, *frontmatter):
         """Write an ocr Rendition; with frontmatter lines, as Text Extraction does."""
         head = "\n".join(["---", *frontmatter, "---", "", ""]) if frontmatter else ""
-        path = self.root / "extracted" / "ocr" / f"{stem}.md"
+        path = self.root / "extracted" / "ocr" / "plain" / f"{stem}.md"
         path.write_text(head + markdown({1: text}), encoding="utf-8")
 
     def test_a_changed_text_asks_again_and_the_older_run_keeps_its_findings(self):
@@ -312,7 +312,7 @@ class AnalysisRunServiceTest(RunFixture):
         self.assertEqual(self.store.list_runs(), [])
 
     def test_missing_rendition_and_unusable_answers_fail_per_finding(self):
-        (self.root / "extracted" / "ocr" / "10.1002_adfm.202204086.md").write_text(
+        (self.root / "extracted" / "ocr" / "plain" / "10.1002_adfm.202204086.md").write_text(
             markdown({1: "BROKEN"}), encoding="utf-8"
         )
         run = self.service().run(

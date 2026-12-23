@@ -1,3 +1,5 @@
+import contextlib
+import io
 import tempfile
 import time
 import unittest
@@ -11,7 +13,7 @@ from fastapi.testclient import TestClient
 from ground_truth import parse_ground_truth_rows
 from indexing import InMemoryChunkStore
 from pipeline import PipelineEvents, PipelineRequest
-from vocabulary import AnalysisMethod, Property
+from vocabulary import AnalysisMethod, Property, Rendition
 from workspace import MemoryStorage, Workspace
 
 import analyze_cli
@@ -23,6 +25,7 @@ from tests.fakes import (
     FakeModels,
     cli_workspace,
     config_prompt_sets,
+    last_passage,
 )
 from tests.paths import REPO_ROOT
 from tests.test_retrieval import FakeEmbedder, answer_from_passage
@@ -44,6 +47,18 @@ OCR_TEXT = {
 }
 
 PROPERTIES = [Property.OVERPOTENTIAL, Property.STABILITY]
+FIGURE_PAGE = 'The overpotential is low.\n\n<img src="images/bbox_1_1_9_9.jpg" />'
+
+
+def answer_from_figure_page(messages, _):
+    """Quotes the text of `FIGURE_PAGE`, and the value only its figure holds when it is there."""
+    quotes = {"The overpotential is low": 20, "Pt: 31": 31}
+    values = [
+        {"evidence": quote, "quantity": "overpotential_mV", "value": value, "unit": "mV"}
+        for quote, value in quotes.items()
+        if quote in last_passage(messages) and "overpotential_mV" in messages[0]["content"]
+    ]
+    return {"reported": bool(values), "values": values}
 
 
 class FakeOcr:
@@ -67,6 +82,21 @@ class FakeOcr:
             page_count=len(texts),
             model="fake-ocr",
         )
+
+
+def one_value(*_):
+    return FigureReading("", [FigureValue("Pt", "31")])
+
+
+@contextlib.contextmanager
+def pages_with_a_figure(read_figure=one_value):
+    """Every PDF is one page with one figure, which the OCR model reads with `read_figure`."""
+    with (
+        patch.dict(OCR_TEXT, {name: [FIGURE_PAGE] for name in OCR_TEXT}),
+        patch.object(FakeOcr, "crop_figures", lambda *_: [b"png"], create=True),
+        patch.object(FakeOcr, "read_figure", read_figure, create=True),
+    ):
+        yield
 
 
 class PipelineFixture(unittest.TestCase):
@@ -125,7 +155,7 @@ class PipelineServiceTest(PipelineFixture):
         self.assertEqual(
             [s.name for s in seen], ["extraction", "indexing", "analysis", "benchmark"]
         )
-        self.assertTrue((self.extracted / "ocr" / "10.1039_D3MH02090H.md").exists())
+        self.assertTrue((self.extracted / "ocr" / "plain" / "10.1039_D3MH02090H.md").exists())
         self.assertEqual(stages(report)["extraction"].details["summary"]["written"], 2)
         self.assertEqual(stages(report)["indexing"].details["ocr"]["summary"]["indexed"], 2)
         self.assertEqual(len(report.run_ids), 2)
@@ -170,35 +200,77 @@ class PipelineServiceTest(PipelineFixture):
         runs = [self.store.get_run(run_id) for run_id in report.run_ids]
         self.assertEqual({r.temperature for r in runs}, {None})
 
-    def test_figures_are_read_unless_switched_off(self):
-        page = 'Text.\n\n<img src="images/bbox_1_1_9_9.jpg" />'
-        for read_figures, expected in ((True, True), (False, False)):
-            with (
-                self.subTest(read_figures=read_figures),
-                patch.dict(OCR_TEXT, {name: [page] for name in OCR_TEXT}),
-                patch.object(FakeOcr, "crop_figures", lambda *_: [b"png"], create=True),
-                patch.object(
-                    FakeOcr,
-                    "read_figure",
-                    lambda *_: FigureReading("", [FigureValue("Pt", "31")]),
-                    create=True,
-                ),
-            ):
+    def test_figures_are_read_only_for_ocr_figures(self):
+        for rendition, folder, expected in (
+            ("ocr", "plain", False),
+            ("ocr_figures", "figures", True),
+        ):
+            with self.subTest(rendition), pages_with_a_figure():
                 report = self.service().run(
                     PipelineRequest(
                         properties=PROPERTIES,
                         methods=["prompted"],
                         overwrite_extraction=True,
-                        read_figures=read_figures,
+                        renditions=[rendition],
                     )
                 )
-                text = (self.extracted / "ocr" / "10.1039_D3MH02090H.md").read_text("utf-8")
+                text = (self.extracted / "ocr" / folder / "10.1039_D3MH02090H.md").read_text(
+                    "utf-8"
+                )
                 self.assertEqual("- Pt: 31" in text, expected)
                 self.assertEqual(
                     "2 values from 2 figures" in stages(report)["extraction"].message, expected
                 )
                 run = self.store.get_run(report.run_ids[0])
                 self.assertEqual(run.figure_documents, 2 if expected else 0)
+
+    def test_ocr_with_and_without_figures_side_by_side(self):
+        self.client = FakeChatClient(answer_from_figure_page)
+        with pages_with_a_figure():
+            report = self.service().run(
+                PipelineRequest(properties=PROPERTIES, renditions=["ocr", "ocr_figures"])
+            )
+        self.assertEqual(report.state, "completed", report.model_dump_json(indent=2))
+        self.assertEqual(self.ocr.calls, 2)  # once per Document, not per Rendition
+        indexing = stages(report)["indexing"].details
+        self.assertEqual(
+            {name: details["summary"]["indexed"] for name, details in indexing.items()},
+            {"ocr": 2, "ocr_figures": 2},
+        )
+        both = {(m, r) for m in ("prompted", "retrieval") for r in ("ocr", "ocr_figures")}
+        self.assertEqual({(r.method, r.rendition) for r in report.benchmark.rows}, both)
+        runs = [self.store.get_run(run_id) for run_id in report.run_ids]
+        self.assertEqual({(r.method.value, r.rendition.value) for r in runs}, both)
+        for run in runs:
+            with self.subTest(method=run.method.value, rendition=run.rendition.value):
+                with_figures = run.rendition is Rendition.OCR_FIGURES
+                self.assertEqual(run.figure_documents, 2 if with_figures else 0)
+                evidence = [
+                    value.evidence
+                    for finding in self.store.run_findings(run.id)
+                    for value in finding.values
+                ]
+                expected = [("The overpotential is low", True, False)]
+                if with_figures:
+                    expected.append(("Pt: 31", True, True))
+                self.assertCountEqual(
+                    [(e.quote, e.verified, e.from_figure) for e in evidence], expected * 2
+                )
+
+    def test_an_ocr_server_lost_while_reading_figures_says_how_to_fix(self):
+        def unreachable(*_):
+            raise ConnectionError("Connection refused")
+
+        with pages_with_a_figure(unreachable):
+            report = self.service().run(
+                PipelineRequest(
+                    properties=PROPERTIES, methods=["prompted"], renditions=["ocr_figures"]
+                )
+            )
+        extraction = stages(report)["extraction"]
+        self.assertEqual(extraction.details["summary"]["written"], 2)  # the ocr texts
+        self.assertEqual({o["method"] for o in extraction.details["failed"]}, {"ocr_figures"})
+        self.assertIn("docker compose --profile ocr", extraction.message)
 
     def test_second_run_reuses_everything(self):
         self.service().run(PipelineRequest(properties=PROPERTIES))
@@ -377,6 +449,17 @@ class PipelineCliTest(PipelineFixture):
         self.assertTrue(any(n.endswith("_benchmark.csv") for n in names))
         self.assertTrue(any(n.endswith("_documents.csv") for n in names))
         self.assertTrue(any(n.endswith(".json") for n in names))
+
+    def test_no_figures_is_an_unknown_argument(self):
+        stderr = io.StringIO()
+        with (
+            contextlib.redirect_stdout(io.StringIO()),
+            contextlib.redirect_stderr(stderr),
+            self.assertRaises(SystemExit) as exit_,
+        ):
+            analyze_cli.main(["pipeline", "--no-figures"])
+        self.assertEqual(exit_.exception.code, 2)
+        self.assertIn("unrecognized arguments: --no-figures", stderr.getvalue())
 
 
 if __name__ == "__main__":

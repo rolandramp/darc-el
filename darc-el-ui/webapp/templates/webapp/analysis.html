@@ -74,7 +74,6 @@
             <fieldset class="check-group">
                 <legend>Options</legend>
                 <label><input type="checkbox" name="benchmark" checked> Benchmark at the end (Ground Truth Documents only)</label>
-                <label><input type="checkbox" name="skip_figures"> Don't read the values printed in figures (OCR)</label>
                 <label><input type="checkbox" name="overwrite_extraction"> Re-extract Markdown</label>
                 <label><input type="checkbox" name="overwrite_index"> Re-index Chunks</label>
                 <label><input type="checkbox" name="overwrite_findings"> Ask again (ignore stored Findings)</label>
@@ -153,7 +152,7 @@
     </nav>
     <p class="form-actions">
         <a class="btn btn-link" id="select-latest" href="?scope={{ scope_filter }}&amp;select=latest">Select latest</a>
-        <span class="note">Ticks the newest completed run per method × Rendition × model × temperature × max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema × settings × whether any Document had figure values among the shown runs.</span>
+        <span class="note">Ticks the newest completed run per method × Rendition × model × temperature × max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema × settings among the shown runs.</span>
     </p>
     {% if not runs_shown %}
     <p>No Analysis Runs with this Run Scope.</p>
@@ -185,7 +184,7 @@
                         <th>Analysed / reused / failed</th>
                         <th>Findings CSV</th>
                         {% if show_langfuse %}<th>Langfuse</th>{% endif %}
-                        <th title="The newest completed run per method × Rendition × model × temperature × max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema × settings × whether any Document had figure values among the shown runs">Latest</th>
+                        <th title="The newest completed run per method × Rendition × model × temperature × max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema × settings among the shown runs">Latest</th>
                     </tr>
                 </thead>
                 <tbody>

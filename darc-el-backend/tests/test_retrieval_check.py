@@ -3,9 +3,11 @@
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from analysis import (
     AnalysisRun,
@@ -15,7 +17,7 @@ from analysis import (
     RetrievalMethod,
     StoredFinding,
 )
-from corpus import RenditionStore
+from corpus import RenditionStore, rendition_file
 from ground_truth import parse_ground_truth_rows
 from indexing import InMemoryChunkStore, RenditionIndexService
 from pypdf import PdfWriter
@@ -121,9 +123,9 @@ class RetrievalCheckTest(unittest.TestCase):
         self.pdf(STEM, pages=3)
 
     def write(self, pages, stem=STEM, rendition="ocr"):
-        folder = self.root / rendition
-        folder.mkdir(exist_ok=True)
-        (folder / f"{stem}.md").write_text(markdown(pages), encoding="utf-8")
+        path = rendition_file(self.root, Rendition(rendition), stem)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(markdown(pages), encoding="utf-8")
 
     def pdf(self, stem, pages):
         writer = PdfWriter()
@@ -173,12 +175,21 @@ class RetrievalCheckTest(unittest.TestCase):
         self.assertEqual(row["found_in_budget"], 2)
         self.assertEqual(self.row(report, "stability")["in_text"], 1)
 
-    def test_both_renditions_by_default(self):
+    def test_pypdf_and_ocr_by_default(self):
         self.write({1: "Only 310 mV here."}, rendition="pypdf")
+        self.write({1: "Only 310 mV here."}, rendition="ocr_figures")
         _, _, _, report = self.check()
 
         self.assertEqual(self.row(report, rendition="pypdf")["in_text"], 1)
         self.assertEqual(self.row(report, rendition="ocr")["in_text"], 2)
+        self.assertEqual({row["rendition"] for row in report["rows"]}, {"pypdf", "ocr"})
+
+    def test_the_longest_rendition_name_keeps_the_columns_apart(self):
+        pages = {n: "overpotential " * 20 for n in range(1, 10)}
+        self.write(pages | {10: OFF_TOPIC}, rendition="ocr_figures")
+        _, stdout, _, _ = self.check("--renditions", "ocr_figures")
+        self.assertRegex(stdout, r"(?m)^ocr_figures +overpotential +value")
+        self.assertRegex(stdout, rf"(?m)^  ocr_figures +{DOI} +p\. 10 ")
 
     def test_a_quote_cut_in_two_by_a_chunk_border_is_a_miss(self):
         quote = "overpotential " + "q" * 200 + " of 310 mV"  # longer than the overlap of 150
@@ -326,6 +337,12 @@ class RetrievalCheckTest(unittest.TestCase):
         )
         self.assertEqual(first, second)
 
+    def test_neo4j_is_only_read(self):
+        args = analyze_cli.build_parser().parse_args(["retrieval-check"])
+        with patch.dict(os.environ, {"NEO4J_PASS": "x"}):
+            storage = analyze_cli.workspace_from_args(args).storage
+            self.assertFalse(storage._connect().apply_schema)
+
     def test_stores_no_chunks(self):
         chunks = InMemoryChunkStore()
         self.check("--renditions", "ocr", storage=MemoryStorage(chunks=chunks))
@@ -333,7 +350,7 @@ class RetrievalCheckTest(unittest.TestCase):
 
     def test_without_neo4j_it_uses_the_ground_truth_only_and_says_so(self):
         class NoNeo4j(BrokenStorage):
-            def analysis_store(self, doi_overrides):
+            def analysis_store(self):
                 from infra.errors import NotConfigured
 
                 raise NotConfigured("Missing Neo4j password")

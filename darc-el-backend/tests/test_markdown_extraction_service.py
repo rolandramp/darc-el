@@ -132,7 +132,7 @@ class MarkdownExtractionServiceTests(unittest.TestCase):
         service.extract_directory(self.source, self.out, [ExtractionMethod.OCR])
 
         self.assertEqual(ocr.ocr_document.call_args.kwargs["mode"], ocr_request.OcrMode.MARKDOWN)
-        markdown = (self.out / "ocr" / "b_paper.md").read_text(encoding="utf-8")
+        markdown = (self.out / "ocr" / "plain" / "b_paper.md").read_text(encoding="utf-8")
         self.assertIn('method: "ocr"', markdown)
         self.assertIn('model: "ATH-MaaS/OvisOCR3-GGUF:Q4_K_M"', markdown)
         self.assertIn("## Page 1\n\n# Heading\n\nBody text", markdown)
@@ -149,7 +149,7 @@ class MarkdownExtractionServiceTests(unittest.TestCase):
             [ExtractionMethod.PYPDF] * 2 + [ExtractionMethod.OCR] * 2,
         )
         self.assertTrue((self.out / "pypdf" / "b_paper.md").exists())
-        self.assertTrue((self.out / "ocr" / "b_paper.md").exists())
+        self.assertTrue((self.out / "ocr" / "plain" / "b_paper.md").exists())
 
     def test_existing_files_are_skipped_unless_overwrite(self):
         target = self.out / "pypdf" / "a_paper.md"

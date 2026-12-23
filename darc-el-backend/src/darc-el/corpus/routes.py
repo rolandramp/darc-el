@@ -1,7 +1,7 @@
 """HTTP routes of the Corpus: list, read and delete Documents, upload PDFs, the upload status.
 
 An upload can start Text Extraction, which is a slice above the Corpus. The route asks for it
-through `app.state.start_text_extraction(request, methods, dois, read_figures)`, which the app's
+through `app.state.start_text_extraction(request, methods, dois)`, which the app's
 setup wires to Text Extraction, so the Corpus imports no other slice.
 """
 
@@ -61,10 +61,12 @@ def upload_status(request: Request) -> dict[str, object | None]:
     summary="List Documents",
     description=(
         "Every Document: a PDF in EXTRACTION_SOURCE_ROOT named after its DOI. Per Rendition "
-        "(pypdf, ocr) it gives the Text Extraction state (exists, missing, failed) and the "
+        "(pypdf, ocr, ocr_figures) it gives the Text Extraction state (exists, missing, failed) and the "
         "Indexing state (indexed, not_indexed, failed, stale; unknown when Neo4j is unavailable or "
         "no embedding model is configured) of the default Chunk version with the current "
         "embedding model. `other_chunk_sets` gives the state of the Chunks kept beside those. "
+        "For ocr_figures, `extraction.from_earlier_ocr` is true when it was made from another "
+        "text than `ocr` now has, null when that can't be told. "
         "`possibly_incomplete` is true when the PDF has only one page, null when no Rendition "
         "says how many it has."
     ),
@@ -140,9 +142,6 @@ async def upload_documents(
     extract: list[Rendition] | None = Form(
         None, description="Text Extraction Methods to run after storing."
     ),
-    read_figures: bool = Form(
-        True, description="With `extract=ocr`: also read the values printed in figures."
-    ),
 ) -> dict[str, Any]:
     if not files:
         raise ValueError("At least one file is required")
@@ -183,7 +182,7 @@ async def upload_documents(
     if extract and stored:
         try:
             extraction = await request.app.state.start_text_extraction(
-                request, [method.value for method in extract], stored, read_figures
+                request, [method.value for method in extract], stored
             )
         except DOMAIN_ERRORS as exc:
             extraction = {"status": "not_started", "reason": getattr(exc, "detail", str(exc))}

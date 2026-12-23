@@ -88,14 +88,11 @@ class RegistryFormatTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "lower case"):
             parse_registry(raw)
 
-    def test_the_old_format_is_refused_with_a_pointer(self):
-        old = {
-            "default_model": "m",
-            "default_embedding_model": "m",
-            "models": {"m": {"provider": "ollama", "base_url": "http://ollama:11434"}},
-        }
-        with self.assertRaisesRegex(ValueError, "old registry format"):
-            parse_registry(old)
+    def test_a_model_with_its_own_base_url_is_refused(self):
+        raw = registry()
+        raw["models"]["local-chat"]["base_url"] = "http://local:8080"
+        with self.assertRaisesRegex(ValueError, r"local-chat[\s\S]*base_url"):
+            parse_registry(raw)
 
 
 class ModelParameterTests(unittest.TestCase):

@@ -36,7 +36,7 @@ PROPERTIES = [
     ("economic_viability", "Economic Viability"),
 ]
 METHODS = [("prompted", "Prompted (few-shot, page by page)"), ("retrieval", "Retrieval (RAG)")]
-RENDITIONS = [("ocr", "OCR"), ("pypdf", "pypdf")]
+RENDITIONS = [("ocr", "OCR"), ("ocr_figures", "OCR with figures"), ("pypdf", "pypdf")]
 # The Run Scopes the start form offers; "custom" sends the picked DOIs instead of a scope.
 SCOPES = {"ground_truth", "corpus"}
 
@@ -182,7 +182,6 @@ def pipeline_payload(post) -> dict[str, Any]:
         "renditions": post.getlist("renditions") or ["ocr"],
         "methods": post.getlist("methods") or ["prompted", "retrieval"],
         "properties": post.getlist("properties") or [key for key, _ in PROPERTIES],
-        "read_figures": "skip_figures" not in post,
         "overwrite_extraction": "overwrite_extraction" in post,
         "overwrite_index": "overwrite_index" in post,
         "overwrite_findings": "overwrite_findings" in post,
@@ -250,10 +249,9 @@ def runs_table(
 
     Among the shown runs, the newest completed one per method x Rendition x model x
     temperature x max_tokens x top_p x reasoning_effort x seed x presence_penalty x top_k x
-    use_json_schema x settings x whether any Document had figure values is marked latest, as the
-    backend's Benchmark groups them (`latest_run_ids`): a use_json_schema that was not recorded
-    (null) counts as on, and an older run as without figure values. The ticked runs (those just posted) stay ticked; with select_latest
-    the latest runs are ticked instead.
+    use_json_schema x settings is marked latest, as the backend's Benchmark groups them
+    (`latest_run_ids`): a use_json_schema that was not recorded (null) counts as on. The ticked
+    runs (those just posted) stay ticked; with select_latest the latest runs are ticked instead.
     """
     ticked = set(ticked)
     shown = [run for run in runs if scope == "all" or run.get("scope") == scope]
@@ -272,7 +270,6 @@ def runs_table(
             run.get("top_k"),
             run.get("use_json_schema") is not False,
             run.get("settings") or "",
-            bool(run.get("figure_documents")),
         )
         if run.get("state") == "completed" and group not in latest:
             latest[group] = run["id"]

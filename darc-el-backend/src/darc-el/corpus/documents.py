@@ -20,7 +20,14 @@ from pydantic import BaseModel, Field
 from vocabulary import Rendition
 
 from .records import ChunkRecords, IndexingRecord, TextExtractionOutcome, TextExtractionOutcomes
-from .renditions import FiguresRead, RenditionStore, figures_read, fingerprint
+from .renditions import (
+    FiguresRead,
+    RenditionStore,
+    body_hash,
+    figures_read,
+    fingerprint,
+    ocr_text_hash,
+)
 
 EXTRACTION_SOURCE_ROOT_ENV = "EXTRACTION_SOURCE_ROOT"
 EXTRACTION_OUTPUT_ROOT_ENV = "EXTRACTION_OUTPUT_ROOT"
@@ -57,7 +64,13 @@ class ExtractionStatus(BaseModel):
     )
     figures: FiguresRead | None = Field(
         default=None,
-        description="ocr only: the figures read into the Rendition; null when they were not read.",
+        description="ocr_figures only: the figures read into the Rendition; null when they were "
+        "not read.",
+    )
+    from_earlier_ocr: bool | None = Field(
+        default=None,
+        description="ocr_figures only: made from another OCR text than the Document's `ocr` "
+        "Rendition now has; null when that can't be told.",
     )
 
 
@@ -164,6 +177,15 @@ def extraction_status(
     if failed:
         return ExtractionStatus(state="failed", error=last_outcome.error)
     return ExtractionStatus(state="missing")
+
+
+def from_earlier_ocr(figures_markdown: str, ocr: Path | None) -> bool | None:
+    """Whether the `ocr_figures` text was made from another text than the one now in `ocr`; None
+    without that file, or when the text doesn't say what it was made from."""
+    made_from = ocr_text_hash(figures_markdown)
+    if made_from is None or ocr is None or not ocr.is_file():
+        return None
+    return made_from != body_hash(ocr.read_text(encoding="utf-8"))
 
 
 def indexing_status(markdown: Path | None, record: IndexingRecord | None) -> IndexingStatus:
@@ -278,8 +300,12 @@ class CorpusService:
                 extraction = extraction_status(
                     markdown, last_outcomes.get((pdf.name, rendition.value))
                 )
-                if rendition is Rendition.OCR and extraction.state == "exists":
-                    extraction.figures = figures_read(markdown.read_text(encoding="utf-8"))
+                if rendition is Rendition.OCR_FIGURES and extraction.state == "exists":
+                    text = markdown.read_text(encoding="utf-8")
+                    extraction.figures = figures_read(text)
+                    extraction.from_earlier_ocr = from_earlier_ocr(
+                        text, available[Rendition.OCR].get(doi)
+                    )
                 renditions[rendition.value] = RenditionStatus(
                     extraction=extraction,
                     indexing=indexing,
@@ -393,6 +419,7 @@ __all__ = [
     "extraction_status",
     "file_stem_for_doi",
     "folder_inside",
+    "from_earlier_ocr",
     "indexing_status",
     "pdf_page_count",
 ]

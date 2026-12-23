@@ -55,7 +55,7 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
 - Property Analysis: few-shot (`prompted`) and RAG (`retrieval`) extraction of
   Overpotential, Activation Energy, Stability and Economic Viability, with evidence quotes,
   a Benchmark against the Ground Truth and a one-command pipeline (API + CLI)
-- PDF-to-Markdown extraction with pypdf or OCR (Markdown Renditions)
+- PDF-to-Markdown extraction with pypdf, OCR or OCR with figures (Markdown Renditions)
 - UI pages for home, monitor, document management, analysis (every Run Scope: Ground Truth
   Documents, Whole Corpus or Selected Documents), Prompt Sets and models
 - Document upload parsing, chunking, Neo4j ingestion, and document deletion workflows
@@ -144,8 +144,9 @@ invented numbers show up as `verified: false`.
 ```mermaid
 flowchart LR
     PDF[PDFs
-data/] -->|pypdf or OCR| MD[Markdown Renditions
-extracted/pypdf, extracted/ocr]
+data/] -->|pypdf, OCR or OCR with figures| MD[Markdown Renditions
+extracted/pypdf, extracted/ocr/plain,
+extracted/ocr/figures]
     MD -->|page by page
 few-shot prompt| P[prompted]
     MD -->|chunk + embed
@@ -165,7 +166,8 @@ ground_truth.xlsx]
   of numbered versions (see [Prompt Sets](#prompt-sets-backup-and-moving)). `prompted`
   sends every page of a paper to the chat model; `retrieval` sends only the 8 chunks most
   similar to the Property's queries.
-- **2 x 2 Benchmark.** Each method runs on both Markdown Renditions (pypdf and OCR).
+- **2 x 2 Benchmark.** Each method runs on the pypdf and the OCR Markdown Rendition. A third Rendition, OCR with
+  figures (the OCR text plus the values printed in figures), can be compared with them.
   The Benchmark reports, per run and Property: precision/recall of "reported", the share
   of found values within ±5 % of the Ground Truth (and of Ground Truth values found), and
   the share of quotes that are not in the paper.
@@ -331,16 +333,7 @@ Langfuse URL a browser can open (compose defaults it to `http://localhost:3000`;
 it falls back to `LANGFUSE_BASE_URL`), and `LANGFUSE_PROJECT_ID` (compose sets it from
 `LANGFUSE_INIT_PROJECT_ID`). A run that was traced stays linkable after tracing is turned off.
 The UI's own `LANGFUSE_UI_URL` is only for the Monitor page.
-
-Runs stored before these links have none. To add them, once, with the backend rebuilt
-(`make recreate`) and Langfuse up:
-
-```bash
-make migrate-traces           # or: .\make.ps1 migrate-traces
-make migrate-traces-recheck   # later: also re-check the runs found untraced
-```
-
-See [the backend README](darc-el-backend/README.md#langfuse-links-and-migrate-traces) for what it changes.
+See [the backend README](darc-el-backend/README.md#langfuse-links) for details.
 
 ## 4. Verify Output
 

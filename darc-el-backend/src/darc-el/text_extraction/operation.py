@@ -62,7 +62,7 @@ class ExtractionWorkspace(Protocol):
         max_tokens: int | None = None,
         request_timeout: float | None = None,
     ) -> MarkdownExtractionService:
-        """The OCR overrides apply to OCR only; a value not given is the registry's."""
+        """The OCR overrides apply to `ocr` and `ocr_figures` only; a value not given is the registry's."""
         ...
 
 
@@ -90,13 +90,10 @@ def start(request: BatchExtractionRequest) -> Callable[[ExtractionWorkspace], La
             request_timeout=request.request_timeout,
         )
         methods = [method.value for method in request.methods]
-        # The effective OCR model and Model Parameters; recorded only when OCR runs.
+        # The effective OCR model and Model Parameters; recorded only when it is used.
         ocr_record = (
-            {
-                "ocr": service.ocr_service.model_parameters(),
-                "read_figures": request.read_figures,
-            }
-            if ExtractionMethod.OCR in request.methods
+            {"ocr": service.ocr_service.model_parameters()}
+            if any(method.uses_ocr_model for method in request.methods)
             else {}
         )
 
@@ -181,7 +178,7 @@ def _extract(
     on_progress: Callable[[FileOutcome, int, int], None],
     operation_id: str,
 ) -> BatchExtractionReport:
-    """Each OCR'd Document's Trace goes in the Session of this operation."""
+    """The Documents' Traces go in the Session of this operation."""
     if pdfs is None:
         return service.extract_directory(
             source_dir,
@@ -190,7 +187,6 @@ def _extract(
             request.overwrite,
             on_progress,
             trace_session=operation_id,
-            read_figures=request.read_figures,
         )
     report = service.extract_files(
         pdfs,
@@ -199,7 +195,6 @@ def _extract(
         request.overwrite,
         on_progress,
         trace_session=operation_id,
-        read_figures=request.read_figures,
     )
     service.write_report(output_dir, report)
     return report

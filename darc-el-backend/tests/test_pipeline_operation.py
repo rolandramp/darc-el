@@ -121,7 +121,7 @@ class PipelineOperationTest(PipelineFixture):
         self.assertIsNone(result["benchmark"])
         self.assertEqual([s["name"] for s in operation.fields["stages"]], STAGES[:2])
         self.assertEqual(self.store.list_runs(), [])
-        self.assertTrue((self.extracted / "ocr" / "10.1039_D3MH02090H.md").exists())
+        self.assertTrue((self.extracted / "ocr" / "plain" / "10.1039_D3MH02090H.md").exists())
 
     def test_without_ground_truth_every_pdf_is_in_scope(self):
         launch = self.launch(ground_truth=None, methods=["prompted"])
