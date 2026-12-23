@@ -13,7 +13,9 @@
             const fixed = table.dataset.columnsFixed.split(",");
             const hiddenAtFirst = table.dataset.columnsHidden.split(",");
             const rows = Array.from(table.tBodies[0].rows);
-            let switched = remember.read("localStorage", key) || {}; // column -> shown
+            let switched = {}; // column -> shown
+            // What this browser remembers now: another tab may have switched columns since.
+            const recall = () => { switched = remember.read("localStorage", key) || switched; };
 
             const menu = document.createElement("details");
             menu.className = "column-menu";
@@ -41,11 +43,8 @@
                 label.append(column.box, ` ${column.name} `, column.mark);
                 list.append(label);
                 column.box.addEventListener("change", () => {
-                    // Another tab may have switched columns since this page was loaded.
-                    switched = {
-                        ...(remember.read("localStorage", key) || switched),
-                        [column.name]: column.box.checked,
-                    };
+                    recall();
+                    switched[column.name] = column.box.checked;
                     remember.write("localStorage", key, switched);
                     update();
                 });
@@ -81,7 +80,14 @@
             // The page reloads itself while work runs; an open menu stays open.
             menu.open = remember.read("sessionStorage", openKey) === true;
             menu.addEventListener("toggle", () => remember.write("sessionStorage", openKey, menu.open));
-            update();
+            const refresh = () => {
+                recall();
+                update();
+            };
+            // Going back to this page, the browser restores the boxes after this script has run,
+            // or shows the page as it was left.
+            window.addEventListener("pageshow", refresh);
+            refresh();
             slot.append(menu);
         });
     })();
