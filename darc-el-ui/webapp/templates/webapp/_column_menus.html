@@ -41,7 +41,11 @@
                 label.append(column.box, ` ${column.name} `, column.mark);
                 list.append(label);
                 column.box.addEventListener("change", () => {
-                    switched[column.name] = column.box.checked;
+                    // Another tab may have switched columns since this page was loaded.
+                    switched = {
+                        ...(remember.read("localStorage", key) || switched),
+                        [column.name]: column.box.checked,
+                    };
                     remember.write("localStorage", key, switched);
                     update();
                 });

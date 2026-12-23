@@ -76,6 +76,8 @@
             showPage();
         });
         form.addEventListener("change", update);
+        // Going back to this page, the browser restores the ticks after this script has run.
+        window.addEventListener("pageshow", update);
         pager.hidden = false;
         showPage();
     })();
