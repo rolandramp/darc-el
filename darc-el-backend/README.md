@@ -104,7 +104,7 @@ Property Analysis (see [Property Analysis](#property-analysis)):
 - `GET /analysis/runs`, `GET /analysis/runs/{id}`, `GET /analysis/runs/{id}/findings`, `GET /analysis/runs/{id}/findings.csv` read stored runs and Property Findings.
   Every run (also in `GET /analysis/status`) carries `langfuse_session_url` and every Finding in
   `findings` carries `langfuse_trace_url`, `null` without a link (see
-  [Langfuse links](#langfuse-links-and-migrate-traces)).
+  [Langfuse links](#langfuse-links)).
 - `DELETE /analysis/runs/{id}` deletes a run and the Property Findings no other run includes.
 - `GET /chunk-versions` lists the [Chunk versions](#chunk-versions) with their values, and the default.
 - `POST /renditions/index`, `GET /renditions/index/status` cut, embed and store Rendition Chunks for the Retrieval Method, in the background.
@@ -408,12 +408,6 @@ Retrieval Method scores the few dozen chunks of one Document, Rendition and set 
 `vector.similarity.cosine`. Vectors from different models cannot be compared, so another
 embedding model gets sets of its own, also with other dimensions.
 
-At the same moment it migrates a database from before Chunk sets, once and without re-embedding:
-existing chunks and index records join the set of `window-1200-150` with
-`nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0` (assumed: the model was never recorded), and the unused
-vector index `document_chunk_embedding` is dropped. It also gives `Document` nodes without a `doi`
-the one their file name stands for, and removes what the retired `POST /upload` wrote.
-
 ### Properties
 
 Properties marked *written, not read* are set by the backend, but no code reads them back.
@@ -480,7 +474,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `pages_asked`, `pages_failed` | int | Model calls made, and how many of them failed. |
 | `duration_s` | float | Time spent on this Finding. |
 | `created_at` | string (ISO time) | When the Finding was stored. |
-| `trace_id` | string | The Langfuse Trace whose calls produced the Finding. A reused Finding keeps it; an overwritten one gets the new Trace. Null when untraced, and absent on Findings stored before it until `migrate-traces` sets it. |
+| `trace_id` | string | The Langfuse Trace whose calls produced the Finding. A reused Finding keeps it; an overwritten one gets the new Trace. Null when untraced or unknown. |
 
 **`AnalysisRun`** (model: `AnalysisRun` in [`src/darc-el/analysis/models.py`](src/darc-el/analysis/models.py))
 
@@ -496,7 +490,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `state` | string | `running`, `completed`, `failed` or `cancelled`. |
 | `message` | string | Summary or error message. |
 | `started_at`, `finished_at` | string (ISO time) | Start and end. `finished_at` is null while running. |
-| `traced` | bool | Whether the run's model calls were traced in Langfuse, set when it starts. Null for older runs until `migrate-traces` checks them. |
+| `traced` | bool | Whether the run's model calls were traced in Langfuse, set when it starts. Null when unknown. |
 | `prompt_versions_json` | string (JSON) | Object mapping each Property to its Prompt Set Version tag (`v{number}+{fingerprint}`). |
 | `prompt_numbers_json` | string (JSON) | Object mapping each Property to its Prompt Set Version number; `USED_PROMPT` is made from it. Empty or absent on runs from before Prompt Sets were versioned in Neo4j. |
 | `outcomes_json` | string (JSON) | List of `FindingOutcome`: DOI, Property, status (`analysed`, `reused`, `failed`), Finding key, reported, verified, error, duration, and whether the text used held figure values (absent, so false, on older runs). |
@@ -528,7 +522,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
   Finding only adds `INCLUDES`.
 - **`DELETE /documents/{doi}`** deletes the Document's chunks and `RenditionIndex` nodes of every set, then
   the `Document` node if it has no relationships left. A Document with Findings is kept, with
-  its Findings. At startup, `Document` nodes without relationships are deleted.
+  its Findings.
 - **`DELETE /analysis/runs/{id}`** deletes the run and the Findings that no other run
   includes. It then deletes those Findings' Documents if they have no relationships left.
 - **Saving a Prompt Set** (save, upload, restore) locks the Property's `PromptSet`, reads the
@@ -712,45 +706,6 @@ A Document in which no value is found gets a file too, so runs on `ocr_figures` 
 `GET /documents` (`from_earlier_ocr`) and the Documents page say so. The file stays usable and its Chunks don't become
 Stale; "Read figures" makes it again. Making a file again or retrying its failed images changes it, so its own Chunks are
 Stale afterwards.
-
-### Splitting older OCR texts (`migrate-ocr-renditions`)
-
-Before `ocr_figures` existed, OCR texts were directly in `extracted/ocr/`, and reading figures changed them in place.
-The one-off `migrate-ocr-renditions` command moves each to `ocr/plain/`, with the figure values taken out, and writes
-the text with them to `ocr/figures/` if its figures were read. OCR isn't repeated, and Chunks and Findings of the
-restored texts stay valid.
-
-Until it has run, the backend logs a warning at startup, `GET /documents` shows those texts as missing, and Text Extraction and pipelines with
-`ocr` or `ocr_figures` and "Read figures" are refused:
-
-```
-70 OCR texts in /app/extracted/ocr are from before OCR with figures was a Rendition of its own. Run
-`analyze_cli.py migrate-ocr-renditions` first (`make migrate-ocr-renditions`), otherwise their OCR would be repeated.
-```
-
-The `make` targets (also of `.\make.ps1`) run it in the running backend container, which must have this code (`make recreate`):
-
-```bash
-make migrate-ocr-renditions          # dry run: checks everything, writes nothing
-make migrate-ocr-renditions-apply    # the same checks, then writes the files
-# or from darc-el-backend/ on the host:
-python src/analyze_cli.py migrate-ocr-renditions [--apply] [--compare-with <folder>]
-```
-
-Neo4j must be up; it is only read. Every text whose figure values are taken out must then be the one its Chunks were cut from. If one isn't, or another problem is found,
-the problems are listed, nothing is written for any file and the command exits 1. It also refuses to run during a Background
-Operation; if the backend (`--backend-url`, default `http://localhost:8000`) can't be asked, it says so and continues, so make sure
-yourself that none is running. A text without Chunks can't be checked this way and is listed as "Not checked". A text whose
-figures were not read is moved unchanged; if its Chunks were cut from another text, it is only listed as already Stale.
-
-`--compare-with` also compares each restored text with the file of the same name in a folder of OCR texts from before their
-figures were read; a difference is a problem too. For the `make` targets, the container must see the
-folder: `make migrate-ocr-renditions COMPARE_WITH=/app/extracted/<backup>`, or
-`.\make.ps1 migrate-ocr-renditions -CompareWith /app/extracted/<backup>`.
-
-If a text doesn't match, put its version from the backup in `extracted/ocr/` and run the command again; its figures then
-have to be read again. The originals are kept in `extracted/ocr/before-migration/`: delete them yourself when everything
-looks right. An interrupted migration can be repeated.
 
 ### Via the API
 
@@ -1154,7 +1109,7 @@ second request gets 409 while any of them is running. The retrieval method needs
 embedding container and Neo4j. Without them, a request for it gets 400 and only
 `prompted` is available.
 
-### Langfuse links and `migrate-traces`
+### Langfuse links
 
 The backend builds the Analysis page's Langfuse links; the UI only renders them. A run links to
 `{LANGFUSE_UI_URL}/project/{LANGFUSE_PROJECT_ID}/sessions/{run_id}` when its `traced` is true,
@@ -1167,31 +1122,6 @@ and a Finding to `.../traces/{trace_id}` when it has a `trace_id`. Both need the
 
 The tracing keys don't matter for the links: a run traced earlier stays linkable after tracing
 is turned off.
-
-Runs and Findings stored before these links have no `traced` or `trace_id`. The one-off
-`migrate-traces` command fills them in from Langfuse.
-`make migrate-traces` (`.\make.ps1 migrate-traces`) runs it with `docker compose exec` in the running backend container, so the
-backend must run this code (`make recreate`) and Langfuse must be up (`make langfuse-up`):
-
-```bash
-make migrate-traces            # the runs whose traced is null
-make migrate-traces-recheck    # also the runs already marked untraced
-# or from darc-el-backend/ on the host, with the LANGFUSE_* keys in the environment or .env:
-python src/analyze_cli.py migrate-traces [--recheck] [--neo4j-uri bolt://localhost:7687]
-```
-
-For each run it lists the `analysis` Traces in the Session whose id is the run id. A run with
-none is marked untraced (`traced: false`). Langfuse ingests with a delay, so a run checked too
-early can be checked again with `--recheck`. Otherwise the run is marked traced and every
-Finding it produced gets the Trace of its Document (by the Trace's `doi` metadata; with
-several, the latest, and the others are logged; with Traces but none carrying a `doi`, that is
-logged and nothing is linked). A Finding holds the answer of the newest run that `analysed` it
-(created or overwrote it; a run that `reused` it did not produce it), so only that run's Trace
-is linked: when that run is untraced, or has no Trace for the Document, the Finding keeps no
-`trace_id` rather than an older run's. An existing `trace_id` is never replaced. It
-prints the runs checked, traced and untraced and the Findings linked, and running it again
-changes nothing. Langfuse is asked about every run before anything is written: with the keys
-missing or Langfuse unreachable, it exits 1 and changes nothing.
 
 ### Benchmark metrics
 
@@ -1228,7 +1158,7 @@ missing pages. The scores are the same either way.
 | `vocabulary/` | The shared enums: Property, Analysis Method, Rendition, Quantity |
 | `infra/` | Technical modules: LLM registry, Background Operation runner, base errors, DOI, version, `/health` and `/llm/status` |
 | `workspace.py` | Builds and wires everything for the server and both CLIs |
-| `corpus/` | Corpus: the Documents, upload, the Document list and delete, reading Markdown Renditions (pages, back matter, fingerprints), their folders and the migration of older OCR texts, and the `/documents` and `/upload` routes |
+| `corpus/` | Corpus: the Documents, upload, the Document list and delete, reading Markdown Renditions (pages, back matter, fingerprints), their folders, and the `/documents` and `/upload` routes |
 | `text_extraction/` | Text Extraction: pypdf, OCR and reading figures, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation, and the `/extract` and `/ocr` routes |
 | `indexing/` | Indexing: Chunk cutting, the embedding model, the indexer, the chunk store (Neo4j and in memory), its Background Operation and `/renditions/index` routes |
 | `analysis/` | Analysis: the models (answers, Findings, runs, Finding keys), Prompt Sets (checking, fingerprints, the versioned repository in Neo4j and in memory, seeding), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, the retrieval check, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |

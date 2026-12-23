@@ -333,16 +333,7 @@ Langfuse URL a browser can open (compose defaults it to `http://localhost:3000`;
 it falls back to `LANGFUSE_BASE_URL`), and `LANGFUSE_PROJECT_ID` (compose sets it from
 `LANGFUSE_INIT_PROJECT_ID`). A run that was traced stays linkable after tracing is turned off.
 The UI's own `LANGFUSE_UI_URL` is only for the Monitor page.
-
-Runs stored before these links have none. To add them, once, with the backend rebuilt
-(`make recreate`) and Langfuse up:
-
-```bash
-make migrate-traces           # or: .\make.ps1 migrate-traces
-make migrate-traces-recheck   # later: also re-check the runs found untraced
-```
-
-See [the backend README](darc-el-backend/README.md#langfuse-links-and-migrate-traces) for what it changes.
+See [the backend README](darc-el-backend/README.md#langfuse-links) for details.
 
 ## 4. Verify Output
 

@@ -24,7 +24,7 @@ from indexing import (
     RenditionIndexService,
     chunk_document,
 )
-from infra.neo4j import Neo4jConnection, doi_for_file_name, ensure_schema, reset_applied
+from infra.neo4j import CONSTRAINTS, Neo4jConnection, ensure_schema, reset_applied
 from vocabulary import AnalysisMethod, Property, Rendition
 from workspace import MemoryStorage, Workspace
 
@@ -405,23 +405,15 @@ class IndexRouteTest(RetrievalFixture):
 
 
 class FakeSession:
-    def __init__(self, legacy_rows):
+    def __init__(self):
         self.statements = []
-        self.legacy_rows = legacy_rows
 
-    def run(self, statement, **params):
-        self.statements.append((statement, params))
-        rows = self.legacy_rows if "RETURN elementId(d)" in statement else []
-        return FakeResult(rows)
+    def run(self, statement):
+        self.statements.append(statement)
+        return FakeResult()
 
 
 class FakeResult:
-    def __init__(self, rows):
-        self.rows = rows
-
-    def __iter__(self):
-        return iter(self.rows)
-
     def consume(self):
         return None
 
@@ -431,44 +423,21 @@ class SchemaTest(unittest.TestCase):
         reset_applied()
         self.addCleanup(reset_applied)
 
-    def test_doi_for_file_name(self):
-        self.assertEqual(doi_for_file_name("10.1039_D3MH02090H.pdf"), DOI)
-        self.assertIsNone(doi_for_file_name("notes.txt"))
-
-    def test_migrates_legacy_documents_once(self):
-        session = FakeSession(
-            [{"id": "a", "file_name": "10.1039_D3MH02090H.pdf"}, {"id": "b", "file_name": "x.docx"}]
-        )
+    def test_the_constraints_are_applied_once_per_database(self):
+        session = FakeSession()
         ensure_schema(session, "bolt://test")
-        statements = [s for s, _ in session.statements]
-        # What the retired POST /upload wrote is removed.
-        self.assertTrue(any("c.rendition = $upload DETACH DELETE c" in s for s in statements))
-        self.assertTrue(any("DocumentMetadata" in s for s in statements))
-        # Documents an earlier DELETE /documents/{doi} left without relationships are removed.
-        self.assertIn("MATCH (d:Document) WHERE NOT (d)--() DELETE d", statements)
-        self.assertIn("DROP INDEX document_chunk_embedding IF EXISTS", statements)
-        doi_updates = [p for s, p in session.statements if "SET d.doi = $doi" in s]
-        self.assertEqual(doi_updates, [{"id": "a", "doi": DOI}])
-        self.assertTrue(any("document_doi" in s for s in statements))
+        self.assertEqual(session.statements, list(CONSTRAINTS))
 
-        count = len(session.statements)
         ensure_schema(session, "bolt://test")
-        self.assertEqual(len(session.statements), count)
+        self.assertEqual(len(session.statements), len(CONSTRAINTS))
+        ensure_schema(session, "bolt://other")
+        self.assertEqual(len(session.statements), 2 * len(CONSTRAINTS))
 
     def test_a_connection_can_leave_the_schema_alone(self):
-        session = FakeSession([{"id": "a", "file_name": "10.1039_D3MH02090H.pdf"}])
+        session = FakeSession()
         connection = Neo4jConnection(uri="bolt://test", password="x", apply_schema=False)
         connection.ensure_schema(session)
         self.assertEqual(session.statements, [])
-
-    def test_connection_migrates_with_its_doi_overrides(self):
-        session = FakeSession([{"id": "a", "file_name": "odd_name.pdf"}])
-        connection = Neo4jConnection(
-            uri="bolt://test", password="x", doi_overrides={"odd_name": "10.1000/ODD"}
-        )
-        connection.ensure_schema(session)
-        doi_updates = [p for s, p in session.statements if "SET d.doi = $doi" in s]
-        self.assertEqual(doi_updates, [{"id": "a", "doi": "10.1000/odd"}])
 
 
 if __name__ == "__main__":

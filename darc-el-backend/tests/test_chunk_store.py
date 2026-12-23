@@ -1,14 +1,12 @@
 """The ChunkStore contract, run against the in-memory store and, when NEO4J_TEST_URI names a
-throwaway database (it is wiped), against Neo4j; and the migration of Chunks stored before there
-were Chunk sets."""
+throwaway database (it is wiped), against Neo4j; and the constraints a new database gets."""
 
-import json
 import os
 import unittest
 
 from corpus import SourceText
 from indexing import ChunkSet, InMemoryChunkStore, Neo4jChunkStore, RenditionChunk
-from infra.neo4j import LEGACY_CHUNK_SET, Neo4jConnection, reset_applied
+from infra.neo4j import CONSTRAINTS, Neo4jConnection, reset_applied
 from vocabulary import Rendition
 
 from tests.fakes import WINDOW
@@ -34,14 +32,6 @@ class ChunkSetTest(unittest.TestCase):
         larger = WINDOW.model_copy(update={"size": 1300})
         sets = [FIRST, SECOND, OTHER_MODEL, ChunkSet(version=larger, embedding_model=NOMIC)]
         self.assertEqual(len({chunk_set.id for chunk_set in sets}), 4)
-
-    def test_the_migration_gives_existing_chunks_the_set_of_the_first_version(self):
-        self.assertEqual(LEGACY_CHUNK_SET["chunk_set"], FIRST.id)
-        self.assertEqual(LEGACY_CHUNK_SET["chunk_version"], WINDOW.name)
-        self.assertEqual(
-            json.loads(LEGACY_CHUNK_SET["chunk_values_json"]), WINDOW.effective_values()
-        )
-        self.assertEqual(LEGACY_CHUNK_SET["embedding_model"], NOMIC)
 
 
 class ChunkStoreContract:
@@ -154,6 +144,15 @@ class ChunkStoreContract:
         record = self.store.index_states()[(DOI, OCR, SECOND.id)]
         self.assertEqual((record.chunk_version, record.chunk_count), ("structure-1200", 0))
 
+    def test_chunks_whose_outcome_is_not_recorded_yet_count_as_indexed(self):
+        chunk = RenditionChunk(doi=DOI, rendition=OCR, index=0, page=1, text="t", embedding=[1.0])
+        self.store.replace(DOI, "a.pdf", OCR, FIRST, [chunk], SourceText())
+        record = self.store.index_states()[(DOI, OCR, FIRST.id)]
+        self.assertEqual((record.status, record.chunk_count), ("indexed", 1))
+        self.assertEqual(
+            (record.indexed_at, record.source_hash, record.chunk_version), (None, None, None)
+        )
+
     def test_deleting_a_document_removes_every_set(self):
         self.index(FIRST, [[1.0], [1.0]])
         self.index(SECOND, [[1.0]])
@@ -195,87 +194,18 @@ class Neo4jChunkStoreTest(ChunkStoreContract, Neo4jFixture):
     pass
 
 
-class MigrationTest(Neo4jFixture):
-    """A database as the version before Chunk sets left it."""
+class SchemaTest(Neo4jFixture):
+    def constraints(self):
+        rows = self.cypher("SHOW CONSTRAINTS YIELD name RETURN name")
+        return {row["name"] for row in rows}
 
-    def setUp(self):
-        super().setUp()
-        self.addCleanup(self.cypher, "DROP INDEX document_chunk_embedding IF EXISTS")
-        self.cypher(
-            "CREATE VECTOR INDEX document_chunk_embedding IF NOT EXISTS "
-            "FOR (c:DocumentChunk) ON c.embedding OPTIONS {indexConfig: "
-            "{`vector.dimensions`: 2, `vector.similarity_function`: 'cosine'}}"
-        )
-        self.cypher(
-            """
-            CREATE (d:Document {doi: $doi, file_name: 'a.pdf'})
-            CREATE (d)-[:HAS_INDEX]->(:RenditionIndex {rendition: 'ocr', status: 'indexed',
-                    chunk_count: 2, source_hash: 'h', indexed_at: datetime()})
-            CREATE (d)-[:HAS_INDEX]->(:RenditionIndex {rendition: 'pypdf', status: 'failed',
-                    error: 'embed down'})
-            FOREACH (i IN [0, 1] | CREATE (d)-[:HAS_CHUNK]->(:DocumentChunk
-                {rendition: 'ocr', index: i, page: 1, text: 't' + i, embedding: [1.0, toFloat(i)]}))
-            // Indexed before outcomes were kept: Chunks without a record.
-            CREATE (e:Document {doi: $other, file_name: 'b.pdf'})
-            CREATE (e)-[:HAS_CHUNK]->(:DocumentChunk
-                {rendition: 'ocr', index: 0, page: 1, text: 't', embedding: [1.0, 0.0]})
-            """,
-            doi=DOI,
-            other=OTHER_DOI,
-        )
-        self.start()
-
-    def start(self):
-        """What a new backend process does on its first use of the database."""
-        reset_applied()
-        self.store = self.new_store()
-        return self.store.index_states()
-
-    def database(self):
-        nodes = self.cypher(
-            "MATCH (n) RETURN labels(n) AS labels, properties(n) AS properties, elementId(n) AS id "
-            "ORDER BY id"
-        )
-        return nodes, self.cypher("SHOW INDEXES YIELD name RETURN name ORDER BY name")
-
-    def test_existing_chunks_become_the_window_version_with_nomic(self):
-        states = self.store.index_states()
-        self.assertEqual(
-            set(states),
-            {
-                (DOI, OCR, FIRST.id),
-                (DOI, Rendition.PYPDF, FIRST.id),
-                (OTHER_DOI, OCR, FIRST.id),
-            },
-        )
-        record = states[(DOI, OCR, FIRST.id)]
-        self.assertEqual((record.status, record.chunk_count), ("indexed", 2))
-        self.assertEqual(record.source_hash, "h")
-        self.assertEqual(record.chunk_version, "window-1200-150")
-        self.assertEqual(record.chunk_values, WINDOW.effective_values())
-        self.assertEqual(record.embedding_model, NOMIC)
-        self.assertEqual(states[(DOI, Rendition.PYPDF, FIRST.id)].status, "failed")
-        self.assertEqual(states[(OTHER_DOI, OCR, FIRST.id)].chunk_count, 1)
-        self.assertEqual(
-            [c.text for c in self.store.search(DOI, OCR, FIRST, [0.0, 1.0], top_k=2)], ["t1", "t0"]
-        )
-
-    def test_a_second_start_changes_nothing(self):
-        before = self.database()
-        self.start()
-        self.assertEqual(self.database(), before)
-
-    def test_the_vector_index_is_gone_and_stays_gone(self):
-        self.store.replace(
-            DOI,
-            "a.pdf",
-            OCR,
-            SECOND,
-            [RenditionChunk(doi=DOI, rendition=OCR, index=0, page=1, text="t", embedding=[1.0])],
-            SourceText(),
-        )
-        names = [row["name"] for row in self.cypher("SHOW INDEXES YIELD name RETURN name")]
-        self.assertNotIn("document_chunk_embedding", names)
+    def test_a_new_empty_database_gets_every_constraint(self):
+        for name in self.constraints():
+            self.cypher(f"DROP CONSTRAINT {name}")
+        self.assertEqual(self.constraints(), set())
+        reset_applied()  # as in a new backend process
+        self.new_store().index_states()
+        self.assertEqual(self.constraints(), {statement.split()[2] for statement in CONSTRAINTS})
 
 
 if __name__ == "__main__":

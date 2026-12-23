@@ -17,7 +17,6 @@ from corpus import (
     EXTRACTION_SOURCE_ROOT_ENV,
     document_pdfs,
     folder_inside,
-    require_migrated_ocr,
 )
 from infra.background_operations import Launch, OperationInterface
 from infra.doi import normalize_doi
@@ -70,8 +69,7 @@ class ExtractionWorkspace(Protocol):
 def start(request: BatchExtractionRequest) -> Callable[[ExtractionWorkspace], Launch]:
     """The setup step of a Text Extraction for `request`.
 
-    The setup raises ValueError when a folder leaves its root, a DOI has no PDF or OCR is asked
-    for before the OCR texts in the old layout are migrated, and
+    The setup raises ValueError when a folder leaves its root or a DOI has no PDF, and
     SourceFolderMissing when the source folder does not exist.
     """
 
@@ -84,8 +82,6 @@ def start(request: BatchExtractionRequest) -> Callable[[ExtractionWorkspace], La
         )
         if not source_dir.is_dir():
             raise SourceFolderMissing(source_dir)
-        if any(method.uses_ocr_model for method in request.methods):
-            require_migrated_ocr(output_dir)
         pdfs = _requested_pdfs(request, source_dir, output_dir, workspace)
         service = workspace.text_extraction_service(
             request.methods,

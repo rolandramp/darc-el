@@ -9,7 +9,7 @@ Workspace opens it also closes: use it as a context manager, or call `close`.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -179,60 +179,56 @@ def _url_client(url: str, *, traced: bool, client_retries: bool = True) -> Any:
 
 
 class Storage(Protocol):
-    """Where Analysis Runs, Property Findings, Chunks and the Prompt Sets are kept. Each store
-    is given the Workspace's DOI overrides."""
+    """Where Analysis Runs, Property Findings, Chunks and the Prompt Sets are kept."""
 
-    def analysis_store(self, doi_overrides: Mapping[str, str]) -> AnalysisStore: ...
+    def analysis_store(self) -> AnalysisStore: ...
 
-    def chunk_store(self, doi_overrides: Mapping[str, str]) -> ChunkStore: ...
+    def chunk_store(self) -> ChunkStore: ...
 
-    def prompt_set_repository(self, doi_overrides: Mapping[str, str]) -> PromptSetRepository:
+    def prompt_set_repository(self) -> PromptSetRepository:
         """NotConfigured when this storage keeps no Prompt Sets."""
         ...
 
 
 class Neo4jStorage:
-    """Neo4j. `connection` builds the connection from the Workspace's DOI overrides; it
+    """Neo4j. `connection` builds the connection (default: from the environment); it
     raises ValueError without a password. `prompt_seed_dir` is the folder the Prompt Set
     repository seeds a Property without a version from (default: the image's config/prompts,
     `analysis.prompt_store.SEED_DIR`); None turns seeding off."""
 
     def __init__(
         self,
-        connection: Callable[[dict[str, str]], Neo4jConnection] | None = None,
+        connection: Callable[[], Neo4jConnection] | None = None,
         *,
         prompt_seed_dir: Path | None = SEED_DIR,
     ) -> None:
         self._connection = connection
         self._prompt_seed_dir = prompt_seed_dir
 
-    def _connect(self, doi_overrides: Mapping[str, str]) -> Neo4jConnection:
+    def _connect(self) -> Neo4jConnection:
         from infra.neo4j import Neo4jConnection
 
-        overrides = dict(doi_overrides)
         try:
             if self._connection is not None:
-                return self._connection(overrides)
-            return Neo4jConnection(doi_overrides=overrides)
+                return self._connection()
+            return Neo4jConnection()
         except ValueError as exc:  # no password: Neo4j is not set up for this server
             raise NotConfigured(str(exc)) from exc
 
-    def analysis_store(self, doi_overrides: Mapping[str, str]) -> AnalysisStore:
+    def analysis_store(self) -> AnalysisStore:
         from analysis import Neo4jAnalysisStore
 
-        return Neo4jAnalysisStore(self._connect(doi_overrides))
+        return Neo4jAnalysisStore(self._connect())
 
-    def chunk_store(self, doi_overrides: Mapping[str, str]) -> ChunkStore:
+    def chunk_store(self) -> ChunkStore:
         from indexing import Neo4jChunkStore
 
-        return Neo4jChunkStore(self._connect(doi_overrides))
+        return Neo4jChunkStore(self._connect())
 
-    def prompt_set_repository(self, doi_overrides: Mapping[str, str]) -> PromptSetRepository:
+    def prompt_set_repository(self) -> PromptSetRepository:
         from analysis import Neo4jPromptSetRepository
 
-        return Neo4jPromptSetRepository(
-            self._connect(doi_overrides), seed_dir=self._prompt_seed_dir
-        )
+        return Neo4jPromptSetRepository(self._connect(), seed_dir=self._prompt_seed_dir)
 
 
 class MemoryStorage:
@@ -245,22 +241,22 @@ class MemoryStorage:
         self,
         analysis: AnalysisStore | None = None,
         chunks: ChunkStore | None = None,
-        prompt_sets: Callable[[Mapping[str, str]], PromptSetRepository] | None = None,
+        prompt_sets: Callable[[], PromptSetRepository] | None = None,
     ) -> None:
         self._analysis = analysis if analysis is not None else InMemoryAnalysisStore()
         self._chunks = chunks if chunks is not None else InMemoryChunkStore()
         self._prompt_sets = prompt_sets
 
-    def analysis_store(self, doi_overrides: Mapping[str, str]) -> AnalysisStore:
+    def analysis_store(self) -> AnalysisStore:
         return self._analysis
 
-    def chunk_store(self, doi_overrides: Mapping[str, str]) -> ChunkStore:
+    def chunk_store(self) -> ChunkStore:
         return self._chunks
 
-    def prompt_set_repository(self, doi_overrides: Mapping[str, str]) -> PromptSetRepository:
+    def prompt_set_repository(self) -> PromptSetRepository:
         if self._prompt_sets is None:
             raise NotConfigured("this Workspace keeps no Prompt Sets")
-        return self._prompt_sets(doi_overrides)
+        return self._prompt_sets()
 
 
 # -- Workspace ------------------------------------------------------------------------------------
@@ -428,12 +424,12 @@ class Workspace:
 
     def analysis_store(self) -> AnalysisStore:
         if self._analysis_store is None:
-            self._analysis_store = self.storage.analysis_store(self.doi_overrides)
+            self._analysis_store = self.storage.analysis_store()
         return self._analysis_store
 
     def chunk_store(self) -> ChunkStore:
         if self._chunk_store is None:
-            self._chunk_store = self.storage.chunk_store(self.doi_overrides)
+            self._chunk_store = self.storage.chunk_store()
         return self._chunk_store
 
     def default_chunk_set_id(self) -> str:
@@ -446,7 +442,7 @@ class Workspace:
         if self.borrowed_prompt_sets is not None:
             return self.borrowed_prompt_sets
         if self._owned_prompt_sets is None:
-            self._owned_prompt_sets = self.storage.prompt_set_repository(self.doi_overrides)
+            self._owned_prompt_sets = self.storage.prompt_set_repository()
         return self._owned_prompt_sets
 
     # -- Analysis

@@ -11,7 +11,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any, Protocol
 
-from corpus import RenditionStore, document_pdfs, require_migrated_ocr
+from corpus import RenditionStore, document_pdfs
 from infra.background_operations import Launch, OperationInterface
 from infra.doi import normalize_doi
 from pydantic import BaseModel, Field
@@ -42,10 +42,9 @@ class FigureWorkspace(ExtractionWorkspace, Protocol):
 
 def start_figures(request: FigureReadingRequest) -> Callable[[FigureWorkspace], Launch]:
     """The setup step of "Read figures". It raises ValueError when a requested Document has no
-    `ocr` Rendition or no PDF, or OCR texts in the old layout are not migrated yet."""
+    `ocr` Rendition or no PDF."""
 
     def setup(workspace: FigureWorkspace) -> Launch:
-        require_migrated_ocr(workspace.extracted_root)
         available = workspace.renditions().available(Rendition.OCR)
         existing = workspace.renditions().available(Rendition.OCR_FIGURES)
         extracted_root = workspace.extracted_root

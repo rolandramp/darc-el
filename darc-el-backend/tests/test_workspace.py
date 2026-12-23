@@ -9,7 +9,7 @@ from indexing import ChunkVersions, InMemoryChunkStore, RenditionChunk
 from infra.errors import NotConfigured
 from text_extraction import BatchExtractionReport, ExtractionMethod, FileOutcome
 from vocabulary import AnalysisMethod, Property, Rendition
-from workspace import LlmModels, MemoryStorage, Neo4jStorage, Workspace
+from workspace import LlmModels, MemoryStorage, Workspace
 
 from tests.fakes import (
     CHAT_PARAMETERS,
@@ -231,25 +231,9 @@ class WorkspaceTest(WorkspaceFixture):
             self.assertIs(pipeline.ground_truth, GROUND_TRUTH)
         self.assertEqual((self.store.closed, self.chunks.closed), (1, 1))
 
-    def test_neo4j_connection_gets_the_workspace_doi_overrides(self):
-        given = []
-
-        def connection(doi_overrides):
-            given.append(doi_overrides)
-            return object()
-
-        workspace = self.workspace(
-            doi_overrides={"odd_name": "10.1000/odd"}, storage=Neo4jStorage(connection)
-        )
-        workspace.chunk_store()
-        workspace.analysis_store()
-        workspace.replace(prompt_sets=None).prompt_set_repository()
-
-        self.assertEqual(given, [{"odd_name": "10.1000/odd"}] * 3)
-
     def test_services_share_one_prompt_set_repository_from_the_storage_and_close_it_once(self):
         prompt_sets = ClosingPromptSets()
-        storage = MemoryStorage(self.store, self.chunks, prompt_sets=lambda overrides: prompt_sets)
+        storage = MemoryStorage(self.store, self.chunks, prompt_sets=lambda: prompt_sets)
         with self.workspace(storage=storage, prompt_sets=None) as workspace:
             self.assertIs(workspace.analysis_run_service().prompt_sets, prompt_sets)
             self.assertIs(workspace.prompt_trial_service().prompt_sets, prompt_sets)

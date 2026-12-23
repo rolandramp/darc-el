@@ -3,9 +3,11 @@
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from analysis import (
     AnalysisRun,
@@ -335,6 +337,12 @@ class RetrievalCheckTest(unittest.TestCase):
         )
         self.assertEqual(first, second)
 
+    def test_neo4j_is_only_read(self):
+        args = analyze_cli.build_parser().parse_args(["retrieval-check"])
+        with patch.dict(os.environ, {"NEO4J_PASS": "x"}):
+            storage = analyze_cli.workspace_from_args(args).storage
+            self.assertFalse(storage._connect().apply_schema)
+
     def test_stores_no_chunks(self):
         chunks = InMemoryChunkStore()
         self.check("--renditions", "ocr", storage=MemoryStorage(chunks=chunks))
@@ -342,7 +350,7 @@ class RetrievalCheckTest(unittest.TestCase):
 
     def test_without_neo4j_it_uses_the_ground_truth_only_and_says_so(self):
         class NoNeo4j(BrokenStorage):
-            def analysis_store(self, doi_overrides):
+            def analysis_store(self):
                 from infra.errors import NotConfigured
 
                 raise NotConfigured("Missing Neo4j password")

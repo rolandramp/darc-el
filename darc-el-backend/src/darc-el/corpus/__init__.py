@@ -35,12 +35,6 @@ from .figures import (
     figure_block_spans,
     without_figure_blocks,
 )
-from .ocr_migration import (
-    OcrMigration,
-    plan_ocr_migration,
-    require_migrated_ocr,
-    unmigrated_ocr,
-)
 from .records import ChunkRecords, IndexingRecord, TextExtractionOutcome, TextExtractionOutcomes
 from .renditions import (
     TEXT_VERSION,
@@ -75,7 +69,6 @@ __all__ = [
     "FiguresRead",
     "IndexingRecord",
     "IndexingStatus",
-    "OcrMigration",
     "Page",
     "RenditionDocument",
     "RenditionStatus",
@@ -99,11 +92,8 @@ __all__ = [
     "ocr_text_hash",
     "page_starts",
     "pdf_page_count",
-    "plan_ocr_migration",
     "rendition_file",
-    "require_migrated_ocr",
     "split_pages",
-    "unmigrated_ocr",
     "with_frontmatter",
     "without_figure_blocks",
 ]
