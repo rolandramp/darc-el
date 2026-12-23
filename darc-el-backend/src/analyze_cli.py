@@ -38,7 +38,7 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--extracted-root",
         default=str(REPO_ROOT / "extracted"),
-        help="Text Extraction output folder: <root>/<rendition>/<stem>.md",
+        help="Text Extraction output folder: <root>/pypdf, <root>/ocr/plain and <root>/ocr/figures",
     )
     parser.add_argument(
         "--ground-truth",
@@ -222,8 +222,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(check)
     check.add_argument(
         "--renditions",
-        default=",".join(r.value for r in Rendition),
-        help="Comma-separated: pypdf, ocr (default: both)",
+        default="pypdf,ocr",
+        help="Comma-separated: pypdf, ocr, ocr_figures (default: pypdf,ocr)",
     )
     check.add_argument(
         "--dois",
@@ -287,7 +287,9 @@ def build_parser() -> argparse.ArgumentParser:
     _add_keyword_search_option(pipeline)
     pipeline.add_argument("--source", default=str(REPO_ROOT / "data"), help="Folder with the PDFs")
     pipeline.add_argument(
-        "--renditions", default="ocr", help="Comma-separated: pypdf, ocr (default: ocr)"
+        "--renditions",
+        default="ocr",
+        help="Comma-separated: pypdf, ocr, ocr_figures (default: ocr)",
     )
     pipeline.add_argument(
         "--methods",

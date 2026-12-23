@@ -34,9 +34,11 @@ class ExtractCliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(len(lines), 3)
         self.assertRegex(
-            lines[0], r"^\[1/2\] pypdf written 10\.1002_adfm\.202107862\.pdf \(\d+\.\ds\)$"
+            lines[0], r"^\[1/2\] pypdf +written 10\.1002_adfm\.202107862\.pdf \(\d+\.\ds\)$"
         )
-        self.assertRegex(lines[1], r"^\[2/2\] pypdf written 10\.1039_D3MH02090H\.pdf \(\d+\.\ds\)$")
+        self.assertRegex(
+            lines[1], r"^\[2/2\] pypdf +written 10\.1039_D3MH02090H\.pdf \(\d+\.\ds\)$"
+        )
         report = self.out.resolve() / "_report.json"
         self.assertEqual(lines[2], f"Done: 2 written, 0 skipped, 0 failed. Report: {report}")
         self.assertTrue((self.out / "pypdf" / "10.1039_D3MH02090H.md").is_file())
@@ -47,9 +49,31 @@ class ExtractCliTest(unittest.TestCase):
         _, again, _ = self.run_cli()
         _, overwritten, _ = self.run_cli("--overwrite")
 
-        self.assertEqual(again[0], "[1/2] pypdf skipped 10.1002_adfm.202107862.pdf")
+        self.assertRegex(again[0], r"^\[1/2\] pypdf +skipped 10\.1002_adfm\.202107862\.pdf$")
         self.assertEqual(again[2].split(". Report")[0], "Done: 0 written, 2 skipped, 0 failed")
-        self.assertTrue(re.match(r"\[1/2\] pypdf written ", overwritten[0]))
+        self.assertTrue(re.match(r"\[1/2\] pypdf +written ", overwritten[0]))
+
+    def test_ocr_figures_is_a_method_and_both_stays_pypdf_and_ocr(self):
+        for folder in ("plain", "figures"):
+            (self.out / "ocr" / folder).mkdir(parents=True)
+            for pdf in self.source.iterdir():
+                (self.out / "ocr" / folder / f"{pdf.stem}.md").write_text("done", encoding="utf-8")
+        code, figures, _ = self.run_cli("--method", "ocr_figures")
+        _, both, _ = self.run_cli("--method", "both")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(figures[0], "[1/2] ocr_figures skipped 10.1002_adfm.202107862.pdf")
+        self.assertEqual([line.split()[1] for line in both[:-1]], ["pypdf"] * 2 + ["ocr"] * 2)
+        # The status starts in the same column whatever the method.
+        starts = {re.search("written|skipped", line).start() for line in figures[:-1] + both[:-1]}
+        self.assertEqual(len(starts), 1)
+
+    def test_no_figures_is_an_unknown_argument(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as exit_:
+            extract_cli.main(["--no-figures"])
+        self.assertEqual(exit_.exception.code, 2)
+        self.assertIn("unrecognized arguments: --no-figures", stderr.getvalue())
 
     def test_the_doi_overrides_are_not_read_when_no_doi_is_requested(self):
         broken = self.source.parent / "overrides.yaml"

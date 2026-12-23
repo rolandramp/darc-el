@@ -11,7 +11,7 @@ from analysis import (
     format_trial,
 )
 from analysis.prompt_sets import PromptSetNotFound
-from corpus import RenditionStore
+from corpus import RenditionStore, rendition_file
 from fastapi.testclient import TestClient
 from ground_truth import parse_ground_truth_rows
 from vocabulary import AnalysisMethod, Property, Rendition
@@ -183,6 +183,21 @@ class PromptTrialServiceTest(TrialFixture):
                     rendition=Rendition.PYPDF,
                 )
             )
+
+    def test_trial_reads_the_rendition_with_figures(self):
+        path = rendition_file(self.root, Rendition.OCR_FIGURES, "10.1039_D3MH02090H")
+        path.parent.mkdir(parents=True)
+        block = "<figure-values>\n- S-FeCo: overpotential of 310 mV\n</figure-values>"
+        path.write_text(markdown({1: f"PAGE-2\n\n{block}"}), encoding="utf-8")
+        result = self.service().run(
+            PromptTrialRequest(
+                doi="10.1039/d3mh02090h",
+                property=Property.OVERPOTENTIAL,
+                rendition=Rendition.OCR_FIGURES,
+            )
+        )
+        [value] = result.finding.values
+        self.assertTrue(value.evidence.from_figure)
 
 
 class PromptTrialRouteTest(TrialFixture):

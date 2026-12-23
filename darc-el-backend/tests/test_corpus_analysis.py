@@ -196,12 +196,14 @@ class ReportingMatrixTest(unittest.TestCase):
         self.assertIn("overpotential:prompted:ocr:p", matrix.columns)
         self.assertIn("overpotential:prompted:ocr:p2", matrix.columns)
 
-    def test_labels_name_the_run_whose_texts_held_figure_values(self):
+    def test_labels_tell_ocr_with_figures_apart_by_the_rendition_alone(self):
         outcome = FindingOutcome(doi=A, property=OP, status="analysed", figure_values=True)
-        figures = make_run("f", outcomes=[outcome])
+        figures = make_run("f", rendition=Rendition.OCR_FIGURES, outcomes=[outcome])
         matrix = reporting_matrix([(make_run("p"), []), (figures, [])], [A], set(), set())
-        self.assertIn("overpotential:prompted:ocr", matrix.columns)
-        self.assertIn("overpotential:prompted:ocr:figures", matrix.columns)
+        labels = [name for name in matrix.columns if name.startswith("overpotential:")]
+        self.assertEqual(
+            labels, ["overpotential:prompted:ocr", "overpotential:prompted:ocr_figures"]
+        )
 
     def test_combined_csv_has_every_run_and_the_flags(self):
         rows = read_csv(combined_findings_csv(self.runs, ground_truth={A}, few_shot={B}))

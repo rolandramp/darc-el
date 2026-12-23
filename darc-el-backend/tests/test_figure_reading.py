@@ -535,7 +535,7 @@ class FigureCliTest(FigureFixture):
 
     def test_ocr_reads_no_figures(self):
         _, out, _ = self.run_cli("--method", "ocr")
-        self.assertRegex(out, r"ocr   written 10.1039_D3MH02090H.pdf")
+        self.assertRegex(out, r"ocr +written 10.1039_D3MH02090H.pdf")
         self.assertEqual(set(self.prompts()), {"page"})
 
     def test_figures_only_reads_those_of_existing_renditions(self):

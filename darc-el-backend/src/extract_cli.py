@@ -18,7 +18,12 @@ if str(PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(PACKAGE_ROOT))
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-METHOD_CHOICES = {"pypdf": ["pypdf"], "ocr": ["ocr"], "both": ["pypdf", "ocr"]}
+METHOD_CHOICES = {
+    "pypdf": ["pypdf"],
+    "ocr": ["ocr"],
+    "ocr_figures": ["ocr_figures"],
+    "both": ["pypdf", "ocr"],
+}
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -27,9 +32,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--out",
         default=str(REPO_ROOT / "extracted"),
-        help="Output folder; files go to <out>/<method>/<stem>.md",
+        help="Output folder; files go to <out>/pypdf, <out>/ocr/plain and <out>/ocr/figures",
     )
-    parser.add_argument("--method", choices=sorted(METHOD_CHOICES), default="pypdf")
+    parser.add_argument(
+        "--method",
+        choices=sorted(METHOD_CHOICES),
+        default="pypdf",
+        help="ocr_figures is the ocr text plus the values printed in the figures; a PDF without "
+        "an ocr .md file gets that first. both is pypdf and ocr (default: pypdf)",
+    )
     parser.add_argument(
         "--overwrite", action="store_true", help="Re-extract PDFs that already have a .md file"
     )
@@ -39,9 +50,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--figures-only",
         action="store_true",
-        help="Make the ocr_figures .md files from existing ocr ones instead of extracting text. Files "
-        "already done are skipped, so an interrupted run continues; --method and --overwrite "
-        "are ignored",
+        help="Make the <out>/ocr/figures files from the existing <out>/ocr/plain ones instead of "
+        "extracting text; ones made from an earlier OCR are made again. Files already done are "
+        "skipped, except to retry failed figures, so an interrupted run continues; --method and "
+        "--overwrite are ignored",
     )
     parser.add_argument(
         "--ocr-base-url",
@@ -87,7 +99,7 @@ def describe(outcome: dict) -> str:
     """One progress line after `[done/total]`, from a Text Extraction Outcome."""
     from text_extraction import FigureCounts
 
-    line = f"{outcome['method']:5} {outcome['status']:7} {outcome['source']}"
+    line = f"{outcome['method']:11} {outcome['status']:7} {outcome['source']}"
     if outcome["status"] == "written":
         line += f" ({outcome['duration_s']:.1f}s)"
     if outcome.get("figures"):
@@ -142,7 +154,7 @@ def extract_all(args: argparse.Namespace) -> int:
 
 
 def read_figures(args: argparse.Namespace) -> int:
-    """Read the figures of the existing `ocr` Renditions, printing a line per file."""
+    """Make the `ocr_figures` Renditions from the existing `ocr` ones, printing a line per file."""
     import text_extraction
     from infra.background_operations import PrintingOperation
 

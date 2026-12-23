@@ -173,12 +173,14 @@ class RetrievalCheckTest(unittest.TestCase):
         self.assertEqual(row["found_in_budget"], 2)
         self.assertEqual(self.row(report, "stability")["in_text"], 1)
 
-    def test_both_renditions_by_default(self):
+    def test_pypdf_and_ocr_by_default(self):
         self.write({1: "Only 310 mV here."}, rendition="pypdf")
+        self.write({1: "Only 310 mV here."}, rendition="ocr_figures")
         _, _, _, report = self.check()
 
         self.assertEqual(self.row(report, rendition="pypdf")["in_text"], 1)
         self.assertEqual(self.row(report, rendition="ocr")["in_text"], 2)
+        self.assertEqual({row["rendition"] for row in report["rows"]}, {"pypdf", "ocr"})
 
     def test_the_longest_rendition_name_keeps_the_columns_apart(self):
         pages = {n: "overpotential " * 20 for n in range(1, 10)}

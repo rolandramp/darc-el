@@ -297,8 +297,7 @@ class Pipeline:
         )
         if figures := FigureCounts.total(result.outcomes):
             message += f" Figures: {figures.describe()}."
-        if any(o.method is ExtractionMethod.OCR for o in failed):
-            first = next(o for o in failed if o.method is ExtractionMethod.OCR)
+        if first := next((o for o in failed if o.method.uses_ocr_model), None):
             message += " OCR: " + describe_ocr_unavailable(Exception(first.error or ""))
         return StageReport(
             name="extraction",

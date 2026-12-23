@@ -2,12 +2,11 @@
 
 Runs are grouped by method x Rendition x model x temperature x max_tokens x top_p x
 reasoning_effort x seed x presence_penalty x top_k x use_json_schema x settings (for the
-Retrieval Method: Chunk version values, number of Chunks, embedding model and keyword search) x whether the text of
-any Document held values read from figures. Runs stored before the
-Model Parameters were recorded (max_tokens None) form their own group, with every parameter
-"not recorded". Otherwise a None in a nullable parameter was not sent, so runs stored before
-that parameter existed group with new runs that do not send it. A None use_json_schema is "not
-recorded" and groups with True.
+Retrieval Method: Chunk version values, number of Chunks, embedding model and keyword search).
+Runs stored before the Model Parameters were recorded (max_tokens None) form their own group,
+with every parameter "not recorded". Otherwise a None in a nullable parameter was not sent, so
+runs stored before that parameter existed group with new runs that do not send it. A None
+use_json_schema is "not recorded" and groups with True.
 
 Per run x Property, over the scored Documents (in the run and in the Ground Truth,
 minus few-shot example sources):
@@ -320,13 +319,11 @@ class BenchmarkService:
 
     def latest_run_ids(self) -> list[str]:
         """The newest completed run per method x Rendition x model x temperature x max_tokens
-        x top_p x reasoning_effort x seed x presence_penalty x top_k x use_json_schema x settings
-        x whether any Document had figure values.
+        x top_p x reasoning_effort x seed x presence_penalty x top_k x use_json_schema x settings.
 
         Runs stored before the Model Parameters were recorded (None) form their own group; a
         None in a later nullable parameter is "not sent", whether the run predates it or not.
-        A None use_json_schema (not recorded) counts as on, as in `finding_key`. Runs stored before
-        figure values existed count as without.
+        A None use_json_schema (not recorded) counts as on, as in `finding_key`.
         """
         chosen: dict[tuple[object, ...], str] = {}
         for run in self.store.list_runs():  # newest first
@@ -343,7 +340,6 @@ class BenchmarkService:
                 run.top_k,
                 run.use_json_schema is not False,
                 run.settings,
-                run.figure_documents > 0,
             )
             if run.state == "completed" and group not in chosen:
                 chosen[group] = run.id

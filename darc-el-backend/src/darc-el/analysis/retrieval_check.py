@@ -241,7 +241,7 @@ class RetrievalCheck:
 
     def run(
         self,
-        renditions: Sequence[Rendition] = tuple(Rendition),
+        renditions: Sequence[Rendition],
         dois: Sequence[str] | None = None,
         on_progress: Callable[[CheckedDocument, int, int], None] | None = None,
     ) -> RetrievalCheckReport:
