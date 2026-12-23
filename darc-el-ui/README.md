@@ -122,7 +122,17 @@ There is one page for every Run Scope; there is no separate Corpus page.
   latest** ticks the newest completed run per method × Rendition × model × temperature ×
   max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema ×
   settings (so also per Chunk version) within the filter, as the backend groups them; an unrecorded
-  `use_json_schema` counts as on. Every action needs at least one ticked run:
+  `use_json_schema` counts as on.
+
+  The table is shown in pages of 25 runs (or 10, 50 or all). Ticked runs stay ticked on other
+  pages and every action includes them; the counter and the Delete confirmation say how many
+  those are. A **Columns** menu shows and hides columns, here and on the Benchmark table; the
+  Model Parameters are hidden at first, and here also Chunk version and Not covered. Its button
+  says how many hidden columns differ between the rows, over all pages. The browser remembers the
+  columns and page size, and the tab its page. All of this is JavaScript in the page; without it
+  every run and column is shown. The CSV downloads always hold every column.
+
+  Every action needs at least one ticked run:
   - **Benchmark** (`POST /benchmark`), each row labelled by its method, Rendition, model
     and the same Model Parameters as in the runs table, its Chunk version, settings and the number
     of Documents with figure values, with the metrics and per-Document CSV downloads;
@@ -150,3 +160,14 @@ python manage.py test webapp
 ```
 
 The tests replace the backend with a fake, so no backend needs to run.
+
+They do not run the pages' JavaScript. The paging and Columns menus of the Analysis page have
+browser tests in `browser_tests/`; run them from the repository root after changing those tables
+or their scripts:
+
+```bash
+make test-ui-browser   # .\make.ps1 test-ui-browser on Windows
+```
+
+They start the UI with a fake backend on free ports and drive headless Chrome, and need Node 22 or
+newer, `uv` and Chrome (set `CHROME` to its executable if it is not found), but no npm packages.

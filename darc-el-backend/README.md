@@ -1181,6 +1181,7 @@ From the repository root (`.\make.ps1 <target>` on Windows takes the same target
 | `make lint` / `make lint-fix` | Ruff lint on the backend, the UI and `scripts/` |
 | `make format-check` | `ruff format --check` on the Python files changed since `main` (`CHECK_BASE` picks another ref) |
 | `make test` | The backend (`pytest`), UI (`manage.py test webapp`) and `scripts/tests` suites |
+| `make test-ui-browser` | The paging and Columns menus of the Analysis page, in headless Chrome. Not part of `make check`: it needs Node 22+ and Chrome. Run it after changing those tables or their scripts. |
 | `make hooks` | Once per clone: a pre-commit hook running Ruff lint and format on the staged files, and a commit-msg hook refusing Claude attribution lines |
 | `make test-neo4j` | The backend suite against a fresh throwaway Neo4j, deleted afterwards |
 

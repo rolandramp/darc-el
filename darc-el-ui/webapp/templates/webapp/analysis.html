@@ -157,10 +157,27 @@
     {% if not runs_shown %}
     <p>No Analysis Runs with this Run Scope.</p>
     {% else %}
+    <div class="form-actions table-tools">
+        <span id="runs-pager" class="table-pager" hidden>
+            <label>Runs per page
+                <select autocomplete="off">
+                    <option>10</option>
+                    <option selected>25</option>
+                    <option>50</option>
+                    <option value="all">All</option>
+                </select>
+            </label>
+            <button class="btn btn-small" type="button" data-page-step="-1">Previous</button>
+            <span class="note" aria-live="polite"></span>
+            <button class="btn btn-small" type="button" data-page-step="1">Next</button>
+        </span>
+        <div data-columns-menu="runs"></div>
+    </div>
     <form method="post" id="runs-form">
         {% csrf_token %}
         <div class="table-wrap">
-            <table class="data-table">
+            <table class="data-table" data-columns="runs" data-columns-fixed="Select,Run,Method / Rendition"
+                   data-columns-hidden="Chunk version,Temperature,Max tokens,Top P,Reasoning effort,Seed,Presence penalty,Top K,JSON schema,Not covered">
                 <thead>
                     <tr>
                         <th><span class="sr-only">Select</span></th>
@@ -253,7 +270,9 @@
 {% include "webapp/_confirm_run_delete.html" %}
 {% include "webapp/_document_picker.html" %}
 {% include "webapp/_chunk_version_toggle.html" %}
+{% include "webapp/_remember.html" %}
 {% include "webapp/_runs_table.html" %}
+{% include "webapp/_column_menus.html" %}
 {{ chat_models.parameters|json_script:"chat-model-parameters" }}
 <script>
     // Prefill the Model parameters with the picked chat model's registry values, and record

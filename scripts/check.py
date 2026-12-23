@@ -5,6 +5,7 @@ then lists the failed steps, so one red suite can't hide another (`make lint`,
 `make format-check`, `make test` run parts). make.ps1 has the same targets.
 
     python scripts/check.py [lint] [format] [test-backend] [test-ui] [test-scripts]   (default: all)
+    python scripts/check.py test-ui-browser   (only when named: it needs Node 22+ and Chrome)
 
 `format` checks only the Python files changed since the merge-base with `main`
 (committed or not, untracked included), so older unformatted files don't fail it.
@@ -74,6 +75,11 @@ def test_scripts() -> int:
     )
 
 
+def test_ui_browser() -> int:
+    # Not `node --test`: it runs the file in a child process that Ctrl+C cuts off before it cleans up.
+    return run(["node", "darc-el-ui/browser_tests/analysis_tables.test.mjs"])
+
+
 STEPS = {
     "lint": lint,
     "format": format_check,
@@ -81,14 +87,17 @@ STEPS = {
     "test-ui": test_ui,
     "test-scripts": test_scripts,
 }
+# Run only when named, since not every machine has Node and Chrome.
+OPTIONAL_STEPS = {"test-ui-browser": test_ui_browser}
 
 
 def main(argv: list[str]) -> int:
-    unknown = [name for name in argv if name not in STEPS]
+    steps = {**STEPS, **OPTIONAL_STEPS}
+    unknown = [name for name in argv if name not in steps]
     if unknown:
         print(f"unknown step(s): {', '.join(unknown)}\n\n{__doc__}")
         return 2
-    failed = [name for name in argv or list(STEPS) if STEPS[name]()]
+    failed = [name for name in argv or list(STEPS) if steps[name]()]
     if failed:
         print(f"\ncheck failed: {', '.join(failed)}")
         return 1

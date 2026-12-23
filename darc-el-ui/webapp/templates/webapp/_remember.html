@@ -1,0 +1,13 @@
+<script>
+    // Page choices remembered in the browser: storage is "localStorage" (this browser) or
+    // "sessionStorage" (this tab). Storage can be blocked; reading then gives null and writing
+    // does nothing, so the page works but forgets.
+    const remember = {
+        read(storage, key) {
+            try { return JSON.parse(window[storage].getItem(key)); } catch { return null; }
+        },
+        write(storage, key, value) {
+            try { window[storage].setItem(key, JSON.stringify(value)); } catch { /* not remembered */ }
+        },
+    };
+</script>

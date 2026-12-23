@@ -1,0 +1,94 @@
+<script>
+    // A "Columns" menu for each table[data-columns], put in the [data-columns-menu] element of the
+    // same name. A column is known by its header text: data-columns-fixed names the ones that
+    // cannot be hidden, data-columns-hidden the ones hidden at first. Columns switched from that
+    // default are remembered in this browser. Without this script every column is shown.
+    (function () {
+        document.querySelectorAll("table[data-columns]").forEach((table) => {
+            const name = table.dataset.columns;
+            const slot = document.querySelector(`[data-columns-menu="${name}"]`);
+            if (!slot) return;
+            const key = `darc-el.${name}.columns`;
+            const openKey = `${key}-open`;
+            const fixed = table.dataset.columnsFixed.split(",");
+            const hiddenAtFirst = table.dataset.columnsHidden.split(",");
+            const rows = Array.from(table.tBodies[0].rows);
+            let switched = {}; // column -> shown
+            // What this browser remembers now: another tab may have switched columns since.
+            const recall = () => { switched = remember.read("localStorage", key) || switched; };
+
+            const menu = document.createElement("details");
+            menu.className = "column-menu";
+            const summary = document.createElement("summary");
+            summary.className = "btn btn-small";
+            const list = document.createElement("div");
+            list.className = "column-list";
+            menu.append(summary, list);
+
+            const columns = Array.from(table.tHead.rows[0].cells)
+                .map((header) => ({ header, name: header.textContent.trim() }))
+                .filter((column) => !fixed.includes(column.name));
+            columns.forEach((column) => {
+                const index = column.header.cellIndex;
+                column.cells = [column.header, ...rows.map((row) => row.cells[index])];
+                // Over every row, also those on other pages.
+                column.differs = new Set(rows.map((row) => row.cells[index].textContent.trim())).size > 1;
+                column.box = document.createElement("input");
+                column.box.type = "checkbox";
+                column.box.value = column.name;
+                column.mark = document.createElement("span");
+                column.mark.className = "status-badge status-warn";
+                column.mark.textContent = "differs";
+                const label = document.createElement("label");
+                label.append(column.box, ` ${column.name} `, column.mark);
+                list.append(label);
+                column.box.addEventListener("change", () => {
+                    recall();
+                    switched[column.name] = column.box.checked;
+                    remember.write("localStorage", key, switched);
+                    update();
+                });
+            });
+
+            const reset = document.createElement("button");
+            reset.type = "button";
+            reset.className = "btn btn-small";
+            reset.textContent = "Reset to default";
+            reset.addEventListener("click", () => {
+                switched = {};
+                remember.write("localStorage", key, switched);
+                update();
+            });
+            list.append(reset);
+
+            function update() {
+                let differing = 0;
+                columns.forEach((column) => {
+                    const shown = switched[column.name] ?? !hiddenAtFirst.includes(column.name);
+                    column.box.checked = shown;
+                    column.cells.forEach((cell) => { cell.hidden = !shown; });
+                    column.mark.hidden = shown || !column.differs;
+                    if (!column.mark.hidden) differing += 1;
+                });
+                summary.textContent = differing
+                    ? `Columns (${differing} hidden ${differing === 1 ? "differs" : "differ"})`
+                    : "Columns";
+                summary.title = differing
+                    ? "Some rows differ in columns that are hidden; the menu marks them" : "";
+            }
+
+            // The page reloads itself while work runs; an open menu stays open.
+            menu.open = remember.read("sessionStorage", openKey) === true;
+            menu.addEventListener("toggle", () => remember.write("sessionStorage", openKey, menu.open));
+            const refresh = () => {
+                recall();
+                update();
+            };
+            // Going back to this page, the browser restores the boxes after this script has run,
+            // or shows the page as it was left.
+            window.addEventListener("pageshow", refresh);
+            refresh();
+            slot.append(menu);
+        });
+    })();
+</script>

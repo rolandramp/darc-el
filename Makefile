@@ -4,7 +4,7 @@ UI_SERVICE ?= darc-el-ui
 PYTHON ?= python
 LANGFUSE_SERVICES = langfuse-web langfuse-worker langfuse-postgres langfuse-clickhouse langfuse-redis langfuse-minio
 
-.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix format-check test check hooks neo4j-test-up test-neo4j test-stack-up test-stack-down clean
+.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix format-check test test-ui-browser check hooks neo4j-test-up test-neo4j test-stack-up test-stack-down clean
 
 help:
 	@echo "Available targets:"
@@ -43,6 +43,7 @@ help:
 	@echo "  make lint-fix      - Run Ruff with auto-fixes"
 	@echo "  make format-check  - Ruff format --check on the Python files changed since main"
 	@echo "  make test          - Run the backend, UI and scripts test suites"
+	@echo "  make test-ui-browser - Analysis tables in headless Chrome (needs Node 22+ and Chrome; not in check)"
 	@echo "  make check         - lint + format-check + test: run before pushing"
 	@echo "  make hooks         - Install the git hooks (Ruff on staged files, no Claude attribution)"
 	@echo "  make neo4j-test-up - Start a throwaway Neo4j (compose project darc-el-test) for tests"
@@ -152,6 +153,9 @@ format-check:
 
 test:
 	$(PYTHON) scripts/check.py test-backend test-ui test-scripts
+
+test-ui-browser:
+	$(PYTHON) scripts/check.py test-ui-browser
 
 check:
 	$(PYTHON) scripts/check.py

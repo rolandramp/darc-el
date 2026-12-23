@@ -2202,6 +2202,42 @@ class RunsTableTest(SimpleTestCase):
             g2,
         )
 
+    def test_the_column_menus_name_headers_of_their_tables(self):
+        """The Columns menus find columns by header text, so a renamed header must be renamed
+        there too, or it would silently stay shown (or could be hidden)."""
+        run = scoped_run("g1", "ground_truth")
+        routes = {
+            ("GET", "/analysis/runs"): (200, {"runs": [run], "count": 1}),
+            ("POST", "/benchmark"): (200, REPORT),
+        }
+        with patch.object(analysis_views.httpx, "Client", FakeBackend(routes, [])):
+            html = self.client.post(
+                reverse("analysis"), {"action": "benchmark", "run_ids": ["g1"]}
+            ).content.decode()
+        tables = {
+            name: (attributes, re.findall(r"<th[^>]*>(?:<span[^>]*>)?([^<]+)", head))
+            for attributes, name, head in re.findall(
+                r'<table([^>]*data-columns="(\w+)"[^>]*)>(.*?)</thead>', html, re.DOTALL
+            )
+        }
+        self.assertEqual(set(tables), {"runs", "benchmark"})
+        expected = {
+            "runs": (
+                {"Select", "Run", "Method / Rendition"},
+                {*PARAMETER_HEADERS, "Chunk version", "Not covered"},
+            ),
+            "benchmark": ({"Method / Rendition", "Property"}, set(PARAMETER_HEADERS)),
+        }
+        for name, (attributes, headers) in tables.items():
+            with self.subTest(table=name):
+                fixed, hidden = (
+                    set(re.search(rf'data-columns-{kind}="([^"]*)"', attributes)[1].split(","))
+                    for kind in ("fixed", "hidden")
+                )
+                self.assertEqual((fixed, hidden), expected[name])
+                self.assertLessEqual(fixed | hidden, set(headers))
+                self.assertIn(f'data-columns-menu="{name}"', html)
+
     def test_latest_is_per_temperature_and_max_tokens_too(self):
         runs = [
             scoped_run(

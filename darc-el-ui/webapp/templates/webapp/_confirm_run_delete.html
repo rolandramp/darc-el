@@ -1,11 +1,17 @@
 <script>
-    // Confirm "Delete selected runs" with the number of runs ticked in the button's form.
+    const tickedRuns = (form) => Array.from(form.querySelectorAll('input[name="run_ids"]:checked'));
+    const tickedOnOtherPages = (form) =>
+        tickedRuns(form).filter((box) => box.closest("tr").hidden).length;
+
+    // Confirm "Delete selected runs" with the number of runs ticked in the button's form,
+    // and how many of them are on other pages of the runs table.
     function confirmRunDelete(form) {
-        const count = form.querySelectorAll('input[name="run_ids"]:checked').length;
+        const count = tickedRuns(form).length;
+        const elsewhere = tickedOnOtherPages(form);
         if (count === 0) {
             alert("Select the Analysis Runs to delete first.");
             return false;
         }
-        return confirm("Delete " + count + " Analysis Run(s)? Their Property Findings that no other run includes are removed as well.");
+        return confirm("Delete " + count + " Analysis Run(s)?" + (elsewhere ? " " + elsewhere + " of them on other pages." : "") + " Their Property Findings that no other run includes are removed as well.");
     }
 </script>
