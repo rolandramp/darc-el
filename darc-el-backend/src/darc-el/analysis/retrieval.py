@@ -1,8 +1,8 @@
 """Retrieval Method: prompts over the Chunks retrieved for each Property.
 
 The Prompt Set's retrieval queries are embedded and matched against the Document's
-Chunks of one Rendition; the best `top_k` Chunks, in reading order and labelled with
-their page, go to the model in a single call.
+Chunks of one Rendition and Chunk version, on request also by keyword; the best `top_k` Chunks,
+in reading order and labelled with their page, go to the model in a single call.
 """
 
 from __future__ import annotations
@@ -10,26 +10,58 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from corpus import RenditionStore
-from indexing import ChunkStore, RenditionIndexService, RetrievedChunk
+from corpus import RenditionStore, SourceText
+from indexing import ChunkSet, ChunkStore, ChunkVersion, RenditionIndexService, RetrievedChunk
 from vocabulary import Rendition
 
 from .asker import PropertyAsker
 from .prompt_sets import PromptSet
 from .prompted import MethodResult, answer_to_finding
+from .retrieval_options import KEYWORD_REVISION, with_keywords
 
 DEFAULT_TOP_K = 8
 
 
-def retrieval_settings(embedding_model: str, top_k: int = DEFAULT_TOP_K) -> str:
-    """Everything besides model and Prompt Set that changes what Retrieval finds."""
-    from indexing import CHUNK_OVERLAP, CHUNK_SIZE
-
-    return f"top_k={top_k};chunks={CHUNK_SIZE}/{CHUNK_OVERLAP};embedding={embedding_model}"
+def retrieval_settings(
+    embedding_model: str,
+    version: ChunkVersion,
+    top_k: int = DEFAULT_TOP_K,
+    keyword_search: bool = False,
+) -> str:
+    """Everything besides model and Prompt Set that changes what Retrieval finds. Keyword search
+    adds to it only when it is on, so that Findings made without it stay reusable."""
+    settings = f"top_k={top_k};chunks={version.settings};embedding={embedding_model}"
+    if keyword_search:
+        settings += f";keyword_search=on;keyword_search_revision={KEYWORD_REVISION}"
+    return settings
 
 
 def passage(chunks: list[RetrievedChunk]) -> str:
     return "\n\n".join(f"[page {c.page}]\n{c.text}" for c in chunks)
+
+
+def query_vectors(embedder: Any, prompt_set: PromptSet) -> list[list[float]]:
+    """The Prompt Set's retrieval queries, embedded."""
+    if not prompt_set.retrieval_queries:
+        raise ValueError(f"Prompt Set {prompt_set.property.value} has no retrieval_queries")
+    return [embedder.embed_query(query) for query in prompt_set.retrieval_queries]
+
+
+def rank_chunks(
+    chunks: ChunkStore,
+    doi: str,
+    rendition: Rendition,
+    chunk_set: ChunkSet,
+    vectors: list[list[float]],
+    top_k: int,
+) -> list[RetrievedChunk]:
+    """The top_k Chunks of the set, best first, each scored by the query it matches best."""
+    best: dict[int, RetrievedChunk] = {}
+    for vector in vectors:
+        for chunk in chunks.search(doi, rendition, chunk_set, vector, top_k):
+            if chunk.index not in best or chunk.score > best[chunk.index].score:
+                best[chunk.index] = chunk
+    return sorted(best.values(), key=lambda c: c.score, reverse=True)[:top_k]
 
 
 class RetrievalMethod:
@@ -39,33 +71,43 @@ class RetrievalMethod:
         embedder: Any,
         chunks: ChunkStore,
         renditions: RenditionStore,
+        version: ChunkVersion,
         indexer: RenditionIndexService | None = None,
         top_k: int = DEFAULT_TOP_K,
+        keyword_search: bool = False,
     ) -> None:
         self.asker = asker
-        self.embedder = embedder  # EmbeddingService or anything with embed_query()
+        self.embedder = embedder  # EmbeddingService or anything with embed_query() and model_name
         self.chunks = chunks
         self.renditions = renditions
+        self.chunk_set = ChunkSet(version=version, embedding_model=embedder.model_name)
         self.indexer = indexer
         self.top_k = top_k
+        self.keyword_search = keyword_search
+
+    def source_text(self, doi: str, rendition: Rendition) -> SourceText:
+        """The text the Chunks that `find` searches were cut from: an older one than the
+        Rendition's when they are Stale. Creates a missing Chunk set first; FileNotFoundError
+        when that fails."""
+        self._ensure_indexed(doi, rendition)
+        return self.chunks.source_text(doi, rendition, self.chunk_set)
 
     def retrieve(
         self, doi: str, rendition: Rendition, prompt_set: PromptSet
     ) -> list[RetrievedChunk]:
-        if not prompt_set.retrieval_queries:
-            raise ValueError(f"Prompt Set {prompt_set.property.value} has no retrieval_queries")
         self._ensure_indexed(doi, rendition)
-        best: dict[int, RetrievedChunk] = {}
-        for query in prompt_set.retrieval_queries:
-            vector = self.embedder.embed_query(query)
-            for chunk in self.chunks.search(doi, rendition, vector, self.top_k):
-                if chunk.index not in best or chunk.score > best[chunk.index].score:
-                    best[chunk.index] = chunk
-        top = sorted(best.values(), key=lambda c: c.score, reverse=True)[: self.top_k]
-        return sorted(top, key=lambda c: c.index)  # reading order
+        vectors = query_vectors(self.embedder, prompt_set)
+        limit = self.top_k
+        if self.keyword_search:  # it ranks every Chunk again, not only the closest ones
+            limit = self.chunks.count(doi, rendition, self.chunk_set)
+        ranked = rank_chunks(self.chunks, doi, rendition, self.chunk_set, vectors, limit)
+        if self.keyword_search:
+            ranked = with_keywords(ranked, prompt_set.retrieval_queries)
+        return sorted(ranked[: self.top_k], key=lambda c: c.index)  # reading order
 
     def _ensure_indexed(self, doi: str, rendition: Rendition) -> None:
-        if self.chunks.count(doi, rendition):
+        """Create a missing Chunk set. An existing one is used as it is, also a Stale one."""
+        if self.chunks.count(doi, rendition, self.chunk_set):
             return
         if self.indexer is None:
             raise FileNotFoundError(f"{doi} has no {rendition.value} Chunks: index it first")

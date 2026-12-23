@@ -19,7 +19,9 @@
     <div class="kv-list">
         <div class="kv-item"><span class="kv-key">Method / Rendition</span><span class="kv-value">{{ run.method }}/{{ run.rendition }}</span></div>
         <div class="kv-item"><span class="kv-key">Model</span><span class="kv-value">{{ run.model }}</span></div>
+        <div class="kv-item"><span class="kv-key">Chunk version</span><span class="kv-value chunk-version">{% include "webapp/_run_chunk_version.html" %}</span></div>
         <div class="kv-item"><span class="kv-key">Settings</span><span class="kv-value">{{ run.settings|default:"-" }}</span></div>
+        <div class="kv-item"><span class="kv-key">Documents with figure values</span><span class="kv-value">{{ run.figure_documents|default:"none" }}</span></div>
         <div class="kv-item"><span class="kv-key">State</span><span class="kv-value">{{ run.state }} · {{ run.message|default:"" }}</span></div>
         <div class="kv-item"><span class="kv-key">Started / finished</span><span class="kv-value">{{ run.started_at|slice:":19" }} / {{ run.finished_at|slice:":19"|default:"-" }}</span></div>
         <div class="kv-item"><span class="kv-key">Prompt Sets</span><span class="kv-value">{% for prop, version in run.prompt_versions.items %}{{ prop }} {{ version }}{% if not forloop.last %} · {% endif %}{% endfor %}</span></div>
@@ -48,7 +50,7 @@
         · <a href="?property={{ key }}" class="{% if property_filter == key %}active{% endif %}">{{ label }}</a>
         {% endfor %}
     </p>
-    <p class="note">✓ the evidence quote was found word for word in the paper; ✗ it was not (the value may be invented or the quote paraphrased).</p>
+    <p class="note">✓ the evidence quote was found word for word in the paper; ✗ it was not (the value may be invented or the quote paraphrased). “From figure”: it was found only among the values a model read from a figure.</p>
     {% if findings %}
     <div class="table-wrap">
         <table class="data-table">
@@ -70,6 +72,7 @@
                                 <span class="{% if value.evidence.verified %}success{% else %}error{% endif %}">{% if value.evidence.verified %}✓{% else %}✗{% endif %}</span>
                                 {% if value.evidence.page %}p{{ value.evidence.page }}{% endif %}
                                 “{{ value.evidence.quote }}”
+                                {% if value.evidence.from_figure %}<span class="status-badge status-warn" title="Found only among the values read from a figure">from figure</span>{% endif %}
                             </blockquote>
                         </div>
                         {% endfor %}
@@ -80,6 +83,7 @@
                                 <span class="{% if finding.statement.evidence.verified %}success{% else %}error{% endif %}">{% if finding.statement.evidence.verified %}✓{% else %}✗{% endif %}</span>
                                 {% if finding.statement.evidence.page %}p{{ finding.statement.evidence.page }}{% endif %}
                                 “{{ finding.statement.evidence.quote }}”
+                                {% if finding.statement.evidence.from_figure %}<span class="status-badge status-warn" title="Found only among the values read from a figure">from figure</span>{% endif %}
                             </blockquote>
                         </div>
                         {% endif %}

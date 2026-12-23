@@ -74,9 +74,11 @@
             <fieldset class="check-group">
                 <legend>Options</legend>
                 <label><input type="checkbox" name="benchmark" checked> Benchmark at the end (Ground Truth Documents only)</label>
+                <label><input type="checkbox" name="skip_figures"> Don't read the values printed in figures (OCR)</label>
                 <label><input type="checkbox" name="overwrite_extraction"> Re-extract Markdown</label>
                 <label><input type="checkbox" name="overwrite_index"> Re-index Chunks</label>
                 <label><input type="checkbox" name="overwrite_findings"> Ask again (ignore stored Findings)</label>
+                <p class="note">A changed text is asked about anyway, in new Findings; by the Retrieval Method only once its Chunks are indexed again. Asking again replaces the stored Finding with the same inputs, also in the older runs that include it.</p>
             </fieldset>
         </div>
         <fieldset class="check-group" id="document-picker">
@@ -123,6 +125,13 @@
         <p>
             {% include "webapp/_chat_model_select.html" %}
         </p>
+        <p data-retrieval-only>
+            {% include "webapp/_chunk_version_select.html" with id="chunking" %}
+            <span class="note">For Indexing and the Retrieval Method. The index badges above are for the default version.</span>
+        </p>
+        <p data-retrieval-only>
+            {% include "webapp/_keyword_search.html" %}
+        </p>
         {% include "webapp/_parameter_overrides.html" with id="chat-parameters" fields=chat_models.fields note="Prefilled from the chat model's registry values; only the values you change are sent, for every run the pipeline starts. Not sent: the request leaves the value out and the Provider's default applies." %}
         <button class="btn" type="submit" id="start-pipeline" {% if running %}disabled title="Something is already running"{% endif %}>Start pipeline</button>
     </form>
@@ -144,7 +153,7 @@
     </nav>
     <p class="form-actions">
         <a class="btn btn-link" id="select-latest" href="?scope={{ scope_filter }}&amp;select=latest">Select latest</a>
-        <span class="note">Ticks the newest completed run per method × Rendition × model × temperature × max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema among the shown runs.</span>
+        <span class="note">Ticks the newest completed run per method × Rendition × model × temperature × max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema × settings × whether any Document had figure values among the shown runs.</span>
     </p>
     {% if not runs_shown %}
     <p>No Analysis Runs with this Run Scope.</p>
@@ -158,6 +167,7 @@
                         <th><span class="sr-only">Select</span></th>
                         <th>Run</th>
                         <th>Method / Rendition</th>
+                        <th title="Retrieval Method only">Chunk version</th>
                         <th>Scope</th>
                         <th>Model</th>
                         <th>Temperature</th>
@@ -175,7 +185,7 @@
                         <th>Analysed / reused / failed</th>
                         <th>Findings CSV</th>
                         {% if show_langfuse %}<th>Langfuse</th>{% endif %}
-                        <th title="The newest completed run per method × Rendition × model × temperature × max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema among the shown runs">Latest</th>
+                        <th title="The newest completed run per method × Rendition × model × temperature × max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema × settings × whether any Document had figure values among the shown runs">Latest</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -184,6 +194,7 @@
                         <td><input type="checkbox" name="run_ids" value="{{ run.id }}"{% if run.ticked %} checked{% endif %} aria-label="Select run {{ run.id }}"></td>
                         <td><a href="{% url 'analysis_run' run.id %}">{{ run.id }}</a></td>
                         <td>{{ run.method }}/{{ run.rendition }}</td>
+                        <td class="chunk-version">{% include "webapp/_run_chunk_version.html" %}</td>
                         <td>{{ run.scope|default:"-" }}</td>
                         <td class="wrap">{{ run.model }}</td>
                         {% include "webapp/_parameter_cells.html" with row=run %}
@@ -242,6 +253,7 @@
 {% endif %}
 {% include "webapp/_confirm_run_delete.html" %}
 {% include "webapp/_document_picker.html" %}
+{% include "webapp/_chunk_version_toggle.html" %}
 {% include "webapp/_runs_table.html" %}
 {{ chat_models.parameters|json_script:"chat-model-parameters" }}
 <script>

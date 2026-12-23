@@ -50,7 +50,7 @@ def _workspace(request: Request) -> AbstractContextManager[Any]:
     ),
     response_description="Finding, expected Ground Truth values and per-page answers.",
     responses={
-        400: {"description": "Invalid Prompt Set."},
+        400: {"description": "Invalid Prompt Set or unknown Chunk version."},
         404: {
             "description": "No Markdown Rendition of that kind, no Prompt Set, "
             "or no version with that number."
@@ -403,12 +403,14 @@ async def upload_prompt_set(
         "provider's default applies). `max_tokens` defaults to the registry value when missing or "
         "null. Runs with different seeds don't share Findings, so a new `seed` repeats a run; "
         "identical output for the same seed is not promised. `use_json_schema` and "
-        "`request_timeout` are set only in the registry. "
+        "`request_timeout` are set only in the registry. `chunking` names the Chunk version the "
+        "Retrieval Method searches, indexing Documents that have no Chunks of it yet. "
+        "`keyword_search` makes it rank the Chunks by keyword as well. "
         "Poll GET /analysis/status for progress."
     ),
     response_description="The planned run.",
     responses={
-        400: {"description": "No Documents, or invalid Prompt Set."},
+        400: {"description": "No Documents, invalid Prompt Set or unknown Chunk version."},
         404: {"description": "A Property has no Prompt Set."},
         409: {"description": "An Analysis Run or another job is running."},
         502: {

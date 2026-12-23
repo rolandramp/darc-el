@@ -1,3 +1,4 @@
+import io
 import tempfile
 import time
 import unittest
@@ -5,9 +6,23 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import workspace
-from corpus import CorpusService, DuplicateDocument, RenditionStore, UploadRejected, fingerprint
+from corpus import (
+    CorpusService,
+    DuplicateDocument,
+    RenditionStore,
+    SourceText,
+    UploadRejected,
+    fingerprint,
+)
 from fastapi.testclient import TestClient
-from indexing import IndexRecord, InMemoryChunkStore, RenditionChunk, RenditionIndexService
+from indexing import (
+    ChunkSet,
+    IndexRecord,
+    InMemoryChunkStore,
+    RenditionChunk,
+    RenditionIndexService,
+)
+from pypdf import PdfWriter
 from text_extraction import (
     BatchExtractionReport,
     ExtractionMethod,
@@ -21,12 +36,22 @@ from vocabulary import Rendition
 from workspace import Neo4jStorage
 
 import main
-from tests.fakes import FixedChunkRecords, InMemoryTextExtractionOutcomes, markdown
+from tests.fakes import (
+    WINDOW,
+    WINDOW_SET,
+    FixedChunkRecords,
+    InMemoryTextExtractionOutcomes,
+    markdown,
+)
 from tests.paths import REPO_ROOT
 
 PDF = b"%PDF-1.7\n%fake\n"
 DOI_A = "10.1002/adfm.202107862"
 DOI_B = "10.1039/d3mh02090h"
+OTHER_SET = ChunkSet(
+    version=WINDOW.model_copy(update={"name": "larger", "size": 2000}),
+    embedding_model="fake-embed",
+)
 
 
 def outcome(source, method, status, error=None):
@@ -40,6 +65,8 @@ def report(*outcomes):
 
 
 class FakeEmbedder:
+    model_name = "fake-embed"
+
     def __init__(self, fail=False):
         self.fail = fail
 
@@ -70,6 +97,7 @@ class CorpusFixture(unittest.TestCase):
             ground_truth_dois=[DOI_B],
             outcomes=outcomes if outcomes is not None else TextExtractionOutcomes(self.extracted),
             chunk_records=lambda: chunks,
+            default_chunk_set_id=lambda: WINDOW_SET.id,
         )
 
     def write_rendition(self, stem, rendition, pages=None):
@@ -145,13 +173,13 @@ class ListDocumentsTest(CorpusFixture):
         path = self.write_rendition("10.1002_adfm.202107862", "ocr")
         self.write_rendition("10.1002_adfm.202107862", "pypdf")
         states = {
-            (DOI_A, Rendition.OCR): IndexRecord(
+            (DOI_A, Rendition.OCR, WINDOW_SET.id): IndexRecord(
                 status="indexed", chunk_count=3, source_hash=fingerprint(path)
             ),
-            (DOI_A, Rendition.PYPDF): IndexRecord(
+            (DOI_A, Rendition.PYPDF, WINDOW_SET.id): IndexRecord(
                 status="indexed", chunk_count=3, source_hash="older version"
             ),
-            (DOI_B, Rendition.OCR): IndexRecord(status="failed", error="embed down"),
+            (DOI_B, Rendition.OCR, WINDOW_SET.id): IndexRecord(status="failed", error="embed down"),
         }
         documents = self.documents(states)
         self.assertEqual(documents[DOI_A].renditions["ocr"].indexing.state, "indexed")
@@ -159,8 +187,44 @@ class ListDocumentsTest(CorpusFixture):
         self.assertEqual(documents[DOI_B].renditions["ocr"].indexing.state, "failed")
         self.assertEqual(documents[DOI_B].renditions["pypdf"].indexing.state, "not_indexed")
 
+    def test_each_chunk_set_has_its_own_state(self):
+        path = self.write_rendition("10.1002_adfm.202107862", "ocr")
+        states = {
+            (DOI_A, Rendition.OCR, WINDOW_SET.id): IndexRecord(
+                status="indexed", chunk_count=3, source_hash=fingerprint(path)
+            ),
+            (DOI_A, Rendition.OCR, OTHER_SET.id): IndexRecord(
+                status="indexed",
+                chunk_count=2,
+                source_hash="older version",
+                chunk_version="larger",
+                chunk_values={"size": 2000},
+                embedding_model="fake-embed",
+            ),
+        }
+        documents = self.documents(states)
+        ocr = documents[DOI_A].renditions["ocr"]
+        self.assertEqual((ocr.indexing.state, ocr.indexing.chunk_count), ("indexed", 3))
+        self.assertEqual(
+            [other.model_dump(exclude={"indexed_at", "error"}) for other in ocr.other_chunk_sets],
+            [
+                {
+                    "chunk_set": OTHER_SET.id,
+                    "chunk_version": "larger",
+                    "chunk_values": {"size": 2000},
+                    "embedding_model": "fake-embed",
+                    "state": "stale",
+                    "chunk_count": 2,
+                }
+            ],
+        )
+        self.assertEqual(documents[DOI_A].renditions["pypdf"].other_chunk_sets, [])
+        self.assertEqual(documents[DOI_B].renditions["ocr"].other_chunk_sets, [])
+
     def test_chunks_without_their_rendition_are_stale(self):
-        states = {(DOI_A, Rendition.OCR): IndexRecord(status="indexed", chunk_count=2)}
+        states = {
+            (DOI_A, Rendition.OCR, WINDOW_SET.id): IndexRecord(status="indexed", chunk_count=2)
+        }
         self.assertEqual(self.documents(states)[DOI_A].renditions["ocr"].indexing.state, "stale")
 
     def test_indexing_is_unknown_when_the_chunk_store_cannot_be_reached(self):
@@ -180,10 +244,58 @@ class ListDocumentsTest(CorpusFixture):
             self.extracted,
             outcomes=InMemoryTextExtractionOutcomes(),
             chunk_records=unreachable,
+            default_chunk_set_id=lambda: WINDOW_SET.id,
         )
         listing = corpus.list_documents()
         self.assertEqual(listing.index_error, "Neo4j password missing")
         self.assertEqual(listing.documents[0].renditions["pypdf"].indexing.state, "unknown")
+
+
+class PossiblyIncompleteTest(CorpusFixture):
+    def flags(self):
+        return {doi: d.possibly_incomplete for doi, d in self.documents().items()}
+
+    def store_pdf(self, pages):
+        """Upload DOI_A as a real PDF with this many pages."""
+        writer = PdfWriter()
+        for _ in range(pages):
+            writer.add_blank_page(width=100, height=100)
+        buffer = io.BytesIO()
+        writer.write(buffer)
+        _, path = self.corpus.store_upload("10.1002_adfm.202107862.pdf", buffer.getvalue())
+        return path
+
+    def extract(self, pdf):
+        MarkdownExtractionService().extract_files([pdf], self.extracted, [ExtractionMethod.PYPDF])
+
+    def test_a_one_page_pdf_is_flagged_until_it_is_replaced_and_extracted(self):
+        self.corpus.delete(DOI_A)
+        self.extract(self.store_pdf(pages=1))
+        self.assertIs(self.flags()[DOI_A], True)
+
+        self.corpus.delete(DOI_A)
+        full = self.store_pdf(pages=2)
+        self.assertIsNone(self.flags()[DOI_A])
+        self.extract(full)
+        self.assertIs(self.flags()[DOI_A], False)
+
+    def test_unknown_without_a_page_count(self):
+        # One page of text, but the frontmatter doesn't say how many the PDF has.
+        self.write_rendition("10.1002_adfm.202107862", "ocr")
+        self.assertEqual(self.flags(), {DOI_A: None, DOI_B: None})
+
+    def test_a_rendition_of_the_full_pdf_outweighs_one_left_from_the_one_page_pdf(self):
+        for rendition, count in (("pypdf", 12), ("ocr", 1)):
+            path = self.write_rendition("10.1002_adfm.202107862", rendition)
+            text = path.read_text(encoding="utf-8")
+            path.write_text(
+                text.replace("---\n", f"---\npage_count: {count}\n", 1), encoding="utf-8"
+            )
+        self.assertIs(self.flags()[DOI_A], False)
+
+    def test_a_page_count_in_the_text_is_not_the_pdfs(self):
+        self.write_rendition("10.1002_adfm.202107862", "ocr", {1: "page_count: 1"})
+        self.assertIsNone(self.flags()[DOI_A])
 
 
 class IndexOutcomeTest(CorpusFixture):
@@ -194,7 +306,7 @@ class IndexOutcomeTest(CorpusFixture):
         self.renditions = RenditionStore(root=self.extracted)
 
     def test_indexing_records_the_rendition_fingerprint_and_a_rewrite_makes_it_stale(self):
-        RenditionIndexService(self.renditions, FakeEmbedder(), self.chunks).index(
+        RenditionIndexService(self.renditions, FakeEmbedder(), self.chunks, WINDOW).index(
             DOI_A, Rendition.OCR
         )
         self.assertEqual(
@@ -209,7 +321,7 @@ class IndexOutcomeTest(CorpusFixture):
 
     def test_failure_is_recorded(self):
         outcome = RenditionIndexService(
-            self.renditions, FakeEmbedder(fail=True), self.chunks
+            self.renditions, FakeEmbedder(fail=True), self.chunks, WINDOW
         ).index(DOI_A, Rendition.OCR)
         self.assertEqual(outcome.status, "failed")
         indexing = self.documents(self.chunks.index_states())[DOI_A].renditions["ocr"].indexing
@@ -217,7 +329,7 @@ class IndexOutcomeTest(CorpusFixture):
         self.assertIn("embed server down", indexing.error)
 
     def test_delete_document_drops_chunks_and_outcomes(self):
-        RenditionIndexService(self.renditions, FakeEmbedder(), self.chunks).index(
+        RenditionIndexService(self.renditions, FakeEmbedder(), self.chunks, WINDOW).index(
             DOI_A, Rendition.OCR
         )
         self.assertGreater(self.chunks.delete_document(DOI_A), 0)
@@ -271,8 +383,10 @@ class DeleteTest(CorpusFixture):
                 )
                 for i in range(count)
             ]
-            self.chunks.replace(doi, "f.pdf", rendition, chunks)
-            self.chunks.record_index(doi, "f.pdf", rendition, "indexed", chunk_count=count)
+            self.chunks.replace(doi, "f.pdf", rendition, WINDOW_SET, chunks, SourceText())
+            self.chunks.record_index(
+                doi, "f.pdf", rendition, WINDOW_SET, "indexed", chunk_count=count
+            )
         self.outcomes = InMemoryTextExtractionOutcomes(
             outcome("10.1002_adfm.202107862.pdf", ExtractionMethod.OCR, "failed", "x"),
             outcome("10.1002_adfm.202107862.pdf", ExtractionMethod.PYPDF, "written"),
@@ -297,7 +411,7 @@ class DeleteTest(CorpusFixture):
         self.assertNotIn(DOI_A, self.corpus.pdfs())
         self.assertEqual(list(self.extracted.glob("*/10.1002_adfm.202107862.md")), [])
         self.assertEqual(list(self.outcomes.last()), [("10.1039_D3MH02090H.pdf", "ocr")])
-        self.assertEqual(set(self.chunks.index_states()), {(DOI_B, Rendition.OCR)})
+        self.assertEqual(set(self.chunks.index_states()), {(DOI_B, Rendition.OCR, WINDOW_SET.id)})
 
     def test_forgets_outcomes_in_the_text_extraction_outcomes_file(self):
         MarkdownExtractionService.write_report(
@@ -347,6 +461,7 @@ class DocumentRoutesTest(CorpusFixture):
                     "EXTRACTION_OUTPUT_ROOT": str(self.extracted),
                     "DOI_OVERRIDES_PATH": str(self.source / "none.yaml"),
                     "GROUND_TRUTH_PATH": str(self.source / "none.xlsx"),
+                    "CHUNKING_PATH": str(REPO_ROOT / "config" / "chunking.yaml"),
                 },
             ),
             patch("main.load_dotenv"),

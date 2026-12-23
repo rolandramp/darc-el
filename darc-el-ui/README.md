@@ -65,7 +65,12 @@ for one Document or for every Document that needs it, and deletes Documents
 `request_timeout`) is prefilled from the default OCR model (`GET /llm/registry`); only the values
 changed from the prefill are sent with an OCR Text Extraction. They belong to the "Extract OCR"
 form; a little JavaScript copies them into a single Document's OCR Extract, which without it
-uses the registry values. Re-extracting, re-indexing and deleting ask for confirmation.
+uses the registry values. The same goes for the box that leaves figures unread. **Read figures**
+(`POST /extract/figures`, for one Document or all that need it, with Cancel) adds the values printed in
+figures to existing OCR Renditions; each shows how many it has. Re-extracting, re-indexing and deleting ask for confirmation.
+A **Chunk version** select (`GET /chunk-versions`, kept in `?chunking=`) picks the version that
+Indexing uses; the Indexing states, the counts and "Index … that need it" are about that version.
+Each Rendition also lists every Chunk set it has, with its state and Chunk count.
 Its Ground Truth card shows whether the Ground Truth workbook is there (`GET /ground-truth`), when
 it and the previous version were uploaded, how many papers and material rows it holds and which
 Properties it covers. It uploads or replaces the workbook (`PUT /ground-truth`), downloads it
@@ -73,6 +78,8 @@ Properties it covers. It uploads or replaces the workbook (`PUT /ground-truth`),
 deletes it (`DELETE /ground-truth`); restore and delete ask for confirmation.
 It also counts, per Rendition, the Documents extracted and indexed, and lists the Documents
 not ready (failed Text Extraction, failed Indexing or Stale Chunks), each with Delete.
+A Document whose PDF has only one page (`possibly_incomplete`) has a **possibly incomplete** badge; the page
+counts them and `?show=incomplete` lists only those.
 Actions are disabled while a job runs (the page then reloads every 5 s) and when the OCR server,
 embedding server or Neo4j they need is not up.
 
@@ -86,7 +93,7 @@ There is one page for every Run Scope; there is no separate Corpus page.
 - **Pipeline:** start the full pipeline (`POST /pipeline`) for a Run Scope: **Ground Truth
   Documents** (the default, scope `ground_truth`), **Whole Corpus** (`corpus`) or **Selected
   Documents** (`custom`, the ticked DOIs are sent). Choose methods, Renditions, Properties,
-  chat model, overwrite options and whether to benchmark at the end. The optional **Model
+  chat model, Chunk version and keyword search (both shown and sent only with the Retrieval Method; keyword search is off by default), overwrite options and whether to benchmark at the end. The optional **Model
   parameters** (`temperature`, `max_tokens`, `top_p`, `reasoning_effort`, `seed`,
   `presence_penalty`, `top_k`) are prefilled from
   the chosen chat model's registry values (`GET /llm/registry`; a little JavaScript refills
@@ -104,16 +111,21 @@ There is one page for every Run Scope; there is no separate Corpus page.
   and keeps Start disabled until a Document is ticked; without it the plain checkboxes still
   work and the server rejects Selected Documents with none ticked.
 - **Analysis Runs:** one table of every stored run (`GET /analysis/runs`), filtered by
-  scope (`?scope=all|ground_truth|corpus|custom`), with its state, Scope, model, temperature,
+  scope (`?scope=all|ground_truth|corpus|custom`), with its Chunk version (`-` for the
+  Prompted Method, "not recorded" for older runs) and whether it used keyword search, state, Scope, model, temperature,
   max tokens, Top P, reasoning effort, seed, presence penalty, Top K (`–` when not sent, `?` for
   runs that did not record them) and JSON schema (on, off, or `?` when not recorded), Documents, Not
   covered (Corpus runs only: the Corpus Documents the run has no Finding for) and Latest. **Select
   latest** ticks the newest completed run per method × Rendition × model × temperature ×
-  max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema
-  within the filter; an unrecorded `use_json_schema` counts as on. Every action needs at least one ticked run:
+  max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema ×
+  settings (so also per Chunk version) × whether any Document had figure values
+  within the filter; an unrecorded `use_json_schema` counts as on, an older run as without figure
+  values. Every action needs at least one ticked run:
   - **Benchmark** (`POST /benchmark`), each row labelled by its method, Rendition, model
-    and the same Model Parameters as in the runs table, with the metrics and per-Document CSV downloads;
-    skipped as above when the runs hold no Ground Truth Document;
+    and the same Model Parameters as in the runs table, its Chunk version, settings and the number
+    of Documents with figure values, with the metrics and per-Document CSV downloads;
+    skipped as above when the runs hold no Ground Truth Document. A warning names the scored
+    Documents that are possibly incomplete;
   - **Findings CSV** and **Reporting Matrix CSV** (`POST /corpus/export`); the Reporting
     Matrix rows are the Documents of the ticked runs, plus the whole Corpus when one of
     them has scope `corpus`;

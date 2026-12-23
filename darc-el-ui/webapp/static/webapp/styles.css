@@ -167,6 +167,11 @@ pre {
     font-weight: 600;
 }
 
+.warning {
+    border-radius: 8px;
+    padding: 0.5rem 0.75rem;
+}
+
 .success {
     color: var(--accent);
     font-weight: 600;
@@ -277,7 +282,8 @@ pre {
     border: 1px solid #b8e2d3;
 }
 
-.status-warn {
+.status-warn,
+.warning {
     background: #fff3e6;
     color: #9b5d00;
     border: 1px solid #ffd7a3;
@@ -512,6 +518,16 @@ pre {
 
 .rendition-line + .rendition-line {
     margin-top: 0.3rem;
+}
+
+.chunk-sets {
+    margin-top: 0.3rem;
+    font-size: 0.85rem;
+}
+
+.chunk-sets ul {
+    margin: 0.2rem 0 0;
+    padding-left: 1.1rem;
 }
 
 .rendition-line .muted {

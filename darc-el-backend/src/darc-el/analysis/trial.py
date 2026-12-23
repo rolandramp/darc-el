@@ -10,7 +10,7 @@ from collections.abc import Callable
 
 from corpus import RenditionStore
 from ground_truth import ExpectedFinding, GroundTruth
-from indexing import RetrievedChunk
+from indexing import CHUNKING_FIELD, RetrievedChunk
 from infra import tracing
 from infra.doi import normalize_doi
 from pydantic import BaseModel, Field
@@ -18,9 +18,10 @@ from vocabulary import AnalysisMethod, Property, Rendition
 
 from .asker import PropertyAsker
 from .methods import MethodBuilder
-from .models import PropertyFinding
+from .models import Evidence, PropertyFinding
 from .prompt_sets import PromptSetRepository
 from .prompted import PageOutcome
+from .retrieval_options import KEYWORD_SEARCH_FIELD
 from .runs import trace_metadata
 
 
@@ -33,6 +34,10 @@ class PromptTrialRequest(BaseModel):
     version: int | None = Field(
         default=None, ge=1, description="Prompt Set version number; empty = the latest version."
     )
+    chunking: str | None = Field(
+        default=None, description=f"{CHUNKING_FIELD} The Prompted Method ignores it."
+    )
+    keyword_search: bool = Field(default=False, description=KEYWORD_SEARCH_FIELD)
 
 
 class PromptTrialResult(BaseModel):
@@ -42,6 +47,13 @@ class PromptTrialResult(BaseModel):
     rendition: Rendition
     model: str
     prompt_version: str = Field(description="Tag of the Prompt Set version used, e.g. v3+1a2b….")
+    chunk_version: str | None = Field(
+        default=None, description="Retrieval Method: name of the Chunk version searched."
+    )
+    keyword_search: bool = Field(
+        default=False,
+        description="Retrieval Method: whether the Chunks were also ranked by keyword.",
+    )
     finding: PropertyFinding
     expected: ExpectedFinding | None = Field(
         default=None, description="None when the Document is not in the Ground Truth."
@@ -79,7 +91,7 @@ class PromptTrialService:
         request: PromptTrialRequest,
         on_page: Callable[[PageOutcome], None] | None = None,
     ) -> PromptTrialResult:
-        self.methods.check(request.method)
+        chunk_version = self.methods.version(request.method, request.chunking)
         doi = normalize_doi(request.doi)
         if request.version is None:
             version = self.prompt_sets.latest(request.property)
@@ -89,7 +101,7 @@ class PromptTrialService:
         if doi not in self.store.available(request.rendition):
             raise FileNotFoundError(f"no {request.rendition.value} Rendition for {doi}")
         asker = self.asker_factory(request.model)
-        method = self.methods.build(request.method, asker)
+        method = self.methods.build(request.method, asker, request.chunking, request.keyword_search)
 
         started = time.monotonic()
         with tracing.trace_scope(
@@ -119,6 +131,8 @@ class PromptTrialService:
             rendition=request.rendition,
             model=asker.model,
             prompt_version=version.tag,
+            chunk_version=chunk_version.name if chunk_version else None,
+            keyword_search=self.methods.keyword_search(request.method, request.keyword_search),
             finding=result.finding,
             expected=self._expected(doi, request.property),
             used_as_example=doi in prompt_set.excluded_dois(),
@@ -138,6 +152,10 @@ def _number(value: float | None) -> str:
     return "?" if value is None else f"{value:g}"
 
 
+def _from_figure(evidence: Evidence) -> str:
+    return " (from a figure)" if evidence.from_figure else ""
+
+
 def format_trial(result: PromptTrialResult) -> str:
     """Plain-text report of a trial, for the CLI."""
     finding = result.finding
@@ -149,7 +167,8 @@ def format_trial(result: PromptTrialResult) -> str:
         lines.append("! this Document is a few-shot example source: excluded from the Benchmark")
     errors = [p for p in result.pages if p.error]
     if result.retrieved:
-        lines.append(f"retrieved {len(result.retrieved)} Chunks:")
+        how = f"{result.chunk_version}{', keyword search' if result.keyword_search else ''}"
+        lines.append(f"retrieved {len(result.retrieved)} Chunks ({how}):")
         for chunk in result.retrieved:
             preview = " ".join(chunk.text.split())[:90]
             lines.append(f"  p{chunk.page} #{chunk.index} score {chunk.score:.3f}  {preview}")
@@ -172,11 +191,12 @@ def format_trial(result: PromptTrialResult) -> str:
             f"{value.unit or ''} → {_number(value.normalized_value)}"
             f" | {value.material or '-'} | {value.conditions or '-'}"
         )
-        lines.append(f'      "{value.evidence.quote}"')
+        lines.append(f'      "{value.evidence.quote}"{_from_figure(value.evidence)}')
     if finding.statement:
         mark = "✓" if finding.statement.evidence.verified else "✗"
         lines.append(f"  {mark} p{finding.statement.evidence.page} {finding.statement.text}")
-        lines.append(f'      "{finding.statement.evidence.quote}"')
+        evidence = finding.statement.evidence
+        lines.append(f'      "{evidence.quote}"{_from_figure(evidence)}')
 
     expected = result.expected
     if expected is None:

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from analysis import InMemoryAnalysisStore
+from corpus import FigureReading, FigureValue
 from fastapi.testclient import TestClient
 from ground_truth import parse_ground_truth_rows
 from indexing import InMemoryChunkStore
@@ -16,6 +17,7 @@ from workspace import MemoryStorage, Workspace
 import analyze_cli
 import main
 from tests.fakes import (
+    CHUNK_VERSIONS,
     OCR_PARAMETERS,
     FakeChatClient,
     FakeModels,
@@ -101,6 +103,7 @@ def workspace(fixture, ground_truth=GROUND_TRUTH):
         prompt_sets=fixture.prompt_sets,
         ground_truth=ground_truth,
         doi_overrides={},
+        chunk_versions=CHUNK_VERSIONS,
         models=FakeModels(fixture.client, embedder=fixture.embedder, ocr=fixture.ocr),
         storage=MemoryStorage(fixture.store, fixture.chunks),
     )
@@ -166,6 +169,36 @@ class PipelineServiceTest(PipelineFixture):
         report = self.service().run(request)
         runs = [self.store.get_run(run_id) for run_id in report.run_ids]
         self.assertEqual({r.temperature for r in runs}, {None})
+
+    def test_figures_are_read_unless_switched_off(self):
+        page = 'Text.\n\n<img src="images/bbox_1_1_9_9.jpg" />'
+        for read_figures, expected in ((True, True), (False, False)):
+            with (
+                self.subTest(read_figures=read_figures),
+                patch.dict(OCR_TEXT, {name: [page] for name in OCR_TEXT}),
+                patch.object(FakeOcr, "crop_figures", lambda *_: [b"png"], create=True),
+                patch.object(
+                    FakeOcr,
+                    "read_figure",
+                    lambda *_: FigureReading("", [FigureValue("Pt", "31")]),
+                    create=True,
+                ),
+            ):
+                report = self.service().run(
+                    PipelineRequest(
+                        properties=PROPERTIES,
+                        methods=["prompted"],
+                        overwrite_extraction=True,
+                        read_figures=read_figures,
+                    )
+                )
+                text = (self.extracted / "ocr" / "10.1039_D3MH02090H.md").read_text("utf-8")
+                self.assertEqual("- Pt: 31" in text, expected)
+                self.assertEqual(
+                    "2 values from 2 figures" in stages(report)["extraction"].message, expected
+                )
+                run = self.store.get_run(report.run_ids[0])
+                self.assertEqual(run.figure_documents, 2 if expected else 0)
 
     def test_second_run_reuses_everything(self):
         self.service().run(PipelineRequest(properties=PROPERTIES))

@@ -2,7 +2,10 @@
 
 The schema is applied idempotently:
 - every Document that has a DOI is unique by it;
-- every DocumentChunk says which Rendition it was cut from;
+- every DocumentChunk says which Rendition it was cut from and which Chunk set it belongs to;
+- Chunks and Indexing outcomes written before there were Chunk sets join the set of the only
+  Chunk version used until then and its embedding model (assumed: it was never recorded);
+- the vector index over Chunks, which nothing searched, is dropped;
 - Documents written before this schema get their DOI from their file name;
 - what the old POST /upload wrote (Chunks of its own parse, tagged `upload`, metadata
   nodes, the parsed text) is removed, and so are Documents left with no DOI and
@@ -35,6 +38,9 @@ class Neo4jConnection(BaseModel):
     user: str = DEFAULT_USER
     password: str = ""
     doi_overrides: dict[str, str] = Field(default_factory=dict)
+    apply_schema: bool = Field(
+        default=True, description="Off for commands that write nothing: the schema stays as it is."
+    )
 
     @model_validator(mode="before")
     @classmethod
@@ -63,7 +69,8 @@ class Neo4jConnection(BaseModel):
         return GraphDatabase.driver(self.uri, auth=(self.user, self.password))
 
     def ensure_schema(self, session: Any) -> None:
-        ensure_schema(session, self.uri, self.doi_overrides)
+        if self.apply_schema:
+            ensure_schema(session, self.uri, self.doi_overrides)
 
 
 # -- schema ---------------------------------------------------------------------------------------
@@ -78,6 +85,28 @@ UPLOAD_CLEANUP = (
     "REMOVE d.text, d.parser_name, d.content_type, d.source_type",
     # Also the Documents an earlier DELETE /documents/{doi} left without relationships.
     "MATCH (d:Document) WHERE NOT (d)--() DELETE d",
+)
+
+# The Chunk set of everything indexed before there were sets: the version `window-1200-150` with
+# the embedding model of that time. Fixed values, whatever the config says now; infra imports no
+# slice, so a test checks that they are what `indexing.ChunkSet` gives.
+LEGACY_CHUNK_SET = {
+    "chunk_set": "b9c0bdc1e5a2cbf01fcc417b",
+    "chunk_version": "window-1200-150",
+    "chunk_values_json": (
+        '{"cutter": "window", "revision": 1, "size": 1200, "overlap": 150, '
+        '"cleanup": false, "context": false}'
+    ),
+    "embedding_model": "nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0",
+}
+
+# After UPLOAD_CLEANUP, so that only Rendition Chunks are left.
+CHUNK_SET_MIGRATION = (
+    "DROP INDEX document_chunk_embedding IF EXISTS",
+    "MATCH (c:DocumentChunk) WHERE c.chunk_set IS NULL SET c.chunk_set = $chunk_set",
+    "MATCH (i:RenditionIndex) WHERE i.chunk_set IS NULL "
+    "SET i.chunk_set = $chunk_set, i.chunk_version = $chunk_version, "
+    "i.chunk_values_json = $chunk_values_json, i.embedding_model = $embedding_model",
 )
 
 CONSTRAINTS = (
@@ -132,6 +161,8 @@ def ensure_schema(
             ).consume()
         for statement in UPLOAD_CLEANUP:
             session.run(statement, upload=UPLOAD_RENDITION).consume()
+        for statement in CHUNK_SET_MIGRATION:
+            session.run(statement, **LEGACY_CHUNK_SET).consume()
         for statement in CONSTRAINTS:
             session.run(statement).consume()
         _applied.add(database_key)

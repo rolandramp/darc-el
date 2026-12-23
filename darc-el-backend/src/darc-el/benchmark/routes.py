@@ -27,7 +27,8 @@ class BenchmarkRequest(BaseModel):
         description=(
             "Runs to score; empty = the newest completed run per method x Rendition x model x "
             "temperature x max_tokens x top_p x reasoning_effort x seed x presence_penalty x "
-            "top_k x use_json_schema. Runs stored before the Model Parameters were recorded form "
+            "top_k x use_json_schema x settings (e.g. the Chunk version's values) x whether any "
+            "Document had figure values. Runs stored before the Model Parameters were recorded form "
             "their own group; runs stored before a later parameter group with new runs that do "
             "not send it, and those stored before use_json_schema with runs that have it on."
         ),
@@ -43,6 +44,7 @@ class BenchmarkRequest(BaseModel):
         "Only the runs' Ground Truth Documents are scored, few-shot example Documents left out; "
         "a run with none of them gets no rows, and when no run has any the answer is a 400 "
         "with the detail `No Ground Truth Documents in scope`. "
+        "`possibly_incomplete` names the scored Documents whose PDF has only one page. "
         "`?format=csv` returns the metrics table, "
         "`?format=documents.csv` the per-Document scores."
     ),

@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from corpus import RenditionStore
-from indexing import ChunkStore, RenditionIndexService
+from indexing import ChunkStore, ChunkVersion, ChunkVersions, RenditionIndexService
 from infra.errors import NotConfigured
 from vocabulary import AnalysisMethod
 
@@ -17,44 +17,73 @@ PROMPTED_SETTINGS = "pages;back_matter_cut"
 
 
 class MethodBuilder:
+    """Everywhere, `chunking` names the Chunk version Retrieval uses (None: the default),
+    and `keyword_search` says whether it also ranks by keyword. The Prompted Method ignores both,
+    whatever they say."""
+
     def __init__(
         self,
         renditions: RenditionStore,
         embedder: Any | None = None,
         chunks: ChunkStore | None = None,
+        versions: ChunkVersions | None = None,
         top_k: int = DEFAULT_TOP_K,
+        missing: str | None = None,
     ) -> None:
-        """Without an embedder and a chunk store only the Prompted Method is available."""
+        """Without an embedder, a chunk store and the Chunk versions only the Prompted Method is
+        available; `missing` then says why."""
         self.renditions = renditions
         self.embedder = embedder
         self.chunks = chunks
+        self.versions = versions
         self.top_k = top_k
+        self.missing = missing
 
-    def check(self, method: AnalysisMethod) -> None:
-        if method is AnalysisMethod.RETRIEVAL and (self.embedder is None or self.chunks is None):
-            raise NotConfigured("the retrieval method needs an embedding model and a chunk store")
+    def check(self, method: AnalysisMethod, chunking: str | None = None) -> None:
+        """NotConfigured when the method is not set up, ValueError for an unknown Chunk version."""
+        self.version(method, chunking)
 
-    def settings(self, method: AnalysisMethod) -> str:
+    def version(self, method: AnalysisMethod, chunking: str | None = None) -> ChunkVersion | None:
+        """The Chunk version the method searches, None for Prompted. Raises as `check`."""
+        if method is not AnalysisMethod.RETRIEVAL:
+            return None
+        if self.embedder is None or self.chunks is None or self.versions is None:
+            needs = (
+                "the retrieval method needs an embedding model, a chunk store and a Chunk version"
+            )
+            raise NotConfigured(f"{needs}: {self.missing}" if self.missing else needs)
+        return self.versions.get(chunking)
+
+    def keyword_search(self, method: AnalysisMethod, asked: bool) -> bool:
+        """Whether the method ranks by keyword when `asked` to: never the Prompted Method."""
+        return asked and method is AnalysisMethod.RETRIEVAL
+
+    def settings(
+        self, method: AnalysisMethod, chunking: str | None = None, keyword_search: bool = False
+    ) -> str:
         """Inputs besides model and Prompt Set that change what the method finds."""
-        if method is AnalysisMethod.RETRIEVAL:
-            return retrieval_settings(getattr(self.embedder, "model_name", "?"), self.top_k)
-        return PROMPTED_SETTINGS
-
-    def indexer(self) -> RenditionIndexService:
-        self.check(AnalysisMethod.RETRIEVAL)
-        return RenditionIndexService(self.renditions, self.embedder, self.chunks)
+        version = self.version(method, chunking)
+        if version is None:
+            return PROMPTED_SETTINGS
+        return retrieval_settings(self.embedder.model_name, version, self.top_k, keyword_search)
 
     def build(
-        self, method: AnalysisMethod, asker: PropertyAsker
+        self,
+        method: AnalysisMethod,
+        asker: PropertyAsker,
+        chunking: str | None = None,
+        keyword_search: bool = False,
     ) -> PromptedMethod | RetrievalMethod:
-        self.check(method)
-        if method is AnalysisMethod.RETRIEVAL:
+        version = self.version(method, chunking)
+        if version is not None:
             return RetrievalMethod(
                 asker,
                 self.embedder,
                 self.chunks,
                 self.renditions,
-                indexer=self.indexer(),
+                version,
+                indexer=RenditionIndexService(self.renditions, self.embedder, self.chunks, version),
                 top_k=self.top_k,
+                keyword_search=keyword_search,
             )
         return PromptedMethod(asker, self.renditions)

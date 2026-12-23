@@ -5,9 +5,12 @@ from __future__ import annotations
 import hashlib
 from typing import Any, Literal, TypeGuard
 
+from indexing import CHUNKING_FIELD
 from infra.llm import ReasoningEffort
 from pydantic import BaseModel, Field, computed_field, model_validator
 from vocabulary import PROPERTY_QUANTITIES, AnalysisMethod, Property, Quantity, Rendition
+
+from .retrieval_options import KEYWORD_SEARCH_FIELD
 
 # Version of how a Prompt Set is put to the model (message layout, JSON schema, field
 # order). It is part of every Prompt Set's fingerprint, so changing the format gives
@@ -92,6 +95,13 @@ class Evidence(BaseModel):
     verified: bool = Field(
         default=False, description="The quote was found verbatim in the text the model was shown."
     )
+    from_figure: bool = Field(
+        default=False,
+        description=(
+            "Verified, but only among the values read from a figure: a model read that text from "
+            "the image."
+        ),
+    )
 
 
 class PropertyValue(BaseModel):
@@ -157,6 +167,7 @@ def finding_key(
     presence_penalty: float | None = None,
     top_k: int | None = None,
     use_json_schema: bool | None = True,
+    text_hash: str | None = None,
 ) -> str:
     """Identity of a stored Finding: the same inputs give the same answer, so an Analysis Run
     reuses a stored Finding with this key instead of asking again.
@@ -165,7 +176,8 @@ def finding_key(
     The keyword arguments are the requested Model Parameters; a raised retry budget does not
     change them. A nullable parameter is hashed only when it is sent (not None), and
     `use_json_schema` only when it is off (None, not recorded, counts as on), so the keys of
-    Findings stored before they were part of it stay valid."""
+    Findings stored before they were part of it stay valid. For the same reason `text_hash`, the
+    hash of the text the answer comes from, is left out for a text that has none."""
     parts = [doi, prop.value, method.value, rendition.value, model, prompt_version, settings]
     if temperature is not None:
         parts.append(repr(float(temperature)))
@@ -182,6 +194,8 @@ def finding_key(
         parts.append(f"top_k={top_k}")
     if use_json_schema is False:
         parts.append("use_json_schema=False")
+    if text_hash is not None:
+        parts.append(f"text={text_hash}")
     return hashlib.sha256("|".join(parts).encode("utf-8")).hexdigest()[:24]
 
 
@@ -256,6 +270,13 @@ class StoredFinding(PropertyFinding):
         description=(
             "Whether the answer's JSON schema was sent; None (not recorded) for Findings stored "
             "before use_json_schema."
+        ),
+    )
+    text_hash: str | None = Field(
+        default=None,
+        description=(
+            "Hash of the Rendition's text the answer comes from (for the Retrieval Method, the "
+            "text its Chunks were cut from); None for a text without text_version."
         ),
     )
     pages_asked: int = Field(default=0, description="Model calls made for this Finding.")
@@ -345,8 +366,16 @@ class AnalysisRunRequest(BaseModel):
         ),
     )
     overwrite: bool = Field(
-        default=False, description="Ask the model again even when a matching Finding is stored."
+        default=False,
+        description=(
+            "Ask the model again even when a matching Finding is stored. The new answer replaces "
+            "that Finding, also in the older runs that include it."
+        ),
     )
+    chunking: str | None = Field(
+        default=None, description=f"{CHUNKING_FIELD} The Prompted Method ignores it."
+    )
+    keyword_search: bool = Field(default=False, description=KEYWORD_SEARCH_FIELD)
 
     def nullable_overrides(self) -> dict[str, Any]:
         """The overrides of NULLABLE_PARAMETERS given: a field present as null is an override
@@ -371,6 +400,9 @@ class FindingOutcome(BaseModel):
     verified: bool | None = None
     error: str | None = None
     duration_s: float = 0.0
+    figure_values: bool = Field(
+        default=False, description="The text used holds values read from figures."
+    )
 
 
 class AnalysisRun(BaseModel):
@@ -379,6 +411,17 @@ class AnalysisRun(BaseModel):
     rendition: Rendition
     model: str
     settings: str = ""
+    chunk_version: str | None = Field(
+        default=None,
+        description=(
+            "Name of the Chunk version searched, when the run was planned; None for the "
+            "Prompted Method, or for runs stored before it was recorded."
+        ),
+    )
+    keyword_search: bool = Field(
+        default=False,
+        description="Retrieval Method: whether the Chunks were also ranked by keyword.",
+    )
     temperature: float | None = Field(
         default=None,
         description=(
@@ -437,6 +480,12 @@ class AnalysisRun(BaseModel):
         ),
     )
     outcomes: list[FindingOutcome] = Field(default_factory=list)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def figure_documents(self) -> int:
+        """In how many Documents the text used held values read from figures; 0 for older runs."""
+        return len({outcome.doi for outcome in self.outcomes if outcome.figure_values})
 
     @property
     def total(self) -> int:

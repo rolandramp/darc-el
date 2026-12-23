@@ -116,6 +116,24 @@ class AnalysisPageTest(SimpleTestCase):
         target.start()
         self.addCleanup(target.stop)
 
+    def test_the_pipeline_can_skip_the_figures(self):
+        self.backend()
+        self.assertContains(self.client.get(reverse("analysis")), 'name="skip_figures"')
+        for data in ({}, {"skip_figures": "on"}):
+            self.client.post(reverse("analysis"), {"action": "start_pipeline", **data})
+        bodies = [body for m, path, body in self.calls if (m, path) == ("POST", "/pipeline")]
+        self.assertEqual([body["read_figures"] for body in bodies], [True, False])
+
+    def test_evidence_from_a_figure_is_marked(self):
+        for from_figure, count in ((True, 1), (False, 0)):
+            value = FINDING["values"][0]
+            evidence = {**value["evidence"], "from_figure": from_figure}
+            finding = {**FINDING, "values": [{**value, "evidence": evidence}]}
+            path = ("GET", "/analysis/runs/run1/findings")
+            self.backend({path: (200, {"run": RUN, "findings": [finding], "count": 1})})
+            response = self.client.get(reverse("analysis_run", args=["run1"]))
+            self.assertContains(response, '<span class="status-badge status-warn"', count=count)
+
     def test_page_lists_runs(self):
         self.backend()
         response = self.client.get(reverse("analysis"))
@@ -233,6 +251,25 @@ class AnalysisPageTest(SimpleTestCase):
         body = next(c for c in self.calls if c[1] == "/benchmark")[2]
         self.assertEqual(body, {"run_ids": ["run1"]})
 
+    def test_benchmark_warns_about_possibly_incomplete_documents(self):
+        doi = "10.1016/j.jechem.2022.08.019"
+        for names, count in (([doi], 1), ([], 0)):
+            report = {**REPORT, "possibly_incomplete": names}
+            pipeline = {"state": "completed", "benchmark": report}
+            self.backend(
+                {
+                    ("POST", "/benchmark"): (200, report),
+                    ("GET", "/pipeline/status"): (200, pipeline),
+                }
+            )
+            ticked = {"action": "benchmark", "run_ids": ["run1"]}
+            for response in (
+                self.client.post(reverse("analysis"), ticked),
+                self.client.get(reverse("analysis")),  # the last pipeline's
+            ):
+                self.assertContains(response, "Possibly incomplete", count=count)
+                self.assertContains(response, doi, count=count)
+
     def test_benchmark_groups_are_labelled_by_all_their_dimensions(self):
         new = {
             **ROW,
@@ -275,6 +312,35 @@ class AnalysisPageTest(SimpleTestCase):
             '<td class="seed">?</td><td class="presence-penalty">?</td>'
             '<td class="top-k">?</td><td class="json-schema">?</td>',
             table,
+        )
+
+    def test_benchmark_rows_show_the_settings_and_figure_values(self):
+        settings = "top_k=8;chunks=600/150;embedding=nomic"
+        with_figures = {
+            **ROW,
+            "method": "retrieval",
+            "chunk_version": "small",
+            "settings": settings,
+            "figure_documents": 3,
+        }
+        without = {**ROW, "run_id": "run0", "settings": "pages", "figure_documents": 0}
+        self.backend({("POST", "/benchmark"): (200, {**REPORT, "rows": [with_figures, without]})})
+        response = self.client.post(
+            reverse("analysis"), {"action": "benchmark", "run_ids": ["run1", "run0"]}
+        )
+        for cell in (
+            '<td class="chunk-version">small</td>',
+            f'<td class="settings wrap">{settings}</td>',
+            '<td class="figure-documents">3</td>',
+            '<td class="settings wrap">pages</td>',
+            '<td class="figure-documents">none</td>',
+        ):
+            self.assertContains(response, cell, html=True)
+
+    def test_the_start_form_says_that_asking_again_replaces_findings_of_older_runs(self):
+        self.backend()
+        self.assertContains(
+            self.client.get(reverse("analysis")), "also in the older runs that include it"
         )
 
     def test_benchmark_without_selection_benchmarks_nothing(self):
@@ -575,6 +641,47 @@ class DocumentPageTest(SimpleTestCase):
         self.assertNotIn(f'<td class="nowrap">{DOI_A}</td>', not_ready.split("</table>")[0])
         self.assertIn('name="action" value="delete"', not_ready)
 
+    def incomplete_backend(self):
+        """A is possibly incomplete, B is not, and C is unknown."""
+        documents = [
+            {**corpus_document(doi), "possibly_incomplete": flag}
+            for doi, flag in ((DOI_A, True), (DOI_B, False), ("10.1/c", None))
+        ]
+        self.backend({("GET", "/documents"): (200, {"documents": documents, "count": 3})})
+
+    def test_flags_and_counts_possibly_incomplete_documents(self):
+        self.incomplete_backend()
+        response = self.client.get(reverse("document"))
+        self.assertContains(response, '<span class="status-badge status-warn incomplete"', count=1)
+        self.assertContains(response, "Possibly incomplete (1)")
+        self.assertContains(response, 'href="?show=incomplete"')
+
+    def test_filters_the_possibly_incomplete_documents(self):
+        self.incomplete_backend()
+        response = self.client.get(reverse("document") + "?show=incomplete")
+        table = response.content.decode().split("GET /documents", 1)[1]
+        self.assertIn(DOI_A, table)
+        self.assertNotIn(DOI_B, table)
+        self.assertNotIn("10.1/c", table)
+        # Only the table is filtered: the counts stay about every Document.
+        self.assertContains(response, "All (3)")
+        self.assertContains(response, "3 extracted · 3 indexed")
+
+    def test_the_filter_stays_after_an_action_and_with_a_chunk_version(self):
+        self.incomplete_backend()
+        response = self.client.post(
+            reverse("document") + "?show=incomplete", {"action": "delete", "doi": DOI_A}
+        )
+        self.assertRedirects(
+            response, reverse("document") + "?show=incomplete", fetch_redirect_response=False
+        )
+        response = self.client.get(reverse("document") + "?show=incomplete")
+        self.assertContains(response, '<input type="hidden" name="show" value="incomplete">')
+
+    def test_no_filter_without_possibly_incomplete_documents(self):
+        self.backend()
+        self.assertNotContains(self.client.get(reverse("document")), "ossibly incomplete")
+
     def test_failed_extraction_is_not_counted_as_indexed_and_failed_indexing_is_listed(self):
         document = corpus_document(DOI_A, pypdf=("exists", "failed"), ocr=("failed", "indexed"))
         document["renditions"]["pypdf"]["indexing"]["error"] = "Neo4j write failed"
@@ -623,6 +730,63 @@ class DocumentPageTest(SimpleTestCase):
             self.posted("POST", "/extract/batch"),
             [{"dois": [DOI_A, DOI_B], "methods": ["ocr"], "overwrite": False}],
         )
+
+    def test_an_ocr_extraction_can_skip_the_figures_and_pypdf_never_mentions_them(self):
+        self.backend()
+        for rendition in ("ocr", "pypdf"):
+            data = {"doi": DOI_A, "rendition": rendition, "skip_figures": "on"}
+            self.client.post(reverse("document"), {"action": "extract", **data})
+        skipped, pypdf = self.posted("POST", "/extract/batch")
+        self.assertIs(skipped["read_figures"], False)
+        self.assertNotIn("read_figures", pypdf)
+
+    def figures_backend(self, overrides=None):
+        """DOI_A has figures with a failed image; DOI_B is done; a third was never read."""
+        documents = []
+        for doi, figures in (
+            (DOI_A, {"read": 7, "values": 12, "failed": ["2:1_2_3_4"]}),
+            (DOI_B, {"read": 5, "values": 0, "failed": []}),
+            ("10.1000/unread", None),
+        ):
+            document = corpus_document(doi, ocr=("exists", "indexed"))
+            document["renditions"]["ocr"]["extraction"]["figures"] = figures
+            documents.append(document)
+        listing = {"documents": documents, "count": 3, "index_error": None}
+        self.backend(
+            {
+                ("GET", "/documents"): (200, listing),
+                ("GET", "/extract/figures/status"): (200, {"state": "idle", "message": "None."}),
+                ("POST", "/extract/figures"): (202, {"status": "started"}),
+                ("POST", "/extract/figures/cancel"): (200, {"status": "cancelling"}),
+                **(overrides or {}),
+            }
+        )
+
+    def test_shows_how_far_the_figures_are_read(self):
+        self.figures_backend()
+        response = self.client.get(reverse("document"))
+        self.assertContains(response, "12 values from 7 figures, 1 failed")
+        self.assertContains(response, "0 values from 5 figures")
+        self.assertContains(response, "Read figures for 2 Documents")
+
+    def test_reads_the_figures_of_one_document_or_of_all_that_need_it(self):
+        self.figures_backend()
+        self.client.post(reverse("document"), {"action": "figures", "doi": DOI_A})
+        self.client.post(reverse("document"), {"action": "figures_pending"})
+        self.assertEqual(
+            self.posted("POST", "/extract/figures"),
+            [{"dois": [DOI_A]}, {"dois": [DOI_A, "10.1000/unread"]}],
+        )
+
+    def test_reading_figures_can_be_cancelled(self):
+        running = {"state": "running", "done": 1, "total": 3, "current": "x, figure 2 of 9"}
+        self.figures_backend({("GET", "/extract/figures/status"): (200, running)})
+        response = self.client.get(reverse("document"))
+        self.assertContains(response, "x, figure 2 of 9")
+        self.assertContains(response, "Reading figures is running")
+        self.assertContains(response, 'value="cancel_figures"')
+        self.client.post(reverse("document"), {"action": "cancel_figures"})
+        self.assertEqual(len(self.posted("POST", "/extract/figures/cancel")), 1)
 
     def ocr_registry(self):
         registry = {**REGISTRY, "default_ocr_model": "local-ocr"}
@@ -1924,6 +2088,28 @@ class RunsTableTest(SimpleTestCase):
         rows = self.page(runs).context["runs_shown"]
         self.assertEqual([row["latest"] for row in rows], [True] * 4)
 
+    def test_latest_is_per_settings_and_having_figure_values_too(self):
+        # The same runs as in the backend's test of latest_run_ids.
+        window = {"method": "retrieval", "settings": "top_k=8;chunks=1200/150;embedding=nomic"}
+        small = {"method": "retrieval", "settings": "top_k=8;chunks=600/150;embedding=nomic"}
+        runs = [
+            scoped_run("window-old", "corpus", "2026-12-08T09:00:00+00:00", **window),
+            scoped_run(
+                "window", "corpus", "2026-12-08T10:00:00+00:00", **window, figure_documents=0
+            ),
+            scoped_run("small", "corpus", "2026-12-08T11:00:00+00:00", **small, figure_documents=0),
+            scoped_run(
+                "figures-1", "corpus", "2026-12-08T12:00:00+00:00", **window, figure_documents=1
+            ),
+            scoped_run(
+                "figures-2", "corpus", "2026-12-08T13:00:00+00:00", **window, figure_documents=2
+            ),
+        ]
+        rows = self.page(runs, "?select=latest").context["runs_shown"]
+        self.assertEqual(
+            [row["id"] for row in rows if row["ticked"]], ["window", "small", "figures-2"]
+        )
+
     def test_an_unrecorded_json_schema_groups_with_on_for_latest(self):
         runs = [
             scoped_run(
@@ -3039,3 +3225,268 @@ class ChatModelPickerTest(SimpleTestCase):
         response = self.client.get(reverse("analysis"))
         self.assertContains(response, '<option value="">Default</option>')
         self.assertContains(response, "Registered models unavailable")
+
+
+def chunk_version(name, size, chunk_set):
+    return {
+        "name": name,
+        "cutter": "window",
+        "size": size,
+        "overlap": 150,
+        "cleanup": False,
+        "context": False,
+        "chunk_set": chunk_set,
+    }
+
+
+CHUNK_VERSIONS = {
+    "default": "window-1200-150",
+    "embedding_model": "nomic",
+    "embedding_error": None,
+    "versions": [
+        chunk_version("window-1200-150", 1200, "set-window"),
+        chunk_version("small", 600, "set-small"),
+    ],
+}
+
+
+def other_set(version, chunk_set, state, chunk_count, embedding_model="nomic"):
+    return {
+        "chunk_set": chunk_set,
+        "chunk_version": version,
+        "embedding_model": embedding_model,
+        "state": state,
+        "chunk_count": chunk_count,
+        "indexed_at": "2026-12-20T10:00:00",
+        "error": None,
+    }
+
+
+class DocumentPageChunkVersionTest(SimpleTestCase):
+    """Two Documents with a pypdf Rendition, both indexed with the default Chunk version; only
+    A is indexed with `small`, and B holds a set of another embedding model."""
+
+    def setUp(self):
+        first, second = corpus_document(DOI_A), corpus_document(DOI_B)
+        first["renditions"]["pypdf"]["other_chunk_sets"] = [
+            other_set("small", "set-small", "indexed", 7)
+        ]
+        second["renditions"]["pypdf"]["other_chunk_sets"] = [
+            other_set("small", "set-elsewhere", "indexed", 9, embedding_model="old-embed")
+        ]
+        self.routes = {
+            ("GET", "/documents"): (200, {"documents": [first, second], "index_error": None}),
+            ("GET", "/chunk-versions"): (200, CHUNK_VERSIONS),
+            ("POST", "/renditions/index"): (202, {"status": "started"}),
+        }
+        self.calls = []
+        up = {key: service(key) for key in ("ocr", "embed", "neo4j")}
+        for target in (
+            patch.object(analysis_views.httpx, "Client", FakeBackend(self.routes, self.calls)),
+            patch.object(document_views, "_service_health", return_value=up),
+        ):
+            target.start()
+            self.addCleanup(target.stop)
+
+    def page(self, query=""):
+        return self.client.get(reverse("document") + query)
+
+    def started(self, query, **form):
+        self.client.post(reverse("document") + query, {"rendition": "pypdf", **form})
+        return [body for method, _, body in self.calls if method == "POST"]
+
+    def test_offers_the_versions_and_shows_the_default_ones_state(self):
+        response = self.page()
+        self.assertContains(
+            response, '<option value="">Default (window-1200-150)</option>', html=True
+        )
+        self.assertContains(response, '<option value="small"')
+        self.assertContains(response, "Index pypdf for 0 that need it")
+        self.assertContains(response, "2 extracted · 2 indexed")
+
+    def test_the_incomplete_filter_keeps_the_chosen_version(self):
+        documents = self.routes[("GET", "/documents")][1]["documents"]
+        documents[0]["possibly_incomplete"] = True
+        response = self.page("?chunking=small")
+        self.assertContains(response, 'href="?chunking=small&amp;show=incomplete"')
+
+    def test_index_all_that_need_it_counts_for_the_chosen_version(self):
+        response = self.page("?chunking=small")
+        self.assertContains(response, "Index pypdf for 1 that need it")
+        self.assertContains(response, "2 extracted · 1 indexed")
+        self.assertContains(response, '<option value="small" selected')
+
+    def test_index_all_that_need_it_starts_the_chosen_version(self):
+        started = self.started("?chunking=small", action="index_pending")
+        self.assertEqual(
+            started,
+            [{"rendition": "pypdf", "dois": [DOI_B], "overwrite": True, "chunking": "small"}],
+        )
+
+    def test_one_document_is_indexed_with_the_chosen_version_which_stays_chosen(self):
+        response = self.client.post(
+            reverse("document") + "?chunking=small",
+            {"action": "index", "doi": DOI_B, "rendition": "pypdf"},
+        )
+        self.assertRedirects(response, reverse("document") + "?chunking=small")
+        body = next(body for method, _, body in self.calls if method == "POST")
+        self.assertEqual((body["dois"], body["chunking"]), ([DOI_B], "small"))
+
+    def test_an_unknown_version_starts_nothing_and_says_so(self):
+        response = self.client.post(
+            reverse("document") + "?chunking=nope",
+            {"action": "index_pending", "rendition": "pypdf"},
+            follow=True,
+        )
+        self.assertContains(response, "No Chunk version &#x27;nope&#x27;", count=1)
+        self.assertNotIn("POST", [method for method, _, _ in self.calls])
+
+    def test_lists_every_chunk_set_with_its_state_and_chunk_count(self):
+        response = self.page()
+        self.assertContains(response, "window-1200-150: indexed, 3 Chunks")
+        self.assertContains(response, "small: indexed, 7 Chunks")
+        self.assertContains(response, "small (old-embed): indexed, 9 Chunks")
+
+    def test_without_the_versions_the_page_works_with_the_default_and_says_why(self):
+        self.routes[("GET", "/chunk-versions")] = (502, {"detail": "chunking.yaml not found"})
+        response = self.page()
+        self.assertContains(response, "chunking.yaml not found")
+        self.assertContains(response, "2 extracted · 2 indexed")
+
+    def test_a_chosen_version_that_cannot_be_looked_up_stays_chosen_and_starts_nothing(self):
+        self.routes[("GET", "/chunk-versions")] = (502, {"detail": "chunking.yaml not found"})
+        self.assertContains(self.page("?chunking=small"), '<option value="small" selected>')
+        self.assertEqual(self.started("?chunking=small", action="index_pending"), [])
+        self.assertNotContains(self.page("?chunking=small"), "No Document needs this")
+
+    def test_an_unknown_version_does_not_stop_other_actions(self):
+        self.client.post(reverse("document") + "?chunking=gone", {"action": "delete", "doi": DOI_A})
+        self.assertIn("DELETE", [method for method, _, _ in self.calls])
+
+
+class AnalysisChunkVersionTest(SimpleTestCase):
+    def backend(self, runs=()):
+        routes = {
+            ("GET", "/chunk-versions"): (200, CHUNK_VERSIONS),
+            ("GET", "/analysis/runs"): (200, {"runs": list(runs)}),
+            ("POST", "/pipeline"): (
+                400,
+                {"detail": "no Chunk version 'nope'; there are: window-1200-150, small"},
+            ),
+        }
+        for run in runs:
+            routes[("GET", f"/analysis/runs/{run['id']}/findings")] = (
+                200,
+                {"run": run, "findings": []},
+            )
+        self.calls = []
+        target = patch.object(analysis_views.httpx, "Client", FakeBackend(routes, self.calls))
+        target.start()
+        self.addCleanup(target.stop)
+
+    def start(self, **form):
+        response = self.client.post(
+            reverse("analysis"), {"action": "start_pipeline", **form}, follow=True
+        )
+        body = next(body for method, path, body in self.calls if path == "/pipeline")
+        return response, body
+
+    def test_the_start_form_offers_the_versions(self):
+        self.backend()
+        response = self.client.get(reverse("analysis"))
+        self.assertContains(response, 'name="chunking"')
+        self.assertContains(response, '<option value="small"')
+
+    def test_the_chosen_version_is_sent_only_with_the_retrieval_method(self):
+        for form, sent in (
+            ({"methods": ["prompted", "retrieval"], "chunking": "small"}, "small"),
+            ({"methods": ["prompted"], "chunking": "small"}, None),
+            ({"methods": ["retrieval"], "chunking": ""}, None),
+        ):
+            with self.subTest(form):
+                self.backend()
+                _, body = self.start(**form)
+                self.assertEqual(body.get("chunking"), sent)
+
+    def test_keyword_search_is_off_by_default_and_sent_only_with_the_retrieval_method(self):
+        self.backend()
+        page = self.client.get(reverse("analysis"))
+        self.assertContains(page, '<input type="checkbox" name="keyword_search">')
+        for form, sent in (
+            ({"methods": ["prompted", "retrieval"], "keyword_search": "on"}, True),
+            ({"methods": ["prompted"], "keyword_search": "on"}, None),
+            ({"methods": ["retrieval"]}, None),
+        ):
+            with self.subTest(form):
+                self.backend()
+                _, body = self.start(**form)
+                self.assertEqual(body.get("keyword_search"), sent)
+
+    def test_an_unknown_version_shows_the_backends_message(self):
+        self.backend()
+        response, _ = self.start(chunking="nope")
+        self.assertContains(response, "no Chunk version &#x27;nope&#x27;; there are: window")
+
+    def test_the_run_list_and_run_page_show_the_version(self):
+        for run, shown in (
+            (scoped_run("r1", "corpus", method="retrieval", chunk_version="small"), "small"),
+            (scoped_run("r2", "corpus", method="retrieval"), "not recorded"),
+            (scoped_run("r3", "corpus"), "-"),
+            (
+                scoped_run(
+                    "r4", "corpus", method="retrieval", chunk_version="small", keyword_search=True
+                ),
+                "small, keyword search",
+            ),
+        ):
+            with self.subTest(run["id"]):
+                self.backend([run])
+                listed = self.client.get(reverse("analysis"))
+                self.assertContains(listed, f'<td class="chunk-version">{shown}</td>')
+                page = self.client.get(reverse("analysis_run", args=[run["id"]]))
+                self.assertContains(page, f'<span class="kv-value chunk-version">{shown}</span>')
+
+
+class TrialChunkVersionTest(SimpleTestCase):
+    TRIAL_RESULT = PromptsPageTest.TRIAL_RESULT
+    backend = PromptsPageTest.backend
+
+    def trial(self, method, **form):
+        self.backend(
+            {
+                ("GET", "/chunk-versions"): (200, CHUNK_VERSIONS),
+                ("POST", "/analysis/trial"): (
+                    200,
+                    self.TRIAL_RESULT
+                    | {"method": method, "chunk_version": "small", "keyword_search": bool(form)},
+                ),
+            }
+        )
+        response = self.client.post(
+            reverse("prompt_set_trial", args=["stability"]),
+            {"doi": "10.1/a", "rendition": "ocr", "method": method, "chunking": "small"} | form,
+        )
+        return response, next(body for m, _, body in self.calls if m == "POST")
+
+    def test_a_retrieval_trial_sends_the_chosen_version_and_keeps_it_chosen(self):
+        response, body = self.trial("retrieval")
+        self.assertEqual(body["chunking"], "small")
+        self.assertContains(response, '<option value="small" selected')
+
+    def test_a_retrieval_trial_sends_keyword_search_only_when_ticked_and_keeps_it_ticked(self):
+        response, body = self.trial("retrieval", keyword_search="on")
+        self.assertIs(body["keyword_search"], True)
+        self.assertContains(response, 'name="keyword_search" checked>')
+        self.assertContains(response, "· small, keyword search</span>")
+        response, body = self.trial("retrieval")
+        self.assertNotIn("keyword_search", body)
+        self.assertContains(response, 'name="keyword_search">')
+        self.assertContains(response, "· small</span>")
+
+    def test_a_prompted_trial_sends_no_keyword_search(self):
+        _, body = self.trial("prompted", keyword_search="on")
+        self.assertNotIn("keyword_search", body)
+
+    def test_a_prompted_trial_sends_no_version(self):
+        _, body = self.trial("prompted")
+        self.assertNotIn("chunking", body)

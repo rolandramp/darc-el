@@ -9,8 +9,9 @@ class OcrMode(str, Enum):
     """Task modes supported by OvisOCR3.
 
     Each mode maps to a prompt file in the model repository. Modes that are not
-    listed here (figure captioning, cross-page tables, chart parsing, ...) would
-    need extra inputs or post-processing and are intentionally out of scope.
+    listed here (figure captioning, cross-page tables, ...) would need extra inputs or
+    post-processing and are intentionally out of scope. Chart parsing is only used on the figures
+    of a page, by `OcrService.read_figure`.
     """
 
     PLAIN = "plain"

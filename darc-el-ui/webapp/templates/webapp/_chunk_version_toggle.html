@@ -1,0 +1,13 @@
+<script>
+    // The Chunk version select and keyword search are shown only while the Retrieval Method is
+    // chosen. Without this script they are always shown; the server sends them only with it.
+    document.querySelectorAll("[data-retrieval-only]").forEach((field) => {
+        const form = field.closest("form");
+        const update = () => {
+            const chosen = new FormData(form);
+            field.hidden = ![...chosen.getAll("methods"), chosen.get("method")].includes("retrieval");
+        };
+        form.addEventListener("change", update);
+        update();
+    });
+</script>

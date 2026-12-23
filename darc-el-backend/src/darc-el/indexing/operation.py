@@ -18,6 +18,7 @@ from pydantic import BaseModel, Field
 from vocabulary import Rendition
 
 from .indexer import IndexOutcome, RenditionIndexService
+from .versions import CHUNKING_FIELD
 
 KIND = "indexing"
 
@@ -28,26 +29,28 @@ class RenditionIndexRequest(BaseModel):
         default=None, description="Documents to index; empty = every Document with this Rendition."
     )
     overwrite: bool = Field(default=False, description="Re-cut and re-embed indexed Documents.")
+    chunking: str | None = Field(default=None, description=CHUNKING_FIELD)
 
 
 class IndexingWorkspace(Protocol):
     """What Indexing needs from the Workspace."""
 
-    def indexer(self) -> RenditionIndexService:
-        """The indexer; NotConfigured without an embedding model or a chunk store."""
+    def indexer(self, chunking: str | None = None) -> RenditionIndexService:
+        """The indexer of the named Chunk version (default: the file's default); ValueError for
+        an unknown name, NotConfigured without an embedding model or a chunk store."""
         ...
 
 
 def start(request: RenditionIndexRequest) -> Callable[[IndexingWorkspace], Launch]:
     """The setup step of Indexing for `request`.
 
-    The setup raises NotConfigured when the embedding model or the chunk store is not set up,
+    The setup raises ValueError for an unknown Chunk version, NotConfigured when the embedding model or the chunk store is not set up,
     and Unavailable when building the indexer fails otherwise.
     """
 
     def setup(workspace: IndexingWorkspace) -> Launch:
-        with upstream("Indexing setup"):
-            indexer = workspace.indexer()
+        with upstream("Indexing setup", invalid_request=True):
+            indexer = workspace.indexer(request.chunking)
 
         def work(operation: OperationInterface) -> dict[str, Any]:
             def on_progress(outcome: IndexOutcome, done: int, total: int) -> None:
@@ -75,6 +78,7 @@ def start(request: RenditionIndexRequest) -> Callable[[IndexingWorkspace], Launc
                 "rendition": request.rendition.value,
                 "dois": list(request.dois or []),
                 "overwrite": request.overwrite,
+                "chunk_version": indexer.version.name,
                 "done": 0,
                 "total": None,
                 "recent": [],
@@ -86,6 +90,7 @@ def start(request: RenditionIndexRequest) -> Callable[[IndexingWorkspace], Launc
                 "rendition": request.rendition.value,
                 "dois": request.dois,
                 "overwrite": request.overwrite,
+                "chunk_version": indexer.version.name,
             },
         )
 

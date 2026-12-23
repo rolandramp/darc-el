@@ -4,7 +4,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from analysis import InMemoryAnalysisStore
-from indexing import InMemoryChunkStore, RenditionChunk
+from corpus import SourceText
+from indexing import ChunkVersions, InMemoryChunkStore, RenditionChunk
 from infra.errors import NotConfigured
 from text_extraction import BatchExtractionReport, ExtractionMethod, FileOutcome
 from vocabulary import AnalysisMethod, Property, Rendition
@@ -12,6 +13,9 @@ from workspace import LlmModels, MemoryStorage, Neo4jStorage, Workspace
 
 from tests.fakes import (
     CHAT_PARAMETERS,
+    CHUNK_VERSIONS,
+    WINDOW,
+    WINDOW_SET,
     BrokenStorage,
     FakeChatClient,
     FakeModels,
@@ -21,6 +25,7 @@ from tests.fakes import (
     parameter_registry,
     prompts_with_few_shot,
 )
+from tests.paths import REPO_ROOT
 from tests.test_analysis_run_service import GROUND_TRUTH, reply
 from tests.test_corpus_analysis import make_finding, make_run
 from tests.test_retrieval import FakeEmbedder
@@ -72,6 +77,7 @@ class WorkspaceFixture(unittest.TestCase):
     def workspace(self, embedder=None, ground_truth=GROUND_TRUTH, **changes):
         inputs = {
             "doi_overrides": {},
+            "chunk_versions": CHUNK_VERSIONS,
             "storage": MemoryStorage(self.store, self.chunks),
             "prompt_sets": config_prompt_sets(),
         }
@@ -90,7 +96,9 @@ class WorkspaceTest(WorkspaceFixture):
         chunk = RenditionChunk(
             doi=doi, rendition=Rendition.OCR, index=0, page=1, text="t", embedding=[1.0]
         )
-        self.chunks.replace(doi, "10.1039_D3MH02090H.pdf", Rendition.OCR, [chunk])
+        self.chunks.replace(
+            doi, "10.1039_D3MH02090H.pdf", Rendition.OCR, WINDOW_SET, [chunk], SourceText()
+        )
         self.store.save_run(make_run("r1", dois=[doi]))
         self.store.save_finding("r1", make_finding(doi, Property.OVERPOTENTIAL, reported=True))
         with self.workspace() as workspace:
@@ -128,6 +136,7 @@ class WorkspaceTest(WorkspaceFixture):
             "EXTRACTION_SOURCE_ROOT": str(self.source),
             "EXTRACTION_OUTPUT_ROOT": str(self.extracted),
             "DOI_OVERRIDES_PATH": str(overrides),
+            "CHUNKING_PATH": str(REPO_ROOT / "config" / "chunking.yaml"),
             "GROUND_TRUTH_PATH": str(self.root / "missing.xlsx"),
         }
         with patch.dict("os.environ", env):
@@ -135,10 +144,56 @@ class WorkspaceTest(WorkspaceFixture):
         self.assertEqual(workspace.source_root, self.source.resolve())
         self.assertEqual(workspace.renditions().root, self.extracted.resolve())
         self.assertEqual(workspace.doi_overrides, {"odd_name": "10.1000/odd"})
+        self.assertEqual(workspace.chunk_versions.get().name, "window-1200-150")
         self.assertIsNone(workspace.ground_truth)
         corpus = workspace.corpus()
         self.assertEqual(list(corpus.pdfs()), ["10.1039/d3mh02090h"])
         self.assertEqual(corpus.ground_truth_dois, set())
+
+    def test_the_default_chunk_version_is_indexed_and_recorded(self):
+        structure = WINDOW.model_copy(update={"name": "s", "cutter": "structure", "size": 900})
+        versions = ChunkVersions(default="s", versions={"s": structure})
+        workspace = self.workspace(embedder=FakeEmbedder(), chunk_versions=versions)
+        self.assertEqual(workspace.indexer().version, structure)
+        settings = workspace.methods().settings(AnalysisMethod.RETRIEVAL)
+        self.assertIn("chunks=structure;revision=1;size=900;", settings)
+
+    def test_the_document_list_shows_the_default_versions_state_and_the_other_sets(self):
+        structure = WINDOW.model_copy(update={"name": "s", "cutter": "structure"})
+        versions = ChunkVersions(default="s", versions={"s": structure, WINDOW.name: WINDOW})
+        doi = "10.1039/d3mh02090h"
+        self.workspace(embedder=FakeEmbedder()).indexer().index(doi, Rendition.OCR)
+
+        def ocr():
+            workspace = self.workspace(embedder=FakeEmbedder(), chunk_versions=versions)
+            return workspace.corpus().list_documents().documents[0].renditions["ocr"]
+
+        self.assertEqual(ocr().indexing.state, "not_indexed")
+        self.assertEqual(
+            [(s.chunk_version, s.state) for s in ocr().other_chunk_sets],
+            [("window-1200-150", "indexed")],
+        )
+        self.workspace(embedder=FakeEmbedder(), chunk_versions=versions).indexer().index(
+            doi, Rendition.OCR
+        )
+        self.assertEqual(ocr().indexing.state, "indexed")
+        self.assertEqual(len(ocr().other_chunk_sets), 1)
+
+    def test_without_an_embedding_model_the_indexing_state_is_unknown_and_says_why(self):
+        listing = self.workspace(embedder=None).corpus().list_documents()
+        self.assertIn("No embedding model configured", listing.index_error)
+        self.assertEqual(listing.documents[0].renditions["ocr"].indexing.state, "unknown")
+
+    def test_an_invalid_chunk_versions_file_stops_only_retrieval_and_says_why(self):
+        workspace = self.workspace(
+            embedder=FakeEmbedder(), chunk_versions=self.root / "missing.yaml"
+        )
+        methods = workspace.methods()
+        methods.check(AnalysisMethod.PROMPTED)
+        with self.assertRaisesRegex(NotConfigured, "missing.yaml"):
+            methods.check(AnalysisMethod.RETRIEVAL)
+        with self.assertRaisesRegex(NotConfigured, "missing.yaml"):
+            workspace.indexer()
 
     def test_unreadable_ground_truth_does_not_hide_the_corpus(self):
         broken = self.root / "broken.xlsx"

@@ -83,6 +83,8 @@ docker compose up -d --build --force-recreate darc-el-backend
 - `DELETE /documents/{doi}` deletes a Document's PDF, Renditions and Chunks, and its Document
   node unless Findings remain (Findings are kept).
 - `POST /extract/batch`, `GET /extract/status` turn PDFs (all, or chosen DOIs) into Markdown Renditions.
+- `POST /extract/figures`, `GET /extract/figures/status`, `POST /extract/figures/cancel` add the values
+  printed in figures to existing `ocr` Renditions (see [Figure values](#figure-values)).
 
 Property Analysis (see [Property Analysis](#property-analysis)):
 
@@ -104,6 +106,7 @@ Property Analysis (see [Property Analysis](#property-analysis)):
   `findings` carries `langfuse_trace_url`, `null` without a link (see
   [Langfuse links](#langfuse-links-and-migrate-traces)).
 - `DELETE /analysis/runs/{id}` deletes a run and the Property Findings no other run includes.
+- `GET /chunk-versions` lists the [Chunk versions](#chunk-versions) with their values, and the default.
 - `POST /renditions/index`, `GET /renditions/index/status` cut, embed and store Rendition Chunks for the Retrieval Method, in the background.
 - `POST /benchmark` scores runs against the Ground Truth.
 - `GET`, `PUT`, `DELETE /ground-truth`, `GET /ground-truth/file`, `POST /ground-truth/restore` show, upload or replace, download, delete and restore the Ground Truth workbook.
@@ -239,20 +242,40 @@ says which Documents exist.
 
 - `POST /upload` (`multipart/form-data`): PDFs in `files`; optional `doi` (single file only)
   when the file name is not a DOI; optional repeated `extract` (`pypdf`, `ocr`) to start Text
-  Extraction of the stored Documents. Each file is stored as `<DOI with / as _>.pdf`.
+  Extraction of the stored Documents (`read_figures=false` leaves out the [figure values](#figure-values)). Each file is stored as `<DOI with / as _>.pdf`.
   Non-PDFs, files without a DOI and DOIs that already exist are rejected per file
   (`status` `rejected` or `duplicate`). The response's `extraction` says whether
   extraction started, or why not (another job running).
 - `GET /documents` lists every Document with, per Rendition, `extraction.state`
-  (`exists`, `missing`, `failed`; from the files and the merged `extracted/_report.json`) and
+  (`exists`, `missing`, `failed`; from the files and the merged `extracted/_report.json`), for `ocr`
+  `extraction.figures` (figures `read`, `values` kept, `failed` ones; null when not read) and
   `indexing.state` (`indexed`, `not_indexed`, `failed`, `stale` when the Rendition changed
-  after it was indexed; `unknown` with `index_error` set when Neo4j is unavailable), and
-  `in_ground_truth`.
+  after it was indexed; `unknown` with `index_error` set when Neo4j is unavailable, or when no
+  embedding model or valid Chunk versions file is configured), `in_ground_truth` and
+  `possibly_incomplete`: true when the PDF has only one page, so may be just a preview. It is read from the
+  Renditions' `page_count`, so it is null until one is extracted. Such Documents are still analysed.
+  `indexing` is about the default [Chunk version](#chunk-versions) with the current embedding model;
+  `other_chunk_sets` lists the Chunks kept beside it, each with its id (`chunk_set`), version name,
+  effective values, embedding model and the same state fields.
 - `DELETE /documents/{doi}` removes the PDF, its Markdown Renditions, its report entries and
   its Chunks. Property Findings of past Analysis Runs are kept, and so is the Document node
   while they point to it; otherwise the node is deleted too.
 
-Only one Background Operation runs at a time: Text Extraction, Indexing, a pipeline or an Analysis Run.
+**Replacing a one-page PDF.** When the full paper of a possibly incomplete Document is available:
+
+1. Delete the Document (Documents page or `DELETE /documents/{doi}`); an upload never replaces a PDF. If the
+   answer has a `chunk_error`, its Chunks are still in Neo4j: index with `overwrite` in step 4.
+2. Upload the full PDF under the same DOI.
+3. Run Text Extraction for the Renditions you use. `ocr` reads the figures too.
+4. Index it with every Chunk version you use, since the deletion covers all of its Chunks.
+
+Older runs keep their Findings. A new run asks again, because the text changed. The
+`possibly_incomplete` flag disappears once the new text is extracted, also for a Benchmark of older runs, which read only the one page.
+Then repeat the [retrieval check](#the-retrieval-check) and the Benchmark if the Document is in the Ground
+Truth, and do the same after adding a missing Ground Truth PDF: both cover so few Documents that one more can
+change which Chunk version looks best.
+
+Only one Background Operation runs at a time: Text Extraction, reading figures, Indexing, a pipeline or an Analysis Run.
 Starting another, or deleting a Document or an Analysis Run meanwhile, answers 409.
 
 For PDFs with large content streams (huge vector figures), two pypdf limits are
@@ -266,7 +289,7 @@ time and memory: a 234 MB stream of 58M tokens takes about two minutes to read.
 
 Inside Docker the backend connects to `bolt://darc-el-neo4j-kg:7687`, with the credentials
 in `NEO4J_USER` and `NEO4J_PASS`. Neo4j holds the Rendition Chunks, the Indexing outcome
-per Rendition, the Property Findings, the Analysis Runs and the Prompt Set Versions. The PDFs, the Markdown
+per Rendition and Chunk set, the Property Findings, the Analysis Runs and the Prompt Set Versions. The PDFs, the Markdown
 Renditions and the Ground Truth live in files. A `Document` node is created when it is first
 indexed or analysed.
 
@@ -276,6 +299,8 @@ erDiagram
     Document ||--o{ RenditionIndex : HAS_INDEX
     Document ||--o{ PropertyFinding : HAS_FINDING
     AnalysisRun }o--o{ PropertyFinding : INCLUDES
+    AnalysisRun }o--o{ PromptSetVersion : USED_PROMPT
+    PromptSet ||--|{ PromptSetVersion : HAS_VERSION
 
     Document {
         string doi UK
@@ -283,6 +308,7 @@ erDiagram
     }
     DocumentChunk {
         string rendition
+        string chunk_set
         int index
         int page
         string text
@@ -290,30 +316,63 @@ erDiagram
     }
     RenditionIndex {
         string rendition
+        string chunk_set
+        string chunk_version
+        string chunk_values_json
+        string embedding_model
         string status
         int chunk_count
         string source_hash
+        string text_hash
+        bool figure_values
         datetime indexed_at
     }
     PropertyFinding {
         string key UK
         string doi
         string property
+        string method
+        string rendition
+        string model
+        string prompt_version
+        string settings
+        string text_hash
         bool reported
+        bool verified
         string values_json
+        string statement_json
+        string trace_id
     }
     AnalysisRun {
         string id UK
         string method
         string rendition
         string model
+        string settings
+        string chunk_version
+        bool keyword_search
         string state
+        string prompt_numbers_json
+        string outcomes_json
+    }
+    PromptSet {
+        string property UK
+    }
+    PromptSetVersion {
+        string property "unique with number"
+        int number "unique with property"
+        string text
+        string fingerprint
+        string created_at
+        string note
     }
 ```
 
+The diagram shows the main properties; [Properties](#properties) lists all of them.
+
 ```
-(:Document {doi})-[:HAS_CHUNK]->(:DocumentChunk {rendition, index, page})
-(:Document {doi})-[:HAS_INDEX]->(:RenditionIndex {rendition})
+(:Document {doi})-[:HAS_CHUNK]->(:DocumentChunk {rendition, chunk_set, index, page})
+(:Document {doi})-[:HAS_INDEX]->(:RenditionIndex {rendition, chunk_set})
 (:Document {doi})-[:HAS_FINDING]->(:PropertyFinding {key})<-[:INCLUDES]-(:AnalysisRun {id})
 (:PromptSet {property})-[:HAS_VERSION]->(:PromptSetVersion {property, number})
 (:AnalysisRun {id})-[:USED_PROMPT {property}]->(:PromptSetVersion {property, number})
@@ -321,11 +380,15 @@ erDiagram
 
 Each Property has one `PromptSet` and an append-only list of `PromptSetVersion`s, numbered
 from 1 without gaps; the highest number is the live version. A run links to the version it
-used for every Property it asks about. Findings do not link to versions (one Finding is
+used for every Property it asks about, if that version is stored. Findings do not link to versions (one Finding is
 shared by many runs); they carry the tag in `prompt_version`.
 
-A Document has one `RenditionIndex` per Rendition (`pypdf`, `ocr`), and its chunks for each
-Rendition. A Finding belongs to exactly one Document but can be included in many runs, because
+**Chunk sets.** Chunks are kept side by side, one set per [Chunk version](#chunk-versions) and
+embedding model. A set's id is a hash of the version's effective values and the embedding model's
+name; the version's own name is only a label. A Document has one `RenditionIndex` per Rendition
+(`pypdf`, `ocr`) and set, and its chunks for each of them. Neo4j grows with every set indexed.
+
+A Finding belongs to exactly one Document but can be included in many runs, because
 runs reuse stored Findings (see [Analysis Runs](#analysis-runs-the-benchmark-and-the-pipeline-cli)).
 
 ### Constraints and indexes
@@ -337,18 +400,18 @@ runs reuse stored Findings (see [Analysis Runs](#analysis-runs-the-benchmark-and
 | `analysis_run_id` | `AnalysisRun.id` | unique |
 | `prompt_set_property` | `PromptSet.property` | unique |
 | `prompt_set_version_number` | `(PromptSetVersion.property, PromptSetVersion.number)` | unique |
-| `document_chunk_embedding` | `DocumentChunk.embedding` | vector, cosine |
 
 The backend creates the constraints the first time it connects to a database
-([`src/darc-el/infra/neo4j.py`](src/darc-el/infra/neo4j.py)). It creates the vector index
-the first time it stores embedded chunks
-([`src/darc-el/indexing/neo4j_store.py`](src/darc-el/indexing/neo4j_store.py)), and the index
-takes its dimensions from those first embeddings. So changing the embedding model means
-re-embedding: vectors from different models cannot be compared, and the index keeps its
-original dimensions. Drop it with `DROP INDEX document_chunk_embedding` and index the
-Renditions again (`POST /renditions/index`). The Retrieval Method does not use the vector
-index itself. It scores the few dozen chunks of one Document and Rendition exactly, with
-`vector.similarity.cosine`.
+([`src/darc-el/infra/neo4j.py`](src/darc-el/infra/neo4j.py)). There is no vector index: the
+Retrieval Method scores the few dozen chunks of one Document, Rendition and set exactly, with
+`vector.similarity.cosine`. Vectors from different models cannot be compared, so another
+embedding model gets sets of its own, also with other dimensions.
+
+At the same moment it migrates a database from before Chunk sets, once and without re-embedding:
+existing chunks and index records join the set of `window-1200-150` with
+`nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0` (assumed: the model was never recorded), and the unused
+vector index `document_chunk_embedding` is dropped. It also gives `Document` nodes without a `doi`
+the one their file name stands for, and removes what the retired `POST /upload` wrote.
 
 ### Properties
 
@@ -360,7 +423,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | --- | --- | --- |
 | `doi` | string | The Document's DOI, lowercase (`10.1039/d3mh02090h`). Unique. |
 | `file_name` | string | Its PDF in the corpus folder (`10.1039_D3MH02090H.pdf`). Set on create. |
-| `source_type` | string | Always `pdf`. Set on create. *Written, not read.* |
+| `source_type` | string | Always `pdf`. Set on create, but absent when the node was created by a failed Indexing. *Written, not read.* |
 | `updated_at` | datetime | When the node was created. *Written, not read.* |
 
 **`DocumentChunk`** (one piece of a Markdown Rendition, see [The two Analysis Methods](#the-two-analysis-methods))
@@ -368,19 +431,26 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | Property | Type | Meaning |
 | --- | --- | --- |
 | `rendition` | string | `pypdf` or `ocr`. |
+| `chunk_set` | string | Id of the Chunk set it belongs to. |
 | `index` | int | Position of the chunk in the Rendition, from 0. |
 | `page` | int | Page the chunk was cut from. |
 | `text` | string | The chunk's text. |
-| `embedding` | list of float | Its embedding (`search_document: ` prefix). |
+| `embedding` | list of float | Its embedding (`search_document: ` prefix, and title and section when the version has `context`). |
 
-**`RenditionIndex`** (the last Indexing outcome of one Rendition)
+**`RenditionIndex`** (the last Indexing outcome of one Rendition and Chunk set)
 
 | Property | Type | Meaning |
 | --- | --- | --- |
 | `rendition` | string | `pypdf` or `ocr`. |
+| `chunk_set` | string | Id of the Chunk set. |
+| `chunk_version` | string | The Chunk version's name at the last Indexing. |
+| `chunk_values_json` | string (JSON) | The version's effective values: cutter, revision, size, overlap, cleanup, context, and `cleanup_revision` / `context_revision` when on. |
+| `embedding_model` | string | The embedding model's name. |
 | `status` | string | `indexed` or `failed`. |
-| `chunk_count` | int | Chunks stored by the last successful Indexing. |
+| `chunk_count` | int | Chunks stored by the last successful Indexing. *Written, not read*: the backend counts the chunks. |
 | `source_hash` | string | Hash of the Rendition that was indexed. If it no longer matches, `GET /documents` shows `stale`. |
+| `text_hash` | string | Hash of the text the chunks were cut from, without its frontmatter; written together with the chunks. Null for a text without `text_version`, and for older chunks. |
+| `figure_values` | bool | That text held values read from figures. |
 | `indexed_at` | datetime | Last successful Indexing. A later failure leaves it unchanged. |
 | `error` | string | Why the last Indexing failed. Null after a success. |
 | `failed_at` | datetime | Last failed Indexing. *Written, not read.* |
@@ -390,20 +460,21 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 
 | Property | Type | Meaning |
 | --- | --- | --- |
-| `key` | string | Hash of the inputs: DOI, Property, method, Rendition, model, Prompt Set version, settings and Model Parameters (`finding_key`). Unique. |
+| `key` | string | Hash of the inputs: DOI, Property, method, Rendition, model, Prompt Set version, settings, Model Parameters and the text's hash (`finding_key`). Unique. |
 | `doi`, `file_name` | string | The Document, repeated on the node. |
 | `property` | string | The Property, e.g. `overpotential`, `stability`. |
 | `method`, `rendition`, `model` | string | Analysis Method, Rendition and chat model. |
 | `prompt_version` | string | Version of the Prompt Set used. |
-| `settings` | string | The method's own inputs, e.g. `top_k` and embedding model for `retrieval`. |
+| `settings` | string | The method's own inputs: for `retrieval` the number of Chunks (`top_k`), the Chunk version's effective values, the embedding model and, when it is on, [keyword search](#keyword-search). |
 | `temperature`, `top_p`, `presence_penalty` | float | Model Parameters. Null means not sent (or not recorded when `max_tokens` is null). |
 | `max_tokens` | int | Requested token budget. Null for Findings stored before it was recorded. |
 | `reasoning_effort` | string | Model Parameter. Null as for `temperature`. |
 | `seed`, `top_k` | int | Model Parameters. Null as for `temperature`. This `top_k` is the chat model's sampling parameter, not the number of Chunks in `settings`. |
 | `use_json_schema` | bool | Whether the answer's JSON schema was sent as `response_format` (the prompt always holds it). Null means not recorded; it then counts as on. |
+| `text_hash` | string | Hash of the text the answer comes from; for `retrieval` the text the chunks were cut from. Null for a text without `text_version`. |
 | `reported` | bool | The Document reports the Property. |
-| `verified` | bool | Every evidence quote was found in the text. |
-| `values_json` | string (JSON) | List of `PropertyValue`: quantity, value, unit, normalized value, material, conditions, evidence. |
+| `verified` | bool | Every evidence quote was found in the text. *Written, not read*: worked out again from the evidence. |
+| `values_json` | string (JSON) | List of `PropertyValue`: quantity, value, unit, normalized value, material, conditions, evidence (quote, page, verified, and `from_figure` when the quote was found only among [figure values](#figure-values)). |
 | `statement_json` | string (JSON) | `Statement` (text and evidence) or `null`. |
 | `pages_asked`, `pages_failed` | int | Model calls made, and how many of them failed. |
 | `duration_s` | float | Time spent on this Finding. |
@@ -416,6 +487,8 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | --- | --- | --- |
 | `id` | string | Run id. Unique. |
 | `method`, `rendition`, `model`, `settings` | string | As on the Finding. |
+| `chunk_version` | string | Name of the Chunk version searched, when the run was planned. Null for the Prompted Method and for older runs. |
+| `keyword_search` | bool | Whether the Chunks were also ranked by keyword. Null on older runs, which means no. |
 | `temperature`, `max_tokens`, `top_p`, `reasoning_effort`, `seed`, `presence_penalty`, `top_k`, `use_json_schema` | | The effective Model Parameters, as on the Finding. |
 | `properties`, `dois` | list of string | What the run was asked to cover. |
 | `scope` | string | `corpus`, `ground_truth` or `custom`. Null for older runs. |
@@ -424,7 +497,8 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `started_at`, `finished_at` | string (ISO time) | Start and end. `finished_at` is null while running. |
 | `traced` | bool | Whether the run's model calls were traced in Langfuse, set when it starts. Null for older runs until `migrate-traces` checks them. |
 | `prompt_versions_json` | string (JSON) | Object mapping each Property to its Prompt Set Version tag (`v{number}+{fingerprint}`). |
-| `outcomes_json` | string (JSON) | List of `FindingOutcome`: DOI, Property, status (`analysed`, `reused`, `failed`), Finding key, reported, verified, error, duration. |
+| `prompt_numbers_json` | string (JSON) | Object mapping each Property to its Prompt Set Version number; `USED_PROMPT` is made from it. Empty or absent on runs from before Prompt Sets were versioned in Neo4j. |
+| `outcomes_json` | string (JSON) | List of `FindingOutcome`: DOI, Property, status (`analysed`, `reused`, `failed`), Finding key, reported, verified, error, duration, and whether the text used held figure values (absent, so false, on older runs). |
 
 **`PromptSet`** (one per Property)
 
@@ -445,13 +519,13 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 ### Writes and deletes
 
 - **Indexing a Rendition** (`POST /renditions/index`, a `retrieval` run, the pipeline)
-  replaces all of that Rendition's chunks of the Document in one transaction, and updates its
-  `RenditionIndex`. A failure updates only `status`, `error` and `failed_at`, and the old chunks
-  stay.
+  replaces the Rendition's chunks of one Chunk set of the Document in one transaction, and updates
+  that set's `RenditionIndex`. Other sets stay. A failure updates only `status`, `error`, `failed_at` and the
+  version's name, and the old chunks stay.
 - **Storing a Finding** merges the `Document` and the `PropertyFinding` by key, overwrites the
   Finding's properties, and adds `INCLUDES` from the run. A run that **reuses** a stored
   Finding only adds `INCLUDES`.
-- **`DELETE /documents/{doi}`** deletes the Document's chunks and `RenditionIndex` nodes, then
+- **`DELETE /documents/{doi}`** deletes the Document's chunks and `RenditionIndex` nodes of every set, then
   the `Document` node if it has no relationships left. A Document with Findings is kept, with
   its Findings. At startup, `Document` nodes without relationships are deleted.
 - **`DELETE /analysis/runs/{id}`** deletes the run and the Findings that no other run
@@ -468,15 +542,15 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 For Neo4j Browser (`http://localhost:7474`):
 
 ```cypher
-// Indexing state per Document and Rendition
+// Indexing state per Document, Rendition and Chunk set
 MATCH (d:Document)-[:HAS_INDEX]->(i:RenditionIndex)
-RETURN d.doi, i.rendition, i.status, i.chunk_count, i.indexed_at, i.error
-ORDER BY d.doi, i.rendition;
+RETURN d.doi, i.rendition, i.chunk_version, i.embedding_model, i.status, i.chunk_count, i.indexed_at, i.error
+ORDER BY d.doi, i.rendition, i.chunk_version;
 
-// Chunks per Document and Rendition
+// Chunks per Document, Rendition and Chunk set
 MATCH (d:Document)-[:HAS_CHUNK]->(c:DocumentChunk)
-RETURN d.doi, c.rendition, count(c) AS chunks
-ORDER BY d.doi, c.rendition;
+RETURN d.doi, c.rendition, c.chunk_set, count(c) AS chunks
+ORDER BY d.doi, c.rendition, c.chunk_set;
 
 // Every Finding for one Document and Property, with the runs that include it
 MATCH (d:Document {doi: '10.1039/d3mh02090h'})-[:HAS_FINDING]->(f:PropertyFinding {property: 'overpotential'})
@@ -489,11 +563,14 @@ OPTIONAL MATCH (r)-[:INCLUDES]->(f:PropertyFinding)
 RETURN r.id, r.method, r.rendition, r.model, r.state, r.started_at, count(f) AS findings
 ORDER BY r.started_at DESC;
 
-// The 5 chunks nearest to a chunk's embedding, across all Documents
+// The 5 chunks nearest to a chunk's embedding, across all Documents, within its Chunk set
 MATCH (:Document {doi: '10.1039/d3mh02090h'})-[:HAS_CHUNK]->(q:DocumentChunk {rendition: 'ocr', index: 0})
-CALL db.index.vector.queryNodes('document_chunk_embedding', 5, q.embedding) YIELD node, score
-MATCH (d:Document)-[:HAS_CHUNK]->(node)
-RETURN d.doi, node.rendition, node.page, score, left(node.text, 120) AS text;
+WITH q LIMIT 1
+MATCH (d:Document)-[:HAS_CHUNK]->(c:DocumentChunk {chunk_set: q.chunk_set})
+WHERE c.embedding IS NOT NULL
+RETURN d.doi, c.rendition, c.page, vector.similarity.cosine(c.embedding, q.embedding) AS score,
+       left(c.text, 120) AS text
+ORDER BY score DESC LIMIT 5;
 ```
 
 ## OCR
@@ -560,7 +637,11 @@ Output layout:
 ```
 
 Each file starts with YAML frontmatter (`source`, `method`, `page_count`, `title` or
-`model` where known, `extracted_at`), then `# <stem>` and one `## Page N` section per page.
+`model` where known, `text_version`, `extracted_at`), then `# <stem>` and one `## Page N` section per page.
+
+`text_version` marks a text whose hash is part of the identity of its Findings (see
+[Reuse](#analysis-runs-the-benchmark-and-the-pipeline-cli)); older files don't have it.
+`figures_read`, `figure_values` and `figures_failed` are explained under [Figure values](#figure-values).
 
 - **Reruns skip** PDFs that already have a `.md` file unless `overwrite` is set, so
   an interrupted OCR run continues where it stopped.
@@ -568,9 +649,49 @@ Each file starts with YAML frontmatter (`source`, `method`, `page_count`, `title
 - **If the OCR server is unreachable**, the rest of the OCR files are marked failed
   without being attempted.
 
+### Figure values
+
+The OCR writes a chart as an image tag only. Unless switched off (`read_figures: false` in `POST /extract/batch`
+and `POST /pipeline`, `--no-figures` in both CLIs), an `ocr` Text Extraction then crops each
+tagged figure from the page (`dpi` 200) and asks OvisOCR3 twice: plain OCR, and, if that shows a number, its
+`chart_parsing` prompt. The values kept go into a block right after the tag:
+
+```
+<figure-values>
+Chart title: Overpotential of different catalysts
+- Ni(OH)2: 222.7
+- Co3O4: 239.7
+</figure-values>
+```
+
+Chart parsing invents values and reads axis ticks as data, so
+([`figures.py`](src/darc-el/text_extraction/figures.py)):
+
+- a number is kept only if the plain OCR text shows it on its own (not in a formula, range, label or scale
+  bar), and at least as often as chart parsing uses it;
+- numbers in a series of three or more, evenly spaced or each ten times the last, are ticks, and so is 0; a
+  figure whose answer uses one keeps nothing;
+- if fewer than half of a figure's values are printed, only those printed with their unit are kept;
+- a unit that isn't printed next to the number is left out.
+
+A figure's answer is limited to 4,096 tokens (or the OCR model's `max_tokens`, if lower); one that is cut off
+gives no values and is not asked again.
+
+This confirms the number, not its label or what it measures: in a sample, 4 of 28 values had a wrong label. The title is often the model's own wording.
+
+The frontmatter gets `figures_read` (figures read), `figure_values` (values kept; above 0, runs count the
+Document as having figure values) and, when images could not be read, `figures_failed`. Removing the blocks
+gives back the earlier text. No Chunk cutter cuts a block. Evidence found only in a block is Verified and
+marked `from_figure` (CSV column `evidence_from_figure`).
+
+Existing Renditions get them from "Read figures" (`POST /extract/figures`, the Documents page, or
+`extract_cli.py --figures-only`). It skips Documents already done, retries failed images, and writes a Document
+only when all its figures are done, so it can be cancelled and continued. Afterwards the Document's Chunks are
+Stale. Its text has another hash if values were added or it had no `text_version` before. It takes about 6 s per figure.
+
 ### Via the API
 
-The compose file mounts `./data` read-only at `/app/data`
+The compose file mounts `./data` at `/app/data`
 (`EXTRACTION_SOURCE_ROOT`) and `./extracted` at `/app/extracted`
 (`EXTRACTION_OUTPUT_ROOT`). The folders in a request are relative to those roots and
 may not escape them.
@@ -592,9 +713,11 @@ cd darc-el-backend
 python src/extract_cli.py --source ../data --out ../extracted --method pypdf
 python src/extract_cli.py --source ../data --out ../extracted --method ocr \
   --ocr-base-url http://localhost:8200      # OCR container's host port
+python src/extract_cli.py --figures-only --ocr-base-url http://localhost:8200
 ```
 
-`--method` accepts `pypdf`, `ocr` or `both`. Add `--overwrite` to re-extract. Once the
+`--method` accepts `pypdf`, `ocr` or `both`. Add `--overwrite` to re-extract, `--dois` to
+choose Documents and `--no-figures` to skip [figure values](#figure-values). Once the
 package is installed, the same command is available as `extract-pdfs`
 (and `analyze_cli.py` as `analyze`).
 
@@ -615,9 +738,10 @@ works:
 - **`prompted`**: the Markdown Rendition is read page by page (back matter such as
   References is cut). Each page goes to the chat model with the Property's few-shot
   prompt; the values from all pages are merged.
-- **`retrieval`**: the Rendition is cut into page-bound chunks (1200 characters,
-  150 overlap), embedded and stored in Neo4j (see [Neo4j schema](#neo4j-schema)). For each Property, its retrieval queries
-  pick the 8 most similar chunks *of that Document and Rendition*. These go to the model
+- **`retrieval`**: the Rendition is cut into page-bound chunks (by the chosen
+  [Chunk version](#chunk-versions)), embedded and stored in Neo4j (see [Neo4j schema](#neo4j-schema)). For each Property, its retrieval queries
+  pick the 8 most similar chunks *of that Document, Rendition and Chunk version*, ranked by keyword too
+  with [keyword search](#keyword-search). These go to the model
   in reading order, with their page numbers, in one call with the same prompt.
 
 Both methods ask for JSON that matches a schema, with the evidence quote first. Each
@@ -635,6 +759,7 @@ quote is then searched in the text: a value whose quote is not found word for wo
 | Ground Truth | `data/ground_truth/ground_truth.xlsx` | `/app/data/ground_truth/ground_truth.xlsx` | `GROUND_TRUTH_PATH` |
 | Prompt Sets | Neo4j; seeded once from `config/prompts/<property>.yaml` | `/app/config/prompts` (seed files only; editing them changes nothing once seeded) | — |
 | DOI overrides | `config/doi_overrides.yaml` | `/app/config/doi_overrides.yaml` (mounted) | `DOI_OVERRIDES_PATH` |
+| Chunk versions | `config/chunking.yaml` | `/app/config/chunking.yaml` (mounted) | `CHUNKING_PATH` |
 
 **Managing the Ground Truth.** `GET /ground-truth` tells whether the workbook is there and
 what it holds; `PUT /ground-truth` uploads or replaces it (`.xlsx`, at most 10 MB, stored under
@@ -651,6 +776,85 @@ next DOI, are further materials of the same paper. Columns are found by header n
 (`Overpotential (mV)`, `Stability test (h)`, `Activation energy (kJ/mol)`, …). A blank
 cell means "not reported". Adding an `Activation energy (kJ/mol)` column makes Eₐ
 scorable without code changes.
+
+### Chunk versions
+
+`config/chunking.yaml` names the ways of cutting Chunks and the `default` one, which Indexing and
+the Retrieval Method use unless a request names another. It is read again for every request. Every key is required and unknown
+ones are refused:
+
+```yaml
+default: window-1200-150
+versions:
+  window-1200-150:
+    cutter: window      # or structure
+    size: 1200          # most characters in a Chunk
+    overlap: 150        # characters repeated from the Chunk before, below size
+    cleanup: false      # leave out page headers, footers and missed references
+    context: false      # embed title and section before the text
+```
+
+The shipped file has four versions, all with an overlap of 150:
+
+| Version | Cutter | Size | Cleanup | Context |
+| --- | --- | --- | --- | --- |
+| `window-1200-150` (default) | window | 1200 | no | no |
+| `structure-1200` | structure | 1200 | yes | no |
+| `structure-1200-context` | structure | 1200 | yes | yes |
+| `structure-2000-context` | structure | 2000 | yes | yes |
+
+- **`window`** cuts character windows, wherever they end.
+- **`structure`** cuts at headings, then between paragraphs, then between sentences, and joins small
+  pieces up to `size`. An HTML table stays whole with its caption; one over `size` is cut between
+  rows and each part repeats the header. `overlap` repeats whole sentences where a paragraph is
+  cut. A sentence over `size` is cut into windows. Only a table row over `size`, or a table header
+  with the row below it, or a [figure-values block](#figure-values) makes a longer Chunk.
+- **`cleanup`** leaves out, before cutting, lines repeated at the top or bottom of at least 3 pages
+  whatever their digits, and references that have no usable heading: a run of numbered entries up to
+  the end of the Document. It keeps tables, captions, images and everything before the references.
+  The Prompted Method's text is not cleaned.
+- **`context`** embeds "title, section" before each Chunk's text. This helps the search find a passage
+  that doesn't name its own topic: "The value reached 222 mV after 10 h" is embedded with the paper's
+  title and "Stability tests" in front. The title is the first level-1
+  heading, or for `pypdf` the PDF's own title when it looks like one; `pypdf` text has no sections. The
+  stored text, which the chat model reads and quotes are checked against, never has it.
+
+**Choosing a version.** `POST /renditions/index`, `POST /analysis/runs`, `POST /analysis/trial` and
+`POST /pipeline` take an optional `chunking`, the CLI's `index`, `run`, `trial`, `pipeline` and
+`retrieval-check` a `--chunking <name>`; without it the default is used. An unknown name is refused
+before any work starts (400, exit code 2). The Prompted Method ignores it. A run records the name as
+`chunk_version`, which every Findings and Benchmark CSV carries (empty for the Prompted Method and
+for runs from before it was recorded); the Reporting Matrix names it in a column when its runs differ
+in it. `GET /chunk-versions` also gives each version's `chunk_set`,
+the id its Chunks have in `GET /documents` with the current embedding model.
+
+The name is only a label. The settings recorded on runs and Findings hold the effective values,
+with the cutter's revision (`CUTTERS` in `indexing/chunks.py`, raised when a code change
+alters its Chunks) and, when they are on, those of `cleanup` and `context`; `window` keeps the short form
+`chunks=1200/150` as long as its code is unchanged and both options are off.
+
+**Changing the default** or the embedding model leaves the Chunks already in Neo4j as they are (see
+[Chunk sets](#neo4j-schema)). A `retrieval` run indexes what the new version doesn't have yet; an
+existing set is searched as it is, also when it is Stale, until it is indexed again with
+`overwrite`. Renaming a version keeps its Chunks, editing its values makes a new set.
+
+### Keyword search
+
+Off by default. With it, the Retrieval Method ranks a Document's Chunks a second time by keyword
+(BM25, with the words of the Property's queries) and fuses the two rankings by rank (reciprocal
+rank fusion), which helps with exact terms such as "η10" or "mA cm⁻²". The number of Chunks sent
+to the chat model stays the same, and nothing has to be indexed again. It is the same code as
+[`retrieval-check --option keyword`](#the-retrieval-check).
+
+`POST /analysis/runs`, `POST /analysis/trial` and `POST /pipeline` take `keyword_search: true`, the
+CLI's `run`, `trial` and `pipeline` a `--keyword-search`. The Prompted Method ignores it. A run
+records it as `keyword_search` and in its `settings`, so results with and without it are never
+reused for each other, are separate Benchmark groups, and are named in the Reporting Matrix's
+columns when its runs differ in it. The settings also hold a revision (`KEYWORD_REVISION` in
+`analysis/retrieval_options.py`), to be raised when a code change alters the ranking.
+
+It works for both Renditions, but in the check only `ocr` gained without a loss: on `pypdf` it found
+more targets overall and 1 or 2 fewer for Economic Viability.
 
 ### Prompt Sets
 
@@ -753,7 +957,8 @@ and `--ocr-base-url` point to the host ports of the model containers. Without th
 URLs come from `config/llm_models.yaml`, whose host names only resolve inside compose.
 Findings, runs and chunks go to Neo4j at `bolt://localhost:7687` (see
 [Neo4j schema](#neo4j-schema)), with the credentials read from `.env`; `--no-store` keeps Findings, runs and chunks in
-memory. Prompt Sets are always read from Neo4j, also with `--no-store`.
+memory. Prompt Sets are always read from Neo4j, also with `--no-store`; only
+[`retrieval-check`](#the-retrieval-check) can do without.
 
 ```bash
 # which Ground Truth Documents have which Rendition
@@ -766,10 +971,24 @@ python src/analyze_cli.py run --method retrieval --rendition ocr \
 
 # index Rendition Chunks ahead of time (runs also index missing Documents themselves)
 python src/analyze_cli.py index --rendition ocr --embed-base-url http://localhost:8201
+# index, run, trial and pipeline take another Chunk version of config/chunking.yaml
+python src/analyze_cli.py index --rendition ocr --chunking <name> --embed-base-url http://localhost:8201
+
+# run, trial and pipeline can also rank the Chunks by keyword
+python src/analyze_cli.py run --method retrieval --rendition ocr --keyword-search \
+  --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
 
 # score the newest completed run per method x Rendition x model x Model Parameters
 # (temperature, max_tokens, top_p, reasoning_effort, seed, presence_penalty, top_k, use_json_schema)
+# x settings (e.g. the Chunk version's values) x whether any Document had figure values
 python src/analyze_cli.py benchmark --latest
+
+# how often retrieval finds known values and quotes (embedding model only, no chat model)
+python src/analyze_cli.py retrieval-check --embed-base-url http://localhost:8201
+# the same for another Chunk version of config/chunking.yaml
+python src/analyze_cli.py retrieval-check --chunking <name> --embed-base-url http://localhost:8201
+# the same with keyword search on top (or: neighbours)
+python src/analyze_cli.py retrieval-check --option keyword --embed-base-url http://localhost:8201
 
 # everything: PDFs -> Markdown -> Chunks -> 4 runs -> Benchmark
 python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \
@@ -786,20 +1005,65 @@ Options that matter:
   model, Prompt Set version, the method's settings and the Model Parameters: `max_tokens` (the
   requested budget, not the raised one of a length retry), `temperature`, `top_p`,
   `reasoning_effort`, `seed`, `presence_penalty` and `top_k` when sent, and `use_json_schema`
-  when off. `request_timeout` is not part of it. A run reuses a stored Finding
-  with the same key, so an interrupted run continues where it stopped, and two runs
+  when off. `request_timeout` is not part of it. A hash of the text, without its frontmatter, is:
+  after a Text Extraction that changes the text, a run asks again and older runs keep their
+  Findings. The `retrieval` method uses the text its Chunks were cut from, so with Stale
+  Chunks it reuses the old Findings until they are indexed again. A text from before `text_version`
+  has no hash and adds nothing to the key, so its Findings stay reusable. The `prompted`
+  method needs the Rendition for this, also to reuse a Finding. A run reuses a stored
+  Finding with the same key, so an interrupted run continues where it stopped, and two runs
   that share Findings both point to them. `--overwrite` (pipeline:
-  `--overwrite-findings`, `--overwrite-index`, `--overwrite-extraction`) asks again.
+  `--overwrite-findings`; API: `overwrite`, `overwrite_findings`) asks again and replaces the
+  Finding with the same key. **This changes the results of older runs**: every run that shares the
+  Finding shows the new answer, and so does its Benchmark. The pipeline's `--overwrite-index` and
+  `--overwrite-extraction` redo Chunks and Markdown, not Findings.
 - **Output files:** `run` writes `extracted/runs/<id>.csv` (one row per value) and
   `<id>.json`. `benchmark` writes `extracted/benchmarks/benchmark_<time>.json`, `.csv`
   and `_documents.csv`. `pipeline` writes all of these to `extracted/pipeline/`. Every CSV has a
   column for each recorded Model Parameter: `temperature`, `max_tokens`, `top_p`,
   `reasoning_effort`, `seed`, `presence_penalty`, `top_k` and `use_json_schema`, with a dash for
-  "not sent" and an empty cell for "not recorded".
+  "not sent" and an empty cell for "not recorded", and also `settings` and `figure_documents`: in
+  how many of the run's Documents the text held values read from figures. `evidence_from_figure`
+  tells whether a quote was found only among such values.
 
 The pipeline skips work that already exists at every stage. If the OCR container is not
 running, OCR extraction fails fast with the command to start it, the runs for Documents
 without OCR Markdown are skipped, and the pipeline ends `partial`.
+
+### The retrieval check
+
+`retrieval-check` measures retrieval without a chat model, to compare ways of cutting Chunks. It
+looks for two kinds of target, per Rendition, Document and Property:
+
+- `value`: each distinct Ground Truth value, written with its unit, also in a list
+  ("310, 350 and 390 mV") or in another unit ("0.31 V"). The material it belongs to is not checked.
+- `quote`: each Verified quote of the stored Prompted Findings of the same Rendition, once.
+
+A target is found when one retrieved Chunk contains it: a quote cut in two by a Chunk border is a
+miss. A target the Rendition doesn't contain is counted under `not in text`, not as a miss. The
+table gives the targets found in the top 4, 8, 12 and 16 Chunks, and within the best 9,600
+characters (the last Chunk is cut off there), so that larger Chunks gain nothing from their size.
+Below it are the Documents left out, those with a one-page PDF, and the
+targets missed in the top 8, with their pages.
+
+`--chunking <name>` checks another [Chunk version](#chunk-versions) than the default; the result
+names the version and its effective values.
+
+`--option` tries something on top of the Retrieval Method's default ranking; the result names it:
+
+- `keyword`: what runs do with [keyword search](#keyword-search);
+- `neighbours`: each retrieved Chunk brings along the ones before and after it. Only the check can do this. It sends more text,
+  so compare within the 9,600 characters too.
+
+It cuts and embeds in memory and only reads from Neo4j. Without Neo4j it uses the Ground Truth
+only and says so. A Property without a Prompt Set in Neo4j takes its queries from `config/prompts`,
+which is also named in the result. The JSON in `extracted/retrieval_checks/`
+holds every target with its rank, the queries, the embedding model and each Rendition's
+fingerprint, but no time, so two files can be compared directly. New Prompted Findings add quotes,
+so compare results made from the same Findings. Chunks are embedded one at a time, because the
+embedding server gives slightly different vectors when it works on several texts at once; for the same
+reason, let nothing else use it during the check. Embedding both Renditions of the whole Corpus takes
+about 15 minutes on the CPU server; `--dois` and `--renditions` narrow it.
 
 ### Via the API
 
@@ -862,16 +1126,22 @@ missing or Langfuse unreachable, it exits 1 and changes nothing.
 
 ### Benchmark metrics
 
-Runs are grouped by Analysis Method, Rendition, chat model and every recorded Model Parameter, and
-by default the newest completed run of each group is scored. Runs with different seeds are separate
+Runs are grouped by Analysis Method, Rendition, chat model, every recorded Model Parameter, the
+method's `settings` (number of Chunks, the Chunk version's effective values, embedding model, keyword search) and whether
+any Document's text held figure values; older runs count as without. By default the newest completed run of
+each group is scored. Runs with different seeds are separate
 groups; nothing is averaged over them. An unrecorded `use_json_schema` groups with on. The CLI's
 table names `seed`, `presence_penalty` (as `presence`) and `top_k` only when sent, and the schema
-only when off (`schema=off`).
+only when off (`schema=off`). It adds the `settings` for the Retrieval Method, and `figures=N` when N
+Documents had figure values.
 
 Per run x Property, over the Documents that are in the run and in the Ground Truth,
 minus the `source_doi` of the few-shot examples. A run with none of these gets no rows; when
 none of the chosen runs has any, `POST /benchmark` answers 400 "No Ground Truth Documents in
-scope" and the pipeline's Benchmark stage is `skipped` with that message:
+scope" and the pipeline's Benchmark stage is `skipped` with that message. The report's
+`possibly_incomplete` (and a line under the CLI's table) names the scored Documents that are possibly
+incomplete now, whatever they were when the run was made: what they are said not to report may be on the
+missing pages. The scores are the same either way.
 
 | Column | Meaning |
 | --- | --- |
@@ -892,7 +1162,7 @@ scope" and the pipeline's Benchmark stage is `skipped` with that message:
 | `corpus/` | Corpus: the Documents, upload, the Document list and delete, reading Markdown Renditions (pages, back matter, fingerprints), and the `/documents` and `/upload` routes |
 | `text_extraction/` | Text Extraction: pypdf and OCR, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation, and the `/extract` and `/ocr` routes |
 | `indexing/` | Indexing: Chunk cutting, the embedding model, the indexer, the chunk store (Neo4j and in memory), its Background Operation and `/renditions/index` routes |
-| `analysis/` | Analysis: the models (answers, Findings, runs, Finding keys), Prompt Sets (checking, fingerprints, the versioned repository in Neo4j and in memory, seeding), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |
+| `analysis/` | Analysis: the models (answers, Findings, runs, Finding keys), Prompt Sets (checking, fingerprints, the versioned repository in Neo4j and in memory, seeding), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, the retrieval check, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |
 | `ground_truth/` | Ground Truth: reading the workbook, the expected values, the workbook file and its previous version (replace, restore, delete), and the `/ground-truth` routes |
 | `benchmark/` | Benchmark: scoring Findings against the Ground Truth, the summaries, the CSV and text output, and the `/benchmark` route |
 | `corpus_analysis/` | Corpus Analysis: the Reporting Matrix, readiness, export, and the `/corpus` and `/corpus/export` routes |
@@ -928,7 +1198,7 @@ ahead of the editable install, which points at the main checkout:
 `"<main checkout>/darc-el-backend/.venv/Scripts/python" -m pytest -q`. The repo path contains a
 space: quote every path.
 
-**Neo4j tests.** The Analysis store and Prompt Set repository tests also run against Neo4j when
+**Neo4j tests.** The Analysis store, chunk store and Prompt Set repository tests also run against Neo4j when
 `NEO4J_TEST_URI` (with `NEO4J_TEST_USER`, `NEO4J_TEST_PASS`) names a **throwaway** database; they
 wipe it. Otherwise they are skipped. Never point them at the live `darc-el-neo4j-kg`. The
 throwaway one comes from `compose.test.yml` (compose project `darc-el-test`, own volumes, host

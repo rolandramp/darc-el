@@ -108,9 +108,10 @@ class AnalysisRunService:
 
     # -- planning ---------------------------------------------------------
 
-    def check(self, method: AnalysisMethod) -> None:
-        """NotConfigured when this Analysis Method is not set up."""
-        self.methods.check(method)
+    def check(self, method: AnalysisMethod, chunking: str | None = None) -> None:
+        """NotConfigured when this Analysis Method is not set up, ValueError when it needs a
+        Chunk version and `chunking` names an unknown one."""
+        self.methods.check(method, chunking)
 
     def documents_with(self, rendition: Rendition) -> set[str]:
         """The DOIs of the Documents that have a Markdown Rendition of this kind."""
@@ -123,7 +124,7 @@ class AnalysisRunService:
 
         Each Property uses the version of its Prompt Set that is the latest now; a save while
         the run executes does not change it. PromptSetNotFound for a Property without one."""
-        self.methods.check(request.method)
+        chunk_version = self.methods.version(request.method, request.chunking)
         properties = list(dict.fromkeys(request.properties))
         versions = {prop: self.prompt_sets.latest(prop) for prop in properties}
         prompt_sets = {prop: version.prompt_set for prop, version in versions.items()}
@@ -143,7 +144,11 @@ class AnalysisRunService:
             method=request.method,
             rendition=request.rendition,
             model=asker.model,
-            settings=self.methods.settings(request.method),
+            settings=self.methods.settings(
+                request.method, request.chunking, request.keyword_search
+            ),
+            chunk_version=chunk_version.name if chunk_version else None,
+            keyword_search=self.methods.keyword_search(request.method, request.keyword_search),
             temperature=asker.temperature,
             max_tokens=asker.max_tokens,
             top_p=asker.top_p,
@@ -194,7 +199,7 @@ class AnalysisRunService:
         run.state, run.message = "running", "Run in progress."
         self.store.save_run(run)
         try:
-            method = self.methods.build(run.method, asker)
+            method = self.methods.build(run.method, asker, run.chunk_version, run.keyword_search)
             for doi in run.dois:
                 # One Trace per Document, in the run's Session. This runs in the operation's
                 # worker thread, so the Trace holds every call the method makes for it.
@@ -261,11 +266,28 @@ class AnalysisRunService:
         trace_id: str | None = None,
     ) -> FindingOutcome:
         """One Document x Property. A Finding it creates records `trace_id`, the Trace it was
-        made in; a reused one keeps the Trace that produced it."""
+        made in; a reused one keeps the Trace that produced it. The key holds the hash of the text
+        the method uses, so a changed text is asked about again."""
         prop = prompt_set.property
         max_tokens = run.max_tokens
         if not parameters_recorded(max_tokens):
             raise RuntimeError("the run has no recorded Model Parameters")
+        started = time.monotonic()
+
+        def failed(error: Exception, figure_values: bool = False) -> FindingOutcome:
+            return FindingOutcome(
+                doi=doi,
+                property=prop,
+                status="failed",
+                error=str(error),
+                duration_s=round(time.monotonic() - started, 2),
+                figure_values=figure_values,
+            )
+
+        try:
+            text = method.source_text(doi, run.rendition)
+        except FINDING_ERRORS as exc:
+            return failed(exc)
         key = finding_key(
             doi,
             prop,
@@ -282,6 +304,7 @@ class AnalysisRunService:
             presence_penalty=run.presence_penalty,
             top_k=run.top_k,
             use_json_schema=run.use_json_schema,
+            text_hash=text.text_hash,
         )
         stored = None if overwrite else self.store.get_finding(key)
         if stored is not None:
@@ -293,19 +316,13 @@ class AnalysisRunService:
                 key=key,
                 reported=stored.reported,
                 verified=stored.verified,
+                figure_values=text.figure_values,
             )
 
-        started = time.monotonic()
         try:
             result = method.find(doi, run.rendition, prompt_set)
         except FINDING_ERRORS as exc:
-            return FindingOutcome(
-                doi=doi,
-                property=prop,
-                status="failed",
-                error=str(exc),
-                duration_s=round(time.monotonic() - started, 2),
-            )
+            return failed(exc, text.figure_values)
         duration = round(time.monotonic() - started, 2)
         stored = StoredFinding(
             **result.finding.model_dump(exclude={"verified"}),
@@ -324,6 +341,7 @@ class AnalysisRunService:
             presence_penalty=run.presence_penalty,
             top_k=run.top_k,
             use_json_schema=run.use_json_schema,
+            text_hash=text.text_hash,
             pages_asked=result.calls,
             pages_failed=result.failed_calls,
             duration_s=duration,
@@ -339,6 +357,7 @@ class AnalysisRunService:
             reported=stored.reported,
             verified=stored.verified,
             duration_s=duration,
+            figure_values=text.figure_values,
         )
 
     def run(self, request: AnalysisRunRequest, **kwargs) -> AnalysisRun:

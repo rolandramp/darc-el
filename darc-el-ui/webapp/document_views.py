@@ -3,9 +3,12 @@
 A Document is a PDF in the backend's data folder, named after its DOI. For each
 Rendition (pypdf, OCR) the page shows whether Text Extraction wrote it and whether
 it is indexed, and lets the user upload PDFs, delete Documents and start Text
-Extraction or Indexing, one Document at a time or for every Document that needs it.
+Extraction, reading figures or Indexing, one Document at a time or for every Document that needs it.
+The page is about one Chunk version, the default or the one picked in ?chunking=: Indexing
+starts with it, and the Indexing states and counts are its. Every Chunk set kept is listed too.
 It also counts, per Rendition, the Documents extracted and indexed, and lists the
 Documents not ready (failed Text Extraction, failed Indexing or Stale Chunks) with Delete.
+A Document that is possibly incomplete (a one-page PDF) has a badge; ?show=incomplete lists only those.
 Only one backend job runs at a time; the page reloads while one does.
 
 The page also manages the Ground Truth workbook: upload or replace it, download it,
@@ -15,15 +18,16 @@ restore the version the last upload replaced, or delete it.
 from __future__ import annotations
 
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlencode
 
 import httpx
 from django.conf import settings
 from django.contrib import messages
 from django.http import HttpResponse
 from django.shortcuts import redirect, render
+from django.urls import reverse
 
-from webapp.analysis_views import _call, _error_detail, _url
+from webapp.analysis_views import _call, _error_detail, _url, chunk_version_choices
 from webapp.health import ServiceHealth, service_health
 from webapp.model_parameters import OCR_OVERRIDES, override_fields, overrides
 from webapp.readiness import EXTRACTION_BADGES, INDEXING_BADGES, INDEXING_LABELS
@@ -34,6 +38,7 @@ RENDITION_LABELS = dict(RENDITIONS)
 # Jobs that keep each other out: while one runs, the page offers no new work.
 JOBS = [
     ("/extract/status", "Text Extraction"),
+    ("/extract/figures/status", "Reading figures"),
     ("/renditions/index/status", "Indexing"),
     ("/pipeline/status", "A pipeline"),
     ("/analysis/status", "An Analysis Run"),
@@ -44,6 +49,7 @@ REFRESH_SECONDS = 5
 
 # Indexing states that "Index all that need it" works on.
 NEEDS_INDEXING = {"not_indexed", "failed", "stale"}
+INDEX_ACTIONS = {"index", "index_pending"}
 # Indexing states that keep a Document out of Analysis Runs until fixed.
 NOT_READY_INDEXING = {"failed", "stale"}
 
@@ -88,6 +94,8 @@ def _upload(request) -> None:
         messages.error(request, "Choose at least one PDF to upload.")
         return
     data: dict[str, Any] = {"extract": request.POST.getlist("extract")}
+    if "skip_figures" in request.POST:
+        data["read_figures"] = "false"
     doi = str(request.POST.get("doi", "")).strip()
     if doi:
         data["doi"] = doi
@@ -202,8 +210,48 @@ def _start_extraction(
         )
 
 
-def _start_indexing(request, dois: list[str], rendition: str, overwrite: bool) -> None:
+def _start_figures(request, dois: list[str]) -> None:
+    _, error = _call("POST", "/extract/figures", json={"dois": dois})
+    if error:
+        messages.error(request, error)
+    else:
+        messages.success(request, f"Reading figures started for {len(dois)} Document(s).")
+
+
+def _cancel_figures(request) -> None:
+    _, error = _call("POST", "/extract/figures/cancel")
+    if error:
+        messages.error(request, error)
+    else:
+        messages.success(
+            request, "Reading figures stops after the current figure; finished Documents are kept."
+        )
+
+
+def _needs_figures(document: dict[str, Any]) -> bool:
+    """Whether its OCR Rendition has figures not read yet, or images that failed."""
+    extraction = document["renditions"]["ocr"]["extraction"]
+    figures = extraction.get("figures")
+    return extraction["state"] == "exists" and (figures is None or bool(figures["failed"]))
+
+
+def _start_pending_figures(request) -> None:
+    listing, error = _call("GET", "/documents")
+    dois = [d["doi"] for d in (listing or {}).get("documents", []) if _needs_figures(d)]
+    if error:
+        messages.error(request, error)
+    elif not dois:
+        messages.success(request, "The figures of every OCR Rendition are read.")
+    else:
+        _start_figures(request, dois)
+
+
+def _start_indexing(
+    request, dois: list[str], rendition: str, overwrite: bool, chunking: str
+) -> None:
     payload = {"rendition": rendition, "dois": dois, "overwrite": overwrite}
+    if chunking:
+        payload["chunking"] = chunking
     _, error = _call("POST", "/renditions/index", json=payload)
     if error:
         messages.error(request, error)
@@ -211,17 +259,72 @@ def _start_indexing(request, dois: list[str], rendition: str, overwrite: bool) -
         messages.success(
             request,
             f"Indexing of the {RENDITION_LABELS[rendition]} Rendition started for "
-            f"{len(dois)} Document(s).",
+            f"{len(dois)} Document(s){f', Chunk version {chunking}' if chunking else ''}.",
         )
 
 
-def _pending(rendition: str, step: str) -> tuple[list[str], str | None]:
-    """DOIs whose Rendition still needs Text Extraction or Indexing, or an error message."""
+# -- Chunk versions ---------------------------------------------------------
+
+
+def _of_chunk_version(
+    documents: list[dict[str, Any]], versions: dict[str, Any], chunking: str
+) -> list[dict[str, Any]]:
+    """The Documents of GET /documents with each Rendition's `indexing` the state of the Chunk
+    version `chunking` ("" for the default), and in `chunk_sets` every Chunk set it has."""
+    set_ids = {version["name"]: version["chunk_set"] for version in versions["options"]}
+    default = set_ids.get(versions["default"])
+    chosen = set_ids.get(chunking) if chunking else default
+
+    def rendition(status: dict[str, Any]) -> dict[str, Any]:
+        indexing, others = status["indexing"], status.get("other_chunk_sets") or []
+        own = {
+            **indexing,
+            "chunk_version": versions["default"] or "default",
+            "embedding_model": versions["embedding_model"],
+        }
+        kept = indexing["state"] != "unknown" and (
+            indexing["state"] != "not_indexed" or indexing.get("chunk_count")
+        )
+        if indexing["state"] == "unknown" or (chosen is None and chunking):
+            shown = {"state": "unknown"}
+        elif chosen == default:
+            shown = indexing
+        else:
+            shown = next(
+                (other for other in others if other["chunk_set"] == chosen),
+                {"state": "not_indexed"},
+            )
+        return {
+            **status,
+            "indexing": shown,
+            "chunk_sets": [
+                {
+                    **chunk_set,
+                    "label": INDEXING_LABELS.get(chunk_set["state"], chunk_set["state"]),
+                    "other_model": chunk_set["embedding_model"] != versions["embedding_model"],
+                }
+                for chunk_set in ([own] if kept else []) + others
+            ],
+        }
+
+    return [
+        {**document, "renditions": {k: rendition(s) for k, s in document["renditions"].items()}}
+        for document in documents
+    ]
+
+
+def _pending(
+    rendition: str, step: str, versions: dict[str, Any], chunking: str
+) -> tuple[list[str], str | None]:
+    """DOIs whose Rendition still needs Text Extraction, or Indexing with the Chunk version, or
+    an error message."""
+    if step == "index" and chunking and versions["error"]:
+        return [], versions["error"]  # its Chunk sets can't be told
     listing, error = _call("GET", "/documents")
     if error:
         return [], error
     dois = []
-    for document in listing.get("documents", []):
+    for document in _of_chunk_version(listing.get("documents", []), versions, chunking):
         status = document["renditions"][rendition]
         if step == "extract" and status["extraction"]["state"] != "exists":
             dois.append(document["doi"])
@@ -234,7 +337,7 @@ def _pending(rendition: str, step: str) -> tuple[list[str], str | None]:
     return dois, None
 
 
-def _handle_post(request) -> None:
+def _handle_post(request, versions: dict[str, Any], chunking: str) -> None:
     action = str(request.POST.get("action", "")).strip()
     rendition = str(request.POST.get("rendition", "")).strip()
     if action in {"extract", "index", "extract_pending", "index_pending"} and (
@@ -244,7 +347,7 @@ def _handle_post(request) -> None:
         return
     overwrite = request.POST.get("overwrite") == "1"
     doi = str(request.POST.get("doi", "")).strip()
-    # The OCR Model Parameters the user changed; pypdf has none.
+    # The OCR Model Parameters the user changed, and whether figures are read; pypdf has none.
     parameters: dict[str, Any] = {}
     if action in {"extract", "extract_pending"} and rendition == "ocr":
         try:
@@ -252,6 +355,8 @@ def _handle_post(request) -> None:
         except ValueError as exc:
             messages.error(request, f"Text Extraction not started: {exc}")
             return
+        if "skip_figures" in request.POST:
+            parameters["read_figures"] = False
 
     if action in GROUND_TRUTH_ACTIONS:
         GROUND_TRUTH_ACTIONS[action](request)
@@ -259,13 +364,19 @@ def _handle_post(request) -> None:
         _upload(request)
     elif action == "delete":
         delete_document(request)
+    elif action == "figures":
+        _start_figures(request, [doi])
+    elif action == "figures_pending":
+        _start_pending_figures(request)
+    elif action == "cancel_figures":
+        _cancel_figures(request)
     elif action == "extract":
         _start_extraction(request, [doi], rendition, overwrite, parameters)
     elif action == "index":
-        _start_indexing(request, [doi], rendition, overwrite)
+        _start_indexing(request, [doi], rendition, overwrite, chunking)
     elif action in {"extract_pending", "index_pending"}:
         step = action.removesuffix("_pending")
-        dois, error = _pending(rendition, step)
+        dois, error = _pending(rendition, step, versions, chunking)
         if error:
             messages.error(request, error)
         elif not dois:
@@ -275,7 +386,7 @@ def _handle_post(request) -> None:
             _start_extraction(request, dois, rendition, overwrite=False, parameters=parameters)
         else:
             # Stale and failed ones still hold Chunks, which only overwrite replaces.
-            _start_indexing(request, dois, rendition, overwrite=True)
+            _start_indexing(request, dois, rendition, overwrite=True, chunking=chunking)
     else:
         messages.error(request, f"Unknown action {action!r}.")
 
@@ -343,6 +454,7 @@ def _cells(
                 "extraction": extraction,
                 "extraction_badge": EXTRACTION_BADGES.get(extraction["state"], "status-warn"),
                 "indexing": indexing,
+                "chunk_sets": status["chunk_sets"],
                 "indexing_badge": INDEXING_BADGES.get(indexing["state"], "status-warn"),
                 "indexing_label": INDEXING_LABELS.get(indexing["state"], indexing["state"]),
                 "extract_blocked": extract_blocked or None,
@@ -355,11 +467,34 @@ def _cells(
     return cells
 
 
+def _page_query(chunking: str, incomplete_only: bool) -> str:
+    """The page's query string for the picked Chunk version and filter, "" for the defaults."""
+    query = {}
+    if chunking:
+        query["chunking"] = chunking
+    if incomplete_only:
+        query["show"] = "incomplete"
+    return f"?{urlencode(query)}" if query else ""
+
+
 def document_page(request):
-    if request.method == "POST":
-        _handle_post(request)
-        # Redirect, so the automatic reload does not post the form again.
+    versions = chunk_version_choices()
+    # The page's forms post to its own URL, so the picked version and filter stay in the query.
+    incomplete_only = request.GET.get("show") == "incomplete"
+    chunking = str(request.GET.get("chunking", "")).strip()
+    names = [version["name"] for version in versions["options"]]
+    unknown = chunking and not versions["error"] and chunking not in names
+    if unknown and (request.method != "POST" or request.POST.get("action") in INDEX_ACTIONS):
+        messages.error(
+            request, f"No Chunk version {chunking!r}; there are: {', '.join(names)}. Pick one."
+        )
         return redirect("document")
+    if chunking == versions["default"]:
+        chunking = ""
+    if request.method == "POST":
+        _handle_post(request, versions, chunking)
+        # Redirect, so the automatic reload does not post the form again.
+        return redirect(reverse("document") + _page_query(chunking, incomplete_only))
 
     listing, documents_error = _call("GET", "/documents")
     ground_truth, ground_truth_error = _call("GET", "/ground-truth")
@@ -372,8 +507,9 @@ def document_page(request):
     )
     health = _service_health()
 
-    documents = (listing or {}).get("documents", [])
+    documents = _of_chunk_version((listing or {}).get("documents", []), versions, chunking)
     rows = [{**document, "cells": _cells(document, busy, health)} for document in documents]
+    incomplete = [row for row in rows if row.get("possibly_incomplete")]
     readiness, not_ready = _readiness(documents)
     pending = []
     for key, label in RENDITIONS:
@@ -409,7 +545,14 @@ def document_page(request):
         "backend_base_url": settings.BACKEND_BASE_URL,
         "active_page": "document",
         "renditions": RENDITIONS,
+        "chunk_versions": versions,
+        "chunking": chunking,
         "rows": rows,
+        "shown_rows": incomplete if incomplete_only else rows,
+        "incomplete_count": len(incomplete),
+        "incomplete_only": incomplete_only,
+        "all_url": _page_query(chunking, False) or reverse("document"),
+        "incomplete_url": _page_query(chunking, True),
         "pending": pending,
         "readiness": readiness,
         "not_ready": not_ready,
@@ -419,6 +562,9 @@ def document_page(request):
         "index_error": (listing or {}).get("index_error"),
         "extraction_status": statuses["Text Extraction"],
         "index_status": statuses["Indexing"],
+        "figures_status": statuses["Reading figures"],
+        "to_read_figures": sum(1 for document in documents if _needs_figures(document)),
+        "figures_blocked": (busy and f"{busy} is running") or _unavailable(health, "ocr"),
         "busy": busy,
         "ocr_unavailable": _unavailable(health, "ocr"),
         "ocr_parameters": ocr_parameters(),

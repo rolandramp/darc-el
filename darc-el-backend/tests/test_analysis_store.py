@@ -12,10 +12,12 @@ from analysis import (
     migrate_traces,
 )
 from analysis.prompt_store import reset_seeded
+from corpus import SourceText
 from indexing import Neo4jChunkStore, RenditionChunk
 from infra.neo4j import Neo4jConnection
 from vocabulary import Property, Rendition
 
+from tests.fakes import WINDOW_SET
 from tests.paths import REPO_ROOT
 from tests.test_analysis_run_service import A, B, RunFixture, save_stricter
 from tests.test_trace_migration import FakeLookup, trace
@@ -58,6 +60,19 @@ class StoreContract:
                 for record in (self.store.get_run(run.id), *self.store.run_findings(run.id)):
                     self.assertEqual({name: getattr(record, name) for name in sent}, parameters)
                     self.assertIs(record.use_json_schema, True)
+
+    def test_a_run_keeps_the_chunk_version_it_searched(self):
+        run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+        self.assertIsNone(self.store.get_run(run.id).chunk_version)
+        self.store.save_run(run.model_copy(update={"chunk_version": "small"}))
+        self.assertEqual(self.store.get_run(run.id).chunk_version, "small")
+        self.assertEqual([r.chunk_version for r in self.store.list_runs()], ["small"])
+
+    def test_a_run_keeps_whether_it_searched_by_keyword(self):
+        run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+        self.assertIs(self.store.get_run(run.id).keyword_search, False)
+        self.store.save_run(run.model_copy(update={"keyword_search": True}))
+        self.assertIs(self.store.get_run(run.id).keyword_search, True)
 
     def test_a_finding_gets_a_trace_id_only_when_it_has_none(self):
         run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
@@ -166,6 +181,7 @@ class Neo4jStoreTest(StoreContract, RunFixture):
         old = self.store.get_run("old")
         self.assertEqual(old.prompt_versions, {Property.OVERPOTENTIAL: "v3+0123456789ab"})
         self.assertEqual(old.prompt_numbers, {})
+        self.assertIs(old.keyword_search, False)
         self.assertEqual(self.used_prompts("old"), [])
 
     def cypher(self, query, **params):
@@ -190,8 +206,8 @@ class Neo4jStoreTest(StoreContract, RunFixture):
 
     def index(self, chunks, doi):
         chunk = RenditionChunk(doi=doi, rendition=Rendition.OCR, index=0, page=1, text="x")
-        chunks.replace(doi, "x.pdf", Rendition.OCR, [chunk])
-        chunks.record_index(doi, "x.pdf", Rendition.OCR, "indexed", chunk_count=1)
+        chunks.replace(doi, "x.pdf", Rendition.OCR, WINDOW_SET, [chunk], SourceText())
+        chunks.record_index(doi, "x.pdf", Rendition.OCR, WINDOW_SET, "indexed", chunk_count=1)
 
     def test_deleting_a_document_without_findings_drops_its_node(self):
         chunks = self.chunk_store()

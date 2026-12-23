@@ -47,6 +47,9 @@ KINDS: dict[str, OperationKind] = {
     "extraction": OperationKind(
         "Extraction", "Text Extraction", "No extraction has been requested yet."
     ),
+    "figures": OperationKind(
+        "Reading figures", "Reading figures", "No figures have been read yet."
+    ),
     "indexing": OperationKind("Indexing", "Indexing", "No Indexing has been requested yet."),
     "pipeline": OperationKind("Pipeline", "A pipeline", "No pipeline has been started yet."),
     "analysis": OperationKind(

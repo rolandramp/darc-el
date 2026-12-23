@@ -120,6 +120,7 @@ class MarkdownExtractionServiceTests(unittest.TestCase):
         markdown = (self.out / "pypdf" / "a_paper.md").read_text(encoding="utf-8")
         self.assertTrue(markdown.startswith('---\nsource: "a_paper.PDF"\nmethod: "pypdf"\n'))
         self.assertIn("page_count: 2", markdown)
+        self.assertIn("\ntext_version: 2\n", markdown)
         self.assertIn("# a_paper\n", markdown)
         self.assertIn("## Page 1\n\nOverpotential page", markdown)
         self.assertIn("## Page 2\n\nStability", markdown)

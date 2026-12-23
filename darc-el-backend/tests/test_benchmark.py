@@ -8,10 +8,12 @@ from unittest.mock import patch
 from analysis import (
     AnalysisRun,
     Evidence,
+    FindingOutcome,
     InMemoryAnalysisStore,
     PropertyValue,
     Statement,
     StoredFinding,
+    findings_to_csv,
     node_to_run,
     run_to_node,
 )
@@ -31,6 +33,7 @@ from workspace import MemoryStorage, Workspace
 import analyze_cli
 import main
 from tests.fakes import (
+    CHUNK_VERSIONS,
     FakeModels,
     InMemoryPromptSetRepository,
     cli_workspace,
@@ -92,6 +95,8 @@ def make_run(
     presence_penalty=None,
     top_k=None,
     use_json_schema=True,
+    settings="",
+    figure_dois=(),
 ):
     return AnalysisRun(
         id=run_id,
@@ -106,6 +111,12 @@ def make_run(
         presence_penalty=presence_penalty,
         top_k=top_k,
         use_json_schema=use_json_schema,
+        settings=settings,
+        outcomes=[
+            FindingOutcome(doi=d, property=p, status="reused", figure_values=True)
+            for d in figure_dois
+            for p in (Property.OVERPOTENTIAL, Property.STABILITY)
+        ],
         properties=[
             Property.OVERPOTENTIAL,
             Property.ECONOMIC_VIABILITY,
@@ -210,6 +221,25 @@ class BenchmarkServiceTest(unittest.TestCase):
             {"no_ground_truth"},
         )
 
+    def test_names_the_scored_documents_that_are_possibly_incomplete(self):
+        store = populated_store()
+        only_b = make_run("only-b", "2026-12-07T10:00:00")
+        only_b.dois = [B]
+        store.save_run(only_b)
+        # X is a few-shot source and the last one is not in the Ground Truth: neither is scored.
+        incomplete = {C, A, X, "10.1000/not-in-ground-truth"}
+        service = BenchmarkService(
+            store, GROUND_TRUTH, excluded_dois={X}, possibly_incomplete=incomplete
+        )
+        report = service.benchmark(["r1", "only-b"])
+        self.assertEqual(report.possibly_incomplete, [A, C])
+        self.assertIn(f"possibly incomplete (one-page PDF): {A}, {C}", format_report(report))
+        self.assertEqual(report.rows[:3], self.report.rows)  # the scores don't change
+
+        without = service.benchmark(["only-b"])
+        self.assertEqual(without.possibly_incomplete, [])
+        self.assertNotIn("possibly incomplete", format_report(without))
+
     def test_unknown_run_and_empty_selection(self):
         with self.assertRaises(ValueError):
             self.service.benchmark(["nope"])
@@ -306,6 +336,50 @@ class BenchmarkServiceTest(unittest.TestCase):
             sorted(service.latest_run_ids()),
             ["no-penalty", "schema-off", "seed-1-newer", "seed-2", "top-20", "unsent"],
         )
+
+    def test_latest_separates_runs_by_settings_and_by_having_figure_values(self):
+        window = "top_k=8;chunks=1200/150;embedding=nomic"
+        small = "top_k=8;chunks=600/150;embedding=nomic"
+        retrieval = {"method": AnalysisMethod.RETRIEVAL}
+        older = run_to_node(
+            make_run("window-old", "2026-12-08T09:00:00", settings=window, **retrieval)
+        )
+        older["outcomes_json"] = (
+            '[{"doi": "10.1000/a", "property": "stability", "status": "reused"}]'
+        )
+        store = InMemoryAnalysisStore()
+        for run in (
+            node_to_run(older),  # its outcomes don't mention figure values: without
+            make_run("window", "2026-12-08T10:00:00", settings=window, **retrieval),
+            make_run("small", "2026-12-08T11:00:00", settings=small, **retrieval),
+            make_run(
+                "figures-1", "2026-12-08T12:00:00", settings=window, figure_dois=[A], **retrieval
+            ),
+            make_run(
+                "figures-2", "2026-12-08T13:00:00", settings=window, figure_dois=[A, B], **retrieval
+            ),
+        ):
+            store.save_run(run)
+        service = BenchmarkService(store, GROUND_TRUTH)
+        self.assertEqual(sorted(service.latest_run_ids()), ["figures-2", "small", "window"])
+
+    def test_rows_exports_and_label_carry_the_settings_and_figure_documents(self):
+        settings = "top_k=8;chunks=600/150;embedding=nomic"
+        run = make_run(
+            "r2",
+            "2026-12-08T11:00:00",
+            method=AnalysisMethod.RETRIEVAL,
+            settings=settings,
+            figure_dois=[A, B],
+        )
+        store = populated_store()
+        store.save_run(run)
+        report = BenchmarkService(store, GROUND_TRUTH, excluded_dois={X}).benchmark(["r2"])
+        findings_csv = findings_to_csv(run, [finding("r2", A, Property.OVERPOTENTIAL, False)])
+        for text in (rows_to_csv(report), documents_to_csv(report), findings_csv):
+            first = next(csv.DictReader(io.StringIO(text)))
+            self.assertEqual((first["settings"], first["figure_documents"]), (settings, "2"))
+        self.assertIn(f" {settings} figures=2 ", format_report(report))
 
     def test_latest_merges_runs_stored_before_seed_with_new_runs_not_sending_it(self):
         # A run node stored before these existed has none of them; its schema counts as on.
@@ -491,7 +565,7 @@ class BenchmarkRouteTest(unittest.TestCase):
         store.save_run(custom)
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        root = Path(temp.name)
+        self.root = root = Path(temp.name)
         prompts = prompts_with_few_shot(root / "prompts", X)
         main.app.state.workspace = lambda: Workspace(
             source_root=root / "data",
@@ -499,6 +573,7 @@ class BenchmarkRouteTest(unittest.TestCase):
             prompt_sets=InMemoryPromptSetRepository(seed_dir=prompts),
             ground_truth=GROUND_TRUTH,
             doi_overrides={},
+            chunk_versions=CHUNK_VERSIONS,
             models=FakeModels(client=None),
             storage=MemoryStorage(store),
         )
@@ -511,6 +586,15 @@ class BenchmarkRouteTest(unittest.TestCase):
         response = self.http.post("/benchmark", json={})
         self.assertEqual(response.status_code, 200, response.text)
         self.assertEqual(len(response.json()["rows"]), 3)
+
+    def test_possibly_incomplete_documents_come_from_the_renditions(self):
+        ocr = self.root / "extracted" / "ocr"
+        ocr.mkdir(parents=True)
+        for doi, count in ((A, 1), (B, 8)):
+            text = f"---\npage_count: {count}\n---\n\n## Page 1\n\nText.\n"
+            (ocr / f"{doi.replace('/', '_')}.md").write_text(text, encoding="utf-8")
+        body = self.http.post("/benchmark", json={"run_ids": ["r1"]}).json()
+        self.assertEqual(body["possibly_incomplete"], [A])
 
     def test_csv_formats(self):
         response = self.http.post("/benchmark?format=csv", json={"run_ids": ["r1"]})

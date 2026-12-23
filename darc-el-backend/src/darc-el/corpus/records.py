@@ -7,13 +7,13 @@ outcomes as the `TextExtractionOutcomes`. Both match these by shape alone.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Protocol
+from typing import Any, Protocol
 
 from vocabulary import Rendition
 
 
 class IndexingRecord(Protocol):
-    """The last Indexing outcome of one Document's Rendition."""
+    """The last Indexing outcome of one Chunk set of a Document's Rendition."""
 
     @property
     def status(self) -> str:
@@ -34,12 +34,25 @@ class IndexingRecord(Protocol):
     @property
     def error(self) -> str | None: ...
 
+    @property
+    def chunk_version(self) -> str | None:
+        """The Chunk version's name at the last Indexing."""
+        ...
+
+    @property
+    def chunk_values(self) -> Mapping[str, Any] | None:
+        """The Chunk version's effective values."""
+        ...
+
+    @property
+    def embedding_model(self) -> str | None: ...
+
 
 class ChunkRecords(Protocol):
     """The Chunks of every Document, as far as the Corpus is concerned."""
 
-    def index_states(self) -> Mapping[tuple[str, Rendition], IndexingRecord]:
-        """(DOI, Rendition) -> its last Indexing outcome."""
+    def index_states(self) -> Mapping[tuple[str, Rendition, str], IndexingRecord]:
+        """(DOI, Rendition, Chunk set id) -> its last Indexing outcome."""
         ...
 
     def delete_document(self, doi: str) -> int:

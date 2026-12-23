@@ -5,7 +5,13 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from corpus import Page, RenditionDocument, RenditionStore
+from corpus import (
+    Page,
+    RenditionDocument,
+    RenditionStore,
+    SourceText,
+    without_figure_blocks,
+)
 from indexing import RetrievedChunk
 from pydantic import BaseModel, Field
 from vocabulary import Property, Rendition
@@ -49,12 +55,18 @@ class _Source:
     def __init__(self, page: int, text: str) -> None:
         self.page = page
         self.checker = EvidenceChecker(text)
+        papers_own = without_figure_blocks(text)
+        self.has_figure_values = papers_own != text
+        self.papers_own = EvidenceChecker(papers_own) if self.has_figure_values else self.checker
 
 
 def _evidence(quote: str, sources: list[_Source]) -> Evidence:
     for source in sources:
-        if source.checker.contains(quote):
+        if source.papers_own.contains(quote):
             return Evidence(quote=quote, page=source.page, verified=True)
+    for source in sources:
+        if source.has_figure_values and source.checker.contains(quote):
+            return Evidence(quote=quote, page=source.page, verified=True, from_figure=True)
     return Evidence(quote=quote, page=sources[0].page if len(sources) == 1 else None)
 
 
@@ -92,19 +104,22 @@ def _value_key(value: PropertyValue) -> tuple:
     return (value.quantity, rounded, (value.material or "").strip().casefold())
 
 
+def _strength(evidence: Evidence) -> int:
+    """The paper's own text before values read from a figure, before a quote not found."""
+    return 0 if not evidence.verified else 1 if evidence.from_figure else 2
+
+
 def merge_findings(doi: str, prop: Property, parts: list[PropertyFinding]) -> PropertyFinding:
-    """Union of the parts: Reported if any part is; values de-duplicated, verified ones first."""
+    """Union of the parts: Reported if any part is; values de-duplicated, best evidence first."""
     values: dict[tuple, PropertyValue] = {}
     for part in parts:
         for value in part.values:
             key = _value_key(value)
             kept = values.get(key)
-            if kept is None or (value.evidence.verified and not kept.evidence.verified):
+            if kept is None or _strength(value.evidence) > _strength(kept.evidence):
                 values[key] = value
     statements = [part.statement for part in parts if part.statement]
-    statement = next((s for s in statements if s.evidence.verified), None) or next(
-        iter(statements), None
-    )
+    statement = max(statements, key=lambda s: _strength(s.evidence), default=None)
     return PropertyFinding(
         doi=doi,
         property=prop,
@@ -126,6 +141,10 @@ class PromptedMethod:
         if cached is None or cached.doi != doi or cached.rendition is not rendition:
             cached = self._document = self.renditions.read(doi, rendition)
         return cached
+
+    def source_text(self, doi: str, rendition: Rendition) -> SourceText:
+        """The text `find` puts to the model. FileNotFoundError without the Rendition."""
+        return self._read(doi, rendition).source_text
 
     def find(
         self,

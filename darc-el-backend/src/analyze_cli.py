@@ -9,6 +9,9 @@ Examples (from darc-el-backend/, with the gpu compose profile up):
     python src/analyze_cli.py run --method retrieval --rendition ocr \\
         --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
     python src/analyze_cli.py benchmark --latest
+    python src/analyze_cli.py retrieval-check --embed-base-url http://localhost:8201
+    python src/analyze_cli.py retrieval-check --chunking window-1200-150 \\
+        --embed-base-url http://localhost:8201
     python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \\
         --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
     python src/analyze_cli.py migrate-traces
@@ -21,12 +24,14 @@ import json
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import get_args
 
 PACKAGE_ROOT = Path(__file__).resolve().parent / "darc-el"
 if str(PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(PACKAGE_ROOT))
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+PROMPT_SEED_DIR = REPO_ROOT / "config" / "prompts"
 
 
 def _add_common(parser: argparse.ArgumentParser) -> None:
@@ -44,6 +49,11 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
         "--doi-overrides",
         default=str(REPO_ROOT / "config" / "doi_overrides.yaml"),
         help="File stem -> DOI overrides",
+    )
+    parser.add_argument(
+        "--chunk-versions",
+        default=str(REPO_ROOT / "config" / "chunking.yaml"),
+        help="File declaring the Chunk versions and the default one",
     )
 
 
@@ -66,6 +76,25 @@ def _add_model_options(parser: argparse.ArgumentParser, one_method: bool = True)
         ),
     )
     parser.add_argument("--llm-config-path", default=str(REPO_ROOT / "config" / "llm_models.yaml"))
+
+
+def _add_chunking_option(parser: argparse.ArgumentParser, help_suffix: str = "") -> None:
+    parser.add_argument(
+        "--chunking",
+        default=None,
+        help=f"Name of the Chunk version (default: the default in --chunk-versions){help_suffix}",
+    )
+
+
+PROMPTED_IGNORES_IT = "; the prompted method ignores it"
+
+
+def _add_keyword_search_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--keyword-search",
+        action="store_true",
+        help=f"Rank the Chunks by keyword as well as by vector{PROMPTED_IGNORES_IT}",
+    )
 
 
 def _add_storage_options(parser: argparse.ArgumentParser) -> None:
@@ -91,6 +120,7 @@ def _add_storage_options(parser: argparse.ArgumentParser) -> None:
 
 
 def build_parser() -> argparse.ArgumentParser:
+    from analysis import RetrievalOption
     from vocabulary import Property, Rendition
 
     parser = argparse.ArgumentParser(description="Property Analysis (DARC-EL)")
@@ -115,6 +145,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_model_options(trial)
     _add_storage_options(trial)
+    _add_chunking_option(trial, PROMPTED_IGNORES_IT)
+    _add_keyword_search_option(trial)
     trial.add_argument("--json", action="store_true", help="Print the full result as JSON")
 
     run = commands.add_parser(
@@ -123,6 +155,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(run)
     _add_model_options(run)
     _add_storage_options(run)
+    _add_chunking_option(run, PROMPTED_IGNORES_IT)
+    _add_keyword_search_option(run)
     run.add_argument(
         "--properties",
         default=",".join(p.value for p in Property),
@@ -132,7 +166,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--dois", default="", help="Comma-separated DOIs (default: every Ground Truth Document)"
     )
     run.add_argument(
-        "--overwrite", action="store_true", help="Ask again even when a Finding is stored"
+        "--overwrite",
+        action="store_true",
+        help="Ask again even when a Finding is stored; the new answer replaces it, also in older runs",
     )
     run.add_argument(
         "--out",
@@ -145,6 +181,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     _add_common(index)
     _add_storage_options(index)
+    _add_chunking_option(index)
     index.add_argument("--rendition", default="ocr", choices=[r.value for r in Rendition])
     index.add_argument("--dois", default="", help="Comma-separated DOIs (default: every Document)")
     index.add_argument("--overwrite", action="store_true", help="Re-index indexed Documents")
@@ -177,6 +214,50 @@ def build_parser() -> argparse.ArgumentParser:
     )
     benchmark.add_argument("--json", action="store_true", help="Print the full report as JSON")
 
+    check = commands.add_parser(
+        "retrieval-check",
+        help="How often retrieval finds what is known to be in the text: Ground Truth values and Verified "
+        "quotes. Needs the embedding model, no chat model; writes nothing to Neo4j",
+    )
+    _add_common(check)
+    check.add_argument(
+        "--renditions",
+        default=",".join(r.value for r in Rendition),
+        help="Comma-separated: pypdf, ocr (default: both)",
+    )
+    check.add_argument(
+        "--dois",
+        default="",
+        help="Comma-separated DOIs (default: every Document with a Ground Truth value or quote)",
+    )
+    _add_chunking_option(check)
+    check.add_argument(
+        "--option",
+        default=None,
+        choices=get_args(RetrievalOption),
+        help="Try this on top of the Retrieval Method's ranking (default: nothing)",
+    )
+    check.add_argument("--source", default=str(REPO_ROOT / "data"), help="Folder with the PDFs")
+    check.add_argument(
+        "--neo4j-uri",
+        default="bolt://localhost:7687",
+        help="Neo4j to read Prompted Findings and Prompt Sets from "
+        "(user/password from NEO4J_USER/NEO4J_PASS or .env); without it, only the Ground "
+        "Truth is looked for",
+    )
+    check.add_argument(
+        "--embed-base-url",
+        default=None,
+        help="Embedding server URL, e.g. http://localhost:8201. "
+        "Without it the URL comes from --llm-config-path.",
+    )
+    check.add_argument("--llm-config-path", default=str(REPO_ROOT / "config" / "llm_models.yaml"))
+    check.add_argument(
+        "--out",
+        default=str(REPO_ROOT / "extracted" / "retrieval_checks"),
+        help="Folder for retrieval_check_<time>.json",
+    )
+
     migrate = commands.add_parser(
         "migrate-traces",
         help="One-off: record which stored Analysis Runs were traced in Langfuse and link "
@@ -202,6 +283,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_common(pipeline)
     _add_model_options(pipeline, one_method=False)
     _add_storage_options(pipeline)
+    _add_chunking_option(pipeline, PROMPTED_IGNORES_IT)
+    _add_keyword_search_option(pipeline)
     pipeline.add_argument("--source", default=str(REPO_ROOT / "data"), help="Folder with the PDFs")
     pipeline.add_argument(
         "--renditions", default="ocr", help="Comma-separated: pypdf, ocr (default: ocr)"
@@ -227,9 +310,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="OCR server URL, e.g. http://localhost:8200. Without it the URL comes from "
         "--llm-config-path.",
     )
+    pipeline.add_argument(
+        "--no-figures",
+        action="store_true",
+        help="Don't read the values printed in figures during OCR",
+    )
     pipeline.add_argument("--overwrite-extraction", action="store_true")
     pipeline.add_argument("--overwrite-index", action="store_true")
-    pipeline.add_argument("--overwrite-findings", action="store_true")
+    pipeline.add_argument(
+        "--overwrite-findings",
+        action="store_true",
+        help="Ask again even when a Finding is stored; the new answer replaces it, also in older runs",
+    )
     pipeline.add_argument("--no-benchmark", action="store_true")
     pipeline.add_argument(
         "--out",
@@ -248,6 +340,7 @@ def workspace_from_args(args: argparse.Namespace):
     ground_truth = Path(args.ground_truth)
     if args.command not in ("index", "migrate-traces") and not ground_truth.exists():
         print(f"(no Ground Truth at {ground_truth}: results are not compared)", file=sys.stderr)
+    writes = args.command != "retrieval-check"
     config_path = getattr(args, "llm_config_path", str(REPO_ROOT / "config" / "llm_models.yaml"))
 
     def registry():
@@ -260,9 +353,9 @@ def workspace_from_args(args: argparse.Namespace):
         from infra.neo4j import Neo4jConnection
 
         load_dotenv(REPO_ROOT / ".env", override=False)
-        return Neo4jConnection(uri=args.neo4j_uri, doi_overrides=doi_overrides)
+        return Neo4jConnection(uri=args.neo4j_uri, doi_overrides=doi_overrides, apply_schema=writes)
 
-    neo4j_storage = Neo4jStorage(neo4j, prompt_seed_dir=REPO_ROOT / "config" / "prompts")
+    neo4j_storage = Neo4jStorage(neo4j, prompt_seed_dir=PROMPT_SEED_DIR if writes else None)
     storage = (
         MemoryStorage(prompt_sets=neo4j_storage.prompt_set_repository)
         if getattr(args, "no_store", False)
@@ -273,6 +366,7 @@ def workspace_from_args(args: argparse.Namespace):
         extracted_root=Path(args.extracted_root),
         ground_truth=ground_truth,
         doi_overrides=Path(args.doi_overrides),
+        chunk_versions=Path(args.chunk_versions),
         models=LlmModels(
             registry,
             chat_url=getattr(args, "llm_base_url", None),
@@ -318,6 +412,8 @@ def cmd_trial(args: argparse.Namespace, workspace) -> int:
         method=AnalysisMethod(args.method),
         model=args.model,
         version=args.version,
+        chunking=args.chunking,
+        keyword_search=args.keyword_search,
     )
 
     def on_page(outcome) -> None:
@@ -366,6 +462,8 @@ def cmd_run(args: argparse.Namespace, workspace) -> int:
             properties=[Property(name) for name in _split(args.properties)],
             dois=_split(args.dois) or None,
             overwrite=args.overwrite,
+            chunking=args.chunking,
+            keyword_search=args.keyword_search,
         )
         launch = analysis.start(request, retrieval=request.method is AnalysisMethod.RETRIEVAL)(
             workspace
@@ -378,7 +476,9 @@ def cmd_run(args: argparse.Namespace, workspace) -> int:
     print(
         f"run {planned['id']}: {len(planned['dois'])} Documents x "
         f"{len(planned['properties'])} Properties, "
-        f"{planned['method']}/{planned['rendition']}, {planned['model']}",
+        f"{planned['method']}/{planned['rendition']}, {planned['model']}"
+        + (f", {planned['chunk_version']}" if planned["chunk_version"] else "")
+        + (", keyword search" if planned["keyword_search"] else ""),
         flush=True,
     )
     store = workspace.analysis_store()
@@ -418,6 +518,7 @@ def cmd_index(args: argparse.Namespace, workspace) -> int:
         rendition=Rendition(args.rendition),
         dois=_split(args.dois) or None,
         overwrite=args.overwrite,
+        chunking=args.chunking,
     )
     try:
         launch = indexing.start(request)(workspace)
@@ -453,6 +554,42 @@ def cmd_benchmark(args: argparse.Namespace, workspace) -> int:
     print(report.model_dump_json(indent=2) if args.json else format_report(report))
     print()
     print(f"Report: {base.with_suffix('.json')}")
+    return 0
+
+
+def cmd_retrieval_check(args: argparse.Namespace, workspace) -> int:
+    from analysis import format_retrieval_check
+    from infra.errors import Unavailable
+    from vocabulary import Rendition
+
+    def on_progress(document, done: int, total: int) -> None:
+        print(
+            f"[{done}/{total}] {document.rendition.value} {document.doi} {document.chunks} chunks",
+            file=sys.stderr,
+            flush=True,
+        )
+
+    try:
+        report = workspace.retrieval_check(PROMPT_SEED_DIR, args.chunking, args.option).run(
+            [Rendition(name) for name in _split(args.renditions)],
+            _split(args.dois) or None,
+            on_progress,
+        )
+    except ValueError as exc:
+        print(exc, file=sys.stderr)
+        return 2
+    except Unavailable as exc:
+        print(exc, file=sys.stderr)
+        return 1
+
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    path = out / f"retrieval_check_{stamp}.json"
+    path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
+    print(format_retrieval_check(report))
+    print()
+    print(f"Report: {path}")
     return 0
 
 
@@ -511,6 +648,9 @@ def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
             properties=[Property(n) for n in _split(args.properties)],
             dois=_split(args.dois) or None,
             model=args.model,
+            chunking=args.chunking,
+            keyword_search=args.keyword_search,
+            read_figures=not args.no_figures,
             overwrite_extraction=args.overwrite_extraction,
             overwrite_index=args.overwrite_index,
             overwrite_findings=args.overwrite_findings,
@@ -568,6 +708,7 @@ def main(argv: list[str] | None = None) -> int:
         "index": cmd_index,
         "benchmark": cmd_benchmark,
         "pipeline": cmd_pipeline,
+        "retrieval-check": cmd_retrieval_check,
         "migrate-traces": cmd_migrate_traces,
     }
     from infra.tracing import load_tracing_env, tracing_active

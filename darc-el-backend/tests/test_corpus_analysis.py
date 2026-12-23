@@ -20,6 +20,7 @@ from corpus import (
     ExtractionStatus,
     IndexingStatus,
     RenditionStatus,
+    SourceText,
     fingerprint,
 )
 from corpus_analysis import (
@@ -38,10 +39,18 @@ from workspace import MemoryStorage, Workspace
 
 import main
 from tests import test_pipeline
-from tests.fakes import FakeModels, InMemoryPromptSetRepository, markdown, prompts_with_few_shot
+from tests.fakes import (
+    CHUNK_VERSIONS,
+    WINDOW_SET,
+    FakeModels,
+    InMemoryPromptSetRepository,
+    markdown,
+    prompts_with_few_shot,
+)
 from tests.paths import REPO_ROOT
 from tests.test_analysis_run_service import RunFixture
 from tests.test_pipeline import PROPERTIES, PipelineFixture, stages
+from tests.test_retrieval import FakeEmbedder
 
 A, B, C = "10.1000/a", "10.1000/b", "10.1000/c"
 OP, ST = Property.OVERPOTENTIAL, Property.STABILITY
@@ -187,6 +196,13 @@ class ReportingMatrixTest(unittest.TestCase):
         self.assertIn("overpotential:prompted:ocr:p", matrix.columns)
         self.assertIn("overpotential:prompted:ocr:p2", matrix.columns)
 
+    def test_labels_name_the_run_whose_texts_held_figure_values(self):
+        outcome = FindingOutcome(doi=A, property=OP, status="analysed", figure_values=True)
+        figures = make_run("f", outcomes=[outcome])
+        matrix = reporting_matrix([(make_run("p"), []), (figures, [])], [A], set(), set())
+        self.assertIn("overpotential:prompted:ocr", matrix.columns)
+        self.assertIn("overpotential:prompted:ocr:figures", matrix.columns)
+
     def test_combined_csv_has_every_run_and_the_flags(self):
         rows = read_csv(combined_findings_csv(self.runs, ground_truth={A}, few_shot={B}))
         self.assertEqual(len(rows), 4)
@@ -309,8 +325,10 @@ class CorpusRouteTest(unittest.TestCase):
             chunk = RenditionChunk(
                 doi=doi, rendition=Rendition.OCR, index=0, page=1, text="text", embedding=[1.0]
             )
-            chunks.replace(doi, text.name, Rendition.OCR, [chunk])
-            chunks.record_index(doi, text.name, Rendition.OCR, "indexed", 1, fingerprint(text))
+            chunks.replace(doi, text.name, Rendition.OCR, WINDOW_SET, [chunk], SourceText())
+            chunks.record_index(
+                doi, text.name, Rendition.OCR, WINDOW_SET, "indexed", 1, fingerprint(text)
+            )
         self.store = InMemoryAnalysisStore()
         prompts = prompts_with_few_shot(root / "prompts", B)
         main.app.state.workspace = lambda: Workspace(
@@ -319,7 +337,8 @@ class CorpusRouteTest(unittest.TestCase):
             prompt_sets=InMemoryPromptSetRepository(seed_dir=prompts),
             ground_truth=SimpleNamespace(dois=lambda: {A}),
             doi_overrides={},
-            models=FakeModels(client=None),
+            chunk_versions=CHUNK_VERSIONS,
+            models=FakeModels(client=None, embedder=FakeEmbedder()),
             storage=MemoryStorage(self.store, chunks),
         )
         target = patch("main.load_dotenv")

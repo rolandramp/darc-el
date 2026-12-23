@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import httpx2
 import openai
+from indexing import ChunkSet, ChunkVersion, ChunkVersions
 
 # Model Parameters for tests, as a registry entry would give them.
 CHAT_PARAMETERS: dict[str, Any] = {
@@ -32,6 +33,20 @@ OCR_PARAMETERS: dict[str, Any] = {
     "max_tokens": 16384,
     "request_timeout": 600,
 }
+
+
+# The Chunk versions of a test Workspace: today's windows, as config/chunking.yaml ships them.
+WINDOW = ChunkVersion(
+    name="window-1200-150", cutter="window", size=1200, overlap=150, cleanup=False, context=False
+)
+CHUNK_VERSIONS = ChunkVersions(default=WINDOW.name, versions={WINDOW.name: WINDOW})
+# With a second version to choose, which cuts smaller Chunks.
+SMALL = WINDOW.model_copy(update={"name": "small", "size": 600})
+TWO_CHUNK_VERSIONS = ChunkVersions(
+    default=WINDOW.name, versions={WINDOW.name: WINDOW, SMALL.name: SMALL}
+)
+# The default version's Chunks as embedded by the tests' `FakeEmbedder`.
+WINDOW_SET = ChunkSet(version=WINDOW, embedding_model="fake-embed")
 
 
 class FakeChatClient:

@@ -16,6 +16,9 @@ CSV_COLUMNS = (
     "rendition",
     "model",
     "prompt_version",
+    "settings",
+    "chunk_version",
+    "figure_documents",
     "temperature",
     "max_tokens",
     "top_p",
@@ -35,19 +38,24 @@ CSV_COLUMNS = (
     "statement",
     "page",
     "evidence_verified",
+    "evidence_from_figure",
     "evidence",
     "pages_asked",
     "pages_failed",
 )
 
 
-def finding_rows(run_id: str, finding: StoredFinding) -> list[dict[str, object]]:
+def finding_rows(run: AnalysisRun, finding: StoredFinding) -> list[dict[str, object]]:
+    """The rows of one Finding of the run. The Chunk version is the run's: the same Finding may
+    be shared by a run that knew the version under another name. Empty when not recorded.
+    `figure_documents` counts the run's Documents whose text held values read from figures."""
+
     def parameter(value: object) -> object:
         # "Not sent" is written as a dash, "not recorded" as an empty cell.
         return parameter_display(value, max_tokens=finding.max_tokens, not_recorded="")
 
     base = {
-        "run_id": run_id,
+        "run_id": run.id,
         "doi": finding.doi,
         "file_name": finding.file_name,
         "property": finding.property.value,
@@ -55,6 +63,9 @@ def finding_rows(run_id: str, finding: StoredFinding) -> list[dict[str, object]]
         "rendition": finding.rendition.value,
         "model": finding.model,
         "prompt_version": finding.prompt_version,
+        "settings": run.settings,
+        "chunk_version": run.chunk_version,
+        "figure_documents": run.figure_documents,
         "temperature": parameter(finding.temperature),
         "max_tokens": finding.max_tokens,
         "top_p": parameter(finding.top_p),
@@ -79,6 +90,7 @@ def finding_rows(run_id: str, finding: StoredFinding) -> list[dict[str, object]]
             "conditions": value.conditions,
             "page": value.evidence.page,
             "evidence_verified": value.evidence.verified,
+            "evidence_from_figure": value.evidence.from_figure,
             "evidence": value.evidence.quote,
         }
         for value in finding.values
@@ -90,6 +102,7 @@ def finding_rows(run_id: str, finding: StoredFinding) -> list[dict[str, object]]
                 "statement": finding.statement.text,
                 "page": finding.statement.evidence.page,
                 "evidence_verified": finding.statement.evidence.verified,
+                "evidence_from_figure": finding.statement.evidence.from_figure,
                 "evidence": finding.statement.evidence.quote,
             }
         )
@@ -101,7 +114,7 @@ def findings_to_csv(run: AnalysisRun, findings: list[StoredFinding]) -> str:
     writer = csv.DictWriter(buffer, fieldnames=CSV_COLUMNS, lineterminator="\n")
     writer.writeheader()
     for finding in sorted(findings, key=lambda f: (f.doi, f.property.value)):
-        for row in finding_rows(run.id, finding):
+        for row in finding_rows(run, finding):
             writer.writerow({column: _cell(row.get(column)) for column in CSV_COLUMNS})
     return buffer.getvalue()
 

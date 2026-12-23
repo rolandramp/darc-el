@@ -21,6 +21,7 @@ import analyze_cli
 import main
 from tests.fakes import (
     CHAT_PARAMETERS,
+    CHUNK_VERSIONS,
     FakeChatClient,
     FakeModels,
     cli_workspace,
@@ -193,6 +194,7 @@ class PromptTrialRouteTest(TrialFixture):
             extracted_root=self.root,
             ground_truth=GROUND_TRUTH,
             doi_overrides={},
+            chunk_versions=CHUNK_VERSIONS,
             models=FakeModels(self.client, default_model="default-model"),
             storage=MemoryStorage(),
             prompt_sets=self.prompt_sets,

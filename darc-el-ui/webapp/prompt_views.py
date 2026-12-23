@@ -17,7 +17,14 @@ from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_POST
 
-from webapp.analysis_views import METHODS, PROPERTIES, RENDITIONS, _error_detail, _url
+from webapp.analysis_views import (
+    METHODS,
+    PROPERTIES,
+    RENDITIONS,
+    _error_detail,
+    _url,
+    chunk_version_choices,
+)
 
 PROPERTY_LABELS = dict(PROPERTIES)
 
@@ -149,7 +156,7 @@ def _page_context(request, prop: str, number: int | None = None) -> dict[str, An
             viewing_old=number is not None,
             editing=number is None and request.GET.get("edit") == "1",
         )
-    context.update(_history(prop))
+    context.update(_history(prop), chunk_versions=chunk_version_choices())
     return context
 
 
@@ -294,6 +301,8 @@ def prompt_set_trial(request, prop: str):
         "version": str(request.POST.get("version", "")).strip(),
         "rendition": _choice(request.POST.get("rendition"), RENDITIONS),
         "method": _choice(request.POST.get("method"), METHODS),
+        "chunking": str(request.POST.get("chunking", "")).strip(),
+        "keyword_search": "keyword_search" in request.POST,
     }
     body: dict[str, Any] = {
         "doi": form["doi"],
@@ -303,6 +312,10 @@ def prompt_set_trial(request, prop: str):
     }
     if form["version"].isdigit():
         body["version"] = int(form["version"])
+    if form["chunking"] and form["method"] == "retrieval":
+        body["chunking"] = form["chunking"]
+    if form["keyword_search"] and form["method"] == "retrieval":
+        body["keyword_search"] = True
     # A Prompted trial asks the chat model once per page, which can take minutes.
     answer = _ask("POST", "/analysis/trial", timeout=TRIAL_TIMEOUT, json=body)
     context.update(trial_form=form, trial_result=answer.payload if not answer.error else None)

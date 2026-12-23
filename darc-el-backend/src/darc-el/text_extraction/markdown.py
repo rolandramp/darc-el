@@ -9,16 +9,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from corpus import rendition_file
+from corpus import TEXT_VERSION, figures_read, rendition_file
 from infra import tracing
 from infra.doi import doi_from_file_stem
 from pydantic import BaseModel, ConfigDict, Field
 from vocabulary import Rendition
 
+from .figures import add_figure_values, server_unreachable
 from .models import (
     BatchExtractionReport,
     ExtractedPage,
     ExtractionMethod,
+    FigureCounts,
     FileOutcome,
 )
 from .ocr_request import OcrMode
@@ -117,6 +119,7 @@ class MarkdownExtractionService(BaseModel):
             "source": source_name,
             "method": method.value,
             **meta,
+            "text_version": TEXT_VERSION,
             "extracted_at": _now_iso(),
         }
         lines = ["---"]
@@ -128,15 +131,73 @@ class MarkdownExtractionService(BaseModel):
                 lines.extend([page.text, ""])
         return "\n".join(lines).rstrip() + "\n"
 
-    def extract_file(self, pdf_path: Path, method: ExtractionMethod, target: Path) -> None:
+    def extract_file(
+        self, pdf_path: Path, method: ExtractionMethod, target: Path, read_figures: bool = True
+    ) -> FigureCounts | None:
+        """Write the Rendition; the figures of an OCR one are read before unless told not to."""
         pages, meta = self.extract_pages(pdf_path, method)
         markdown = self.render_markdown(pdf_path.name, method, pages, meta)
+        figures = None
+        if method == ExtractionMethod.OCR and read_figures:
+            markdown, figures = add_figure_values(self.ocr_service, pdf_path.read_bytes(), markdown)
+        self._write(target, markdown)
+        return figures
+
+    @staticmethod
+    def _write(target: Path, markdown: str, newline: str | None = None) -> None:
         target.parent.mkdir(parents=True, exist_ok=True)
         # Write then rename: an interrupted run never leaves a partial .md that a
         # later run would treat as done and skip.
         temp_path = target.with_name(target.name + ".tmp")
-        temp_path.write_text(markdown, encoding="utf-8")
+        temp_path.write_text(markdown, encoding="utf-8", newline=newline)
         os.replace(temp_path, target)
+
+    def read_figures(
+        self,
+        pdf_path: Path,
+        target: Path,
+        before_figure: Callable[[int, int], None],
+        *,
+        trace_session: str | None = None,
+    ) -> tuple[FileOutcome, bool]:
+        """Add the values of the figures not read yet to an existing OCR Rendition, which is
+        written only once all of them are done. The flag is True when the OCR server was
+        unreachable. StopExtraction, raised by `before_figure`, passes through."""
+        base = {
+            "source": pdf_path.name,
+            "method": ExtractionMethod.OCR,
+            "output_path": str(target),
+        }
+        started = time.perf_counter()
+        try:
+            raw = target.read_bytes().decode("utf-8")
+            newline = "\r\n" if "\r\n" in raw else "\n"
+            markdown = raw.replace("\r\n", "\n")
+            earlier = figures_read(markdown)
+            if earlier is not None and not earlier.failed:
+                figures = FigureCounts(read=earlier.read, values=earlier.values, failed=0)
+                return FileOutcome(status="skipped", figures=figures, **base), False
+            with tracing.trace_scope(
+                "text-extraction",
+                session_id=trace_session,
+                metadata=self._trace_metadata(pdf_path),
+            ):
+                markdown, figures = add_figure_values(
+                    self.ocr_service, pdf_path.read_bytes(), markdown, before_figure
+                )
+            self._write(target, markdown, newline)
+        except StopExtraction:
+            raise
+        except Exception as exc:
+            outcome = FileOutcome(
+                status="failed",
+                error=f"{type(exc).__name__}: {exc}",
+                duration_s=round(time.perf_counter() - started, 3),
+                **base,
+            )
+            return outcome, server_unreachable(exc)
+        duration = round(time.perf_counter() - started, 3)
+        return FileOutcome(status="written", duration_s=duration, figures=figures, **base), False
 
     # -- batch ----------------------------------------------------------
 
@@ -165,6 +226,7 @@ class MarkdownExtractionService(BaseModel):
         on_progress: ProgressCallback | None = None,
         *,
         trace_session: str | None = None,
+        read_figures: bool = True,
     ) -> BatchExtractionReport:
         if not source_dir.is_dir():
             raise FileNotFoundError(f"Source directory not found: {source_dir}")
@@ -176,6 +238,7 @@ class MarkdownExtractionService(BaseModel):
             overwrite,
             on_progress,
             trace_session=trace_session,
+            read_figures=read_figures,
         )
         report.source_dir = str(source_dir)
         self.write_report(output_dir, report)
@@ -195,6 +258,7 @@ class MarkdownExtractionService(BaseModel):
         on_progress: ProgressCallback | None = None,
         *,
         trace_session: str | None = None,
+        read_figures: bool = True,
     ) -> BatchExtractionReport:
         """Extract the given PDFs; existing Markdown is skipped unless `overwrite`.
 
@@ -215,15 +279,16 @@ class MarkdownExtractionService(BaseModel):
             for method in ordered_methods:
                 aborted_reason: str | None = None
                 for pdf_path in pdfs:
-                    outcome, server_unreachable = self._process_one(
+                    outcome, server_down = self._process_one(
                         pdf_path,
                         method,
                         output_dir,
                         overwrite,
                         aborted_reason,
                         trace_session=trace_session,
+                        read_figures=read_figures,
                     )
-                    if server_unreachable and aborted_reason is None:
+                    if server_down and aborted_reason is None:
                         aborted_reason = f"Skipped after earlier failure: {outcome.error}"
                     report.outcomes.append(outcome)
                     if on_progress is not None:
@@ -243,6 +308,7 @@ class MarkdownExtractionService(BaseModel):
         aborted_reason: str | None,
         *,
         trace_session: str | None = None,
+        read_figures: bool = True,
     ) -> tuple[FileOutcome, bool]:
         """Extract one PDF; the flag is True when the extraction server was unreachable."""
         target = self.target_path(output_dir, method, pdf_path)
@@ -253,6 +319,7 @@ class MarkdownExtractionService(BaseModel):
         if aborted_reason is not None:
             return FileOutcome(status="failed", error=aborted_reason, **base), False
 
+        figures = None
         started = time.perf_counter()
         try:
             if method == ExtractionMethod.OCR:
@@ -261,7 +328,7 @@ class MarkdownExtractionService(BaseModel):
                     session_id=trace_session,
                     metadata=self._trace_metadata(pdf_path),
                 ):
-                    self.extract_file(pdf_path, method, target)
+                    figures = self.extract_file(pdf_path, method, target, read_figures)
             else:  # no model call: nothing to trace
                 self.extract_file(pdf_path, method, target)
         except Exception as exc:
@@ -278,6 +345,7 @@ class MarkdownExtractionService(BaseModel):
         outcome = FileOutcome(
             status="written",
             duration_s=round(time.perf_counter() - started, 3),
+            figures=figures,
             **base,
         )
         return outcome, False
