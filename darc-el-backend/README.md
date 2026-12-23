@@ -242,12 +242,13 @@ says which Documents exist.
 
 - `POST /upload` (`multipart/form-data`): PDFs in `files`; optional `doi` (single file only)
   when the file name is not a DOI; optional repeated `extract` (`pypdf`, `ocr`) to start Text
-  Extraction of the stored Documents. Each file is stored as `<DOI with / as _>.pdf`.
+  Extraction of the stored Documents (`read_figures=false` leaves out the [figure values](#figure-values)). Each file is stored as `<DOI with / as _>.pdf`.
   Non-PDFs, files without a DOI and DOIs that already exist are rejected per file
   (`status` `rejected` or `duplicate`). The response's `extraction` says whether
   extraction started, or why not (another job running).
 - `GET /documents` lists every Document with, per Rendition, `extraction.state`
-  (`exists`, `missing`, `failed`; from the files and the merged `extracted/_report.json`) and
+  (`exists`, `missing`, `failed`; from the files and the merged `extracted/_report.json`), for `ocr`
+  `extraction.figures` (figures `read`, `values` kept, `failed` ones; null when not read) and
   `indexing.state` (`indexed`, `not_indexed`, `failed`, `stale` when the Rendition changed
   after it was indexed; `unknown` with `index_error` set when Neo4j is unavailable, or when no
   embedding model or valid Chunk versions file is configured), `in_ground_truth` and
@@ -259,6 +260,20 @@ says which Documents exist.
 - `DELETE /documents/{doi}` removes the PDF, its Markdown Renditions, its report entries and
   its Chunks. Property Findings of past Analysis Runs are kept, and so is the Document node
   while they point to it; otherwise the node is deleted too.
+
+**Replacing a one-page PDF.** When the full paper of a possibly incomplete Document is available:
+
+1. Delete the Document (Documents page or `DELETE /documents/{doi}`); an upload never replaces a PDF. If the
+   answer has a `chunk_error`, its Chunks are still in Neo4j: index with `overwrite` in step 4.
+2. Upload the full PDF under the same DOI.
+3. Run Text Extraction for the Renditions you use. `ocr` reads the figures too.
+4. Index it with every Chunk version you use, since the deletion covers all of its Chunks.
+
+Older runs keep their Findings. A new run asks again, because the text changed. The
+`possibly_incomplete` flag disappears once the new text is extracted, also for a Benchmark of older runs, which read only the one page.
+Then repeat the [retrieval check](#the-retrieval-check) and the Benchmark if the Document is in the Ground
+Truth, and do the same after adding a missing Ground Truth PDF: both cover so few Documents that one more can
+change which Chunk version looks best.
 
 Only one Background Operation runs at a time: Text Extraction, reading figures, Indexing, a pipeline or an Analysis Run.
 Starting another, or deleting a Document or an Analysis Run meanwhile, answers 409.
@@ -419,7 +434,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `property` | string | The Property, e.g. `overpotential`, `stability`. |
 | `method`, `rendition`, `model` | string | Analysis Method, Rendition and chat model. |
 | `prompt_version` | string | Version of the Prompt Set used. |
-| `settings` | string | The method's own inputs, e.g. `top_k` and embedding model for `retrieval`. |
+| `settings` | string | The method's own inputs: for `retrieval` the number of Chunks (`top_k`), the Chunk version's effective values and the embedding model. |
 | `temperature`, `top_p`, `presence_penalty` | float | Model Parameters. Null means not sent (or not recorded when `max_tokens` is null). |
 | `max_tokens` | int | Requested token budget. Null for Findings stored before it was recorded. |
 | `reasoning_effort` | string | Model Parameter. Null as for `temperature`. |
@@ -603,7 +618,8 @@ Each file starts with YAML frontmatter (`source`, `method`, `page_count`, `title
 
 ### Figure values
 
-The OCR writes a chart as an image tag only. Unless switched off, an `ocr` Text Extraction then crops each
+The OCR writes a chart as an image tag only. Unless switched off (`read_figures: false` in `POST /extract/batch`
+and `POST /pipeline`, `--no-figures` in both CLIs), an `ocr` Text Extraction then crops each
 tagged figure from the page (`dpi` 200) and asks OvisOCR3 twice: plain OCR, and, if that shows a number, its
 `chart_parsing` prompt. The values kept go into a block right after the tag:
 
@@ -637,12 +653,12 @@ marked `from_figure` (CSV column `evidence_from_figure`).
 
 Existing Renditions get them from "Read figures" (`POST /extract/figures`, the Documents page, or
 `extract_cli.py --figures-only`). It skips Documents already done, retries failed images, and writes a Document
-only when all its figures are done, so it can be cancelled and continued. Afterwards the text has another
-hash and its Chunks are Stale. It takes about 6 s per figure.
+only when all its figures are done, so it can be cancelled and continued. Afterwards the Document's Chunks are
+Stale. Its text has another hash if values were added or it had no `text_version` before. It takes about 6 s per figure.
 
 ### Via the API
 
-The compose file mounts `./data` read-only at `/app/data`
+The compose file mounts `./data` at `/app/data`
 (`EXTRACTION_SOURCE_ROOT`) and `./extracted` at `/app/extracted`
 (`EXTRACTION_OUTPUT_ROOT`). The folders in a request are relative to those roots and
 may not escape them.
@@ -752,7 +768,7 @@ The shipped file also has `structure-1200` (with cleanup), `structure-1200-conte
   pieces up to `size`. An HTML table stays whole with its caption; one over `size` is cut between
   rows and each part repeats the header. `overlap` repeats whole sentences where a paragraph is
   cut. A sentence over `size` is cut into windows. Only a table row over `size`, or a table header
-  with the row below it, makes a longer Chunk.
+  with the row below it, or a [figure-values block](#figure-values) makes a longer Chunk.
 - **`cleanup`** leaves out, before cutting, lines repeated at the top or bottom of at least 3 pages
   whatever their digits, and references that have no usable heading: a run of numbered entries up to
   the end of the Document. It keeps tables, captions, images and everything before the references.
@@ -773,7 +789,7 @@ the id its Chunks have in `GET /documents` with the current embedding model.
 The name is only a label. The settings recorded on runs and Findings hold the effective values,
 with the cutter's revision (`CUTTERS` in `indexing/chunks.py`, raised when a code change
 alters its Chunks) and, when they are on, those of `cleanup` and `context`; `window` keeps the short form
-`chunks=1200/150` as long as its code is unchanged.
+`chunks=1200/150` as long as its code is unchanged and both options are off.
 
 **Changing the default** or the embedding model leaves the Chunks already in Neo4j as they are (see
 [Chunk sets](#neo4j-schema)). A `retrieval` run indexes what the new version doesn't have yet; an
@@ -933,8 +949,10 @@ Options that matter:
   method needs the Rendition for this, also to reuse a Finding. A run reuses a stored
   Finding with the same key, so an interrupted run continues where it stopped, and two runs
   that share Findings both point to them. `--overwrite` (pipeline:
-  `--overwrite-findings`, `--overwrite-index`, `--overwrite-extraction`) asks again
-  and replaces the Finding with the same key, also in the older runs that include it.
+  `--overwrite-findings`; API: `overwrite`, `overwrite_findings`) asks again and replaces the
+  Finding with the same key. **This changes the results of older runs**: every run that shares the
+  Finding shows the new answer, and so does its Benchmark. The pipeline's `--overwrite-index` and
+  `--overwrite-extraction` redo Chunks and Markdown, not Findings.
 - **Output files:** `run` writes `extracted/runs/<id>.csv` (one row per value) and
   `<id>.json`. `benchmark` writes `extracted/benchmarks/benchmark_<time>.json`, `.csv`
   and `_documents.csv`. `pipeline` writes all of these to `extracted/pipeline/`. Every CSV has a
@@ -1046,11 +1064,14 @@ missing or Langfuse unreachable, it exits 1 and changes nothing.
 
 ### Benchmark metrics
 
-Runs are grouped by Analysis Method, Rendition, chat model and every recorded Model Parameter, and
-by default the newest completed run of each group is scored. Runs with different seeds are separate
+Runs are grouped by Analysis Method, Rendition, chat model, every recorded Model Parameter, the
+method's `settings` (number of Chunks, the Chunk version's effective values, embedding model) and whether
+any Document's text held figure values; older runs count as without. By default the newest completed run of
+each group is scored. Runs with different seeds are separate
 groups; nothing is averaged over them. An unrecorded `use_json_schema` groups with on. The CLI's
 table names `seed`, `presence_penalty` (as `presence`) and `top_k` only when sent, and the schema
-only when off (`schema=off`).
+only when off (`schema=off`). It adds the `settings` for the Retrieval Method, and `figures=N` when N
+Documents had figure values.
 
 Per run x Property, over the Documents that are in the run and in the Ground Truth,
 minus the `source_doi` of the few-shot examples. A run with none of these gets no rows; when
