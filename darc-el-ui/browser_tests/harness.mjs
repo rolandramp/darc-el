@@ -10,6 +10,9 @@ import { fileURLToPath } from "node:url";
 const UI_DIR = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const LOAD_TIMEOUT_MS = 20_000;
 
+// By default Ctrl+C ends Node without its "exit" event, on which start() cleans up.
+for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => process.exit(1));
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function until(what, attempt) {
@@ -77,15 +80,24 @@ export async function start(routes) {
     const origin = `http://127.0.0.1:${uiPort}`;
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), "darc-el-chrome-"));
     const processes = [];
+    const removeProfile = () =>
+        fs.rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    // For an interrupted run, which skips the tests' `after`; an exit handler cannot wait.
+    const abandon = () => {
+        processes.forEach((child) => child.kill());
+        removeProfile();
+    };
+    process.once("exit", abandon);
     const stop = async () => {
         await Promise.all(processes.map((child) => new Promise((resolve) => {
-            if (child.exitCode !== null) return resolve();
+            if (child.exitCode !== null || child.signalCode !== null) return resolve();
             child.once("exit", resolve);
             child.kill();
         })));
         backend.closeAllConnections();
         backend.close();
-        fs.rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+        removeProfile();
+        process.off("exit", abandon);
     };
 
     try {
@@ -130,7 +142,15 @@ async function connect(url) {
         if (message.error) reject(new Error(message.error.message));
         else resolve(message.result);
     };
+    // Without this a crashed browser would leave the tests waiting forever.
+    let closed = false;
+    socket.onclose = () => {
+        closed = true;
+        pending.forEach(({ reject }) => reject(new Error("the browser closed the connection")));
+        pending.clear();
+    };
     const send = (method, params = {}) => new Promise((resolve, reject) => {
+        if (closed) return reject(new Error("the browser closed the connection"));
         pending.set(++lastId, { resolve, reject });
         socket.send(JSON.stringify({ id: lastId, method, params }));
     });

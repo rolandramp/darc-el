@@ -76,7 +76,8 @@ def test_scripts() -> int:
 
 
 def test_ui_browser() -> int:
-    return run(["node", "--test", "darc-el-ui/browser_tests/analysis_tables.test.mjs"])
+    # Not `node --test`: it runs the file in a child process that Ctrl+C cuts off before it cleans up.
+    return run(["node", "darc-el-ui/browser_tests/analysis_tables.test.mjs"])
 
 
 STEPS = {
