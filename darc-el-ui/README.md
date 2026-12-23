@@ -55,19 +55,22 @@ docker compose up -d --build --force-recreate darc-el-ui
 The UI includes a top menu with `Monitor`, `Document`, `Analysis`, `Prompts` and `Models` items.
 The document page shows the Corpus from `GET /documents`: one row per Document (a PDF in the
 backend's data folder named after its DOI), whether it is in the Ground Truth, and per Rendition
-(pypdf, OCR) the Text Extraction state (exists, missing, failed) and the Indexing state (indexed,
+(pypdf, OCR, OCR with figures) the Text Extraction state (exists, missing, failed) and the Indexing state (indexed,
 not indexed, failed, stale). An existing Rendition opens as Markdown at
 `/document/rendition/<rendition>/<doi>/`.
-From the page the user uploads PDFs (`POST /upload`, with an optional DOI and extract-after-upload
-checkboxes), starts Text Extraction (`POST /extract/batch`) or Indexing (`POST /renditions/index`)
+From the page the user uploads PDFs (`POST /upload`, with an optional DOI and an extract-after-upload
+checkbox per Rendition, only pypdf ticked at first), starts Text Extraction (`POST /extract/batch`) or Indexing (`POST /renditions/index`)
 for one Document or for every Document that needs it, and deletes Documents
 (`DELETE /documents/{doi}`). Its **Model parameters** section (OCR `temperature`, `max_tokens`,
 `request_timeout`) is prefilled from the default OCR model (`GET /llm/registry`); only the values
-changed from the prefill are sent with an OCR Text Extraction. They belong to the "Extract OCR"
-form; a little JavaScript copies them into a single Document's OCR Extract, which without it
-uses the registry values. The same goes for the box that leaves figures unread. **Read figures**
-(`POST /extract/figures`, for one Document or all that need it, with Cancel) adds the values printed in
-figures to existing OCR Renditions; each shows how many it has. Re-extracting, re-indexing and deleting ask for confirmation.
+changed from the prefill are sent with a Text Extraction of OCR or OCR with figures. They belong to the "Extract OCR"
+form; a little JavaScript copies them into the other Extract forms of these two. Without JavaScript those forms use the
+registry values, as a Text Extraction started by an upload always does.
+**Read figures** (`POST /extract/figures`, for one Document or all that need it, with Cancel) makes the OCR with
+figures Rendition from the OCR one, which it never changes. A Document with OCR needs it when its OCR with figures is
+missing, has images that failed or is **from an earlier OCR** (a badge: a repeated OCR has since given another text). The OCR with figures
+cell shows how many values it holds. When such a Rendition exists already, the confirmation says that its own Chunk sets
+are Stale afterwards. Re-extracting, re-indexing and deleting ask for confirmation.
 A **Chunk version** select (`GET /chunk-versions`, kept in `?chunking=`) picks the version that
 Indexing uses; the Indexing states, the counts and "Index … that need it" are about that version.
 Each Rendition also lists every Chunk set it has, with its state and Chunk count.
@@ -92,7 +95,7 @@ There is one page for every Run Scope; there is no separate Corpus page.
 
 - **Pipeline:** start the full pipeline (`POST /pipeline`) for a Run Scope: **Ground Truth
   Documents** (the default, scope `ground_truth`), **Whole Corpus** (`corpus`) or **Selected
-  Documents** (`custom`, the ticked DOIs are sent). Choose methods, Renditions, Properties,
+  Documents** (`custom`, the ticked DOIs are sent). Choose methods, Renditions (OCR, OCR with figures, pypdf; only OCR is ticked at first), Properties,
   chat model, Chunk version and keyword search (both shown and sent only with the Retrieval Method; keyword search is off by default), overwrite options and whether to benchmark at the end. The optional **Model
   parameters** (`temperature`, `max_tokens`, `top_p`, `reasoning_effort`, `seed`,
   `presence_penalty`, `top_k`) are prefilled from
@@ -118,9 +121,8 @@ There is one page for every Run Scope; there is no separate Corpus page.
   covered (Corpus runs only: the Corpus Documents the run has no Finding for) and Latest. **Select
   latest** ticks the newest completed run per method × Rendition × model × temperature ×
   max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema ×
-  settings (so also per Chunk version) × whether any Document had figure values
-  within the filter; an unrecorded `use_json_schema` counts as on, an older run as without figure
-  values. Every action needs at least one ticked run:
+  settings (so also per Chunk version) within the filter, as the backend groups them; an unrecorded
+  `use_json_schema` counts as on. Every action needs at least one ticked run:
   - **Benchmark** (`POST /benchmark`), each row labelled by its method, Rendition, model
     and the same Model Parameters as in the runs table, its Chunk version, settings and the number
     of Documents with figure values, with the metrics and per-Document CSV downloads;

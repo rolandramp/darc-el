@@ -83,8 +83,8 @@ docker compose up -d --build --force-recreate darc-el-backend
 - `DELETE /documents/{doi}` deletes a Document's PDF, Renditions and Chunks, and its Document
   node unless Findings remain (Findings are kept).
 - `POST /extract/batch`, `GET /extract/status` turn PDFs (all, or chosen DOIs) into Markdown Renditions.
-- `POST /extract/figures`, `GET /extract/figures/status`, `POST /extract/figures/cancel` add the values
-  printed in figures to existing `ocr` Renditions (see [Figure values](#figure-values)).
+- `POST /extract/figures`, `GET /extract/figures/status`, `POST /extract/figures/cancel` make the
+  `ocr_figures` Rendition of Documents that have an `ocr` one (see [Figure values](#figure-values)).
 
 Property Analysis (see [Property Analysis](#property-analysis)):
 
@@ -241,15 +241,16 @@ A Document is a PDF in `EXTRACTION_SOURCE_ROOT` (`/app/data`, mounted read-write
 says which Documents exist.
 
 - `POST /upload` (`multipart/form-data`): PDFs in `files`; optional `doi` (single file only)
-  when the file name is not a DOI; optional repeated `extract` (`pypdf`, `ocr`) to start Text
-  Extraction of the stored Documents (`read_figures=false` leaves out the [figure values](#figure-values)). Each file is stored as `<DOI with / as _>.pdf`.
+  when the file name is not a DOI; optional repeated `extract` (`pypdf`, `ocr`, `ocr_figures`) to start Text
+  Extraction of the stored Documents; without it none starts. Each file is stored as `<DOI with / as _>.pdf`.
   Non-PDFs, files without a DOI and DOIs that already exist are rejected per file
   (`status` `rejected` or `duplicate`). The response's `extraction` says whether
   extraction started, or why not (another job running).
 - `GET /documents` lists every Document with, per Rendition, `extraction.state`
-  (`exists`, `missing`, `failed`; from the files and the merged `extracted/_report.json`), for `ocr`
+  (`exists`, `missing`, `failed`; from the files and the merged `extracted/_report.json`), for `ocr_figures`
   `extraction.figures` (figures `read`, `values` kept, `failed` ones; null when not read) and
-  `indexing.state` (`indexed`, `not_indexed`, `failed`, `stale` when the Rendition changed
+  `extraction.from_earlier_ocr` (true when a repeated OCR has since given the Document another `ocr` text, null when that
+  can't be told; see [Figure values](#figure-values)), and `indexing.state` (`indexed`, `not_indexed`, `failed`, `stale` when the Rendition changed
   after it was indexed; `unknown` with `index_error` set when Neo4j is unavailable, or when no
   embedding model or valid Chunk versions file is configured), `in_ground_truth` and
   `possibly_incomplete`: true when the PDF has only one page, so may be just a preview. It is read from the
@@ -266,7 +267,7 @@ says which Documents exist.
 1. Delete the Document (Documents page or `DELETE /documents/{doi}`); an upload never replaces a PDF. If the
    answer has a `chunk_error`, its Chunks are still in Neo4j: index with `overwrite` in step 4.
 2. Upload the full PDF under the same DOI.
-3. Run Text Extraction for the Renditions you use. `ocr` reads the figures too.
+3. Run Text Extraction for the Renditions you use. `ocr_figures` makes the `ocr` one first.
 4. Index it with every Chunk version you use, since the deletion covers all of its Chunks.
 
 Older runs keep their Findings. A new run asks again, because the text changed. The
@@ -386,7 +387,7 @@ shared by many runs); they carry the tag in `prompt_version`.
 **Chunk sets.** Chunks are kept side by side, one set per [Chunk version](#chunk-versions) and
 embedding model. A set's id is a hash of the version's effective values and the embedding model's
 name; the version's own name is only a label. A Document has one `RenditionIndex` per Rendition
-(`pypdf`, `ocr`) and set, and its chunks for each of them. Neo4j grows with every set indexed.
+(`pypdf`, `ocr`, `ocr_figures`) and set, and its chunks for each of them. Neo4j grows with every set indexed.
 
 A Finding belongs to exactly one Document but can be included in many runs, because
 runs reuse stored Findings (see [Analysis Runs](#analysis-runs-the-benchmark-and-the-pipeline-cli)).
@@ -430,7 +431,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 
 | Property | Type | Meaning |
 | --- | --- | --- |
-| `rendition` | string | `pypdf` or `ocr`. |
+| `rendition` | string | `pypdf`, `ocr` or `ocr_figures`. |
 | `chunk_set` | string | Id of the Chunk set it belongs to. |
 | `index` | int | Position of the chunk in the Rendition, from 0. |
 | `page` | int | Page the chunk was cut from. |
@@ -441,7 +442,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 
 | Property | Type | Meaning |
 | --- | --- | --- |
-| `rendition` | string | `pypdf` or `ocr`. |
+| `rendition` | string | `pypdf`, `ocr` or `ocr_figures`. |
 | `chunk_set` | string | Id of the Chunk set. |
 | `chunk_version` | string | The Chunk version's name at the last Indexing. |
 | `chunk_values_json` | string (JSON) | The version's effective values: cutter, revision, size, overlap, cleanup, context, and `cleanup_revision` / `context_revision` when on. |
@@ -622,18 +623,23 @@ table-heavy pages. Do not remove that flag to "speed up" OCR.
 ## Extraction to Markdown
 
 Turns a folder of PDFs into Markdown files, one per PDF and method, for later
-LLM-only analysis. There are two methods:
+LLM-only analysis. There are three methods, each making the Rendition of the same name:
 
 - `pypdf` extracts the embedded text layer. It is fast and needs no extra container.
 - `ocr` runs each page through OvisOCR3 in Markdown mode. It is slow and needs the `ocr` compose profile.
+- `ocr_figures` is the `ocr` text with the values printed in its figures added (see [Figure values](#figure-values)).
+  It is the slowest and needs the same profile.
+
+`POST /extract/batch` runs `pypdf` and `ocr` unless `methods` says otherwise; `ocr_figures` runs only when asked for.
 
 Output layout:
 
 ```
 <output_dir>/
   pypdf/<pdf stem>.md
-  ocr/<pdf stem>.md
-  _report.json          # per-file outcome of the last run
+  ocr/plain/<pdf stem>.md      # ocr
+  ocr/figures/<pdf stem>.md    # ocr_figures
+  _report.json                 # per-file outcome of the last run
 ```
 
 Each file starts with YAML frontmatter (`source`, `method`, `page_count`, `title` or
@@ -641,7 +647,7 @@ Each file starts with YAML frontmatter (`source`, `method`, `page_count`, `title
 
 `text_version` marks a text whose hash is part of the identity of its Findings (see
 [Reuse](#analysis-runs-the-benchmark-and-the-pipeline-cli)); older files don't have it.
-`figures_read`, `figure_values` and `figures_failed` are explained under [Figure values](#figure-values).
+`ocr_text`, `figures_read`, `figure_values` and `figures_failed` are only in `ocr_figures` files, explained under [Figure values](#figure-values).
 
 - **Reruns skip** PDFs that already have a `.md` file unless `overwrite` is set, so
   an interrupted OCR run continues where it stopped.
@@ -651,10 +657,10 @@ Each file starts with YAML frontmatter (`source`, `method`, `page_count`, `title
 
 ### Figure values
 
-The OCR writes a chart as an image tag only. Unless switched off (`read_figures: false` in `POST /extract/batch`
-and `POST /pipeline`, `--no-figures` in both CLIs), an `ocr` Text Extraction then crops each
-tagged figure from the page (`dpi` 200) and asks OvisOCR3 twice: plain OCR, and, if that shows a number, its
-`chart_parsing` prompt. The values kept go into a block right after the tag:
+The OCR writes a chart as an image tag only. The `ocr` Rendition stays that way; `ocr_figures` is the same text
+with the values printed in the figures added, so the two can be compared. For it, each tagged figure is cropped from
+the page (`dpi` 200) and OvisOCR3 is asked twice: plain OCR, and, if that shows a number, its `chart_parsing` prompt.
+The values kept go into a block right after the tag:
 
 ```
 <figure-values>
@@ -679,15 +685,72 @@ gives no values and is not asked again.
 
 This confirms the number, not its label or what it measures: in a sample, 4 of 28 values had a wrong label. The title is often the model's own wording.
 
-The frontmatter gets `figures_read` (figures read), `figure_values` (values kept; above 0, runs count the
-Document as having figure values) and, when images could not be read, `figures_failed`. Removing the blocks
-gives back the earlier text. No Chunk cutter cuts a block. Evidence found only in a block is Verified and
-marked `from_figure` (CSV column `evidence_from_figure`).
+Without its frontmatter and the blocks, the file holds the `ocr` text it was made from. No Chunk cutter cuts a block. Evidence found only in a block is
+Verified and marked `from_figure` (CSV column `evidence_from_figure`).
 
-Existing Renditions get them from "Read figures" (`POST /extract/figures`, the Documents page, or
-`extract_cli.py --figures-only`). It skips Documents already done, retries failed images, and writes a Document
-only when all its figures are done, so it can be cancelled and continued. Afterwards the Document's Chunks are
-Stale. Its text has another hash if values were added or it had no `text_version` before. It takes about 6 s per figure.
+The frontmatter of an `ocr_figures` file also has these keys:
+
+| Key | Meaning |
+| --- | --- |
+| `ocr_text` | Hash of the `ocr` text it was made from, without its frontmatter. |
+| `figures_read` | Figures read. |
+| `figure_values` | Values kept. Above 0, runs count the Document as having figure values. |
+| `figures_failed` | The images that could not be read, only when there are some. |
+
+There are two ways to make it. Neither changes the `ocr` text or its Chunks, and both take about 6 s per figure:
+
+- **Text Extraction with `ocr_figures`.** A Document without an `ocr` text is OCR'd first, and that text is written and
+  reported too; if its OCR fails, both fail. An existing `ocr_figures` file is skipped. With `overwrite` its
+  figures are read again; the `ocr` text is replaced only if `ocr` is among the methods too.
+- **"Read figures"** (`POST /extract/figures`, the Documents page, or `extract_cli.py --figures-only`), for Documents
+  that have an `ocr` text. It makes missing files, makes those from an earlier OCR again, retries only the failed images of the
+  others, and skips the rest. A Document is written only when all its figures are done, so it can be cancelled and continued.
+
+A Document in which no value is found gets a file too, so runs on `ocr_figures` cover as many Documents as runs on `ocr`.
+
+**From an earlier OCR.** When OCR is repeated and gives another text, the `ocr_figures` file no longer matches it.
+`GET /documents` (`from_earlier_ocr`) and the Documents page say so. The file stays usable and its Chunks don't become
+Stale; "Read figures" makes it again. Making a file again or retrying its failed images changes it, so its own Chunks are
+Stale afterwards.
+
+### Splitting older OCR texts (`migrate-ocr-renditions`)
+
+Before `ocr_figures` existed, OCR texts were directly in `extracted/ocr/`, and reading figures changed them in place.
+The one-off `migrate-ocr-renditions` command moves each to `ocr/plain/`, with the figure values taken out, and writes
+the text with them to `ocr/figures/` if its figures were read. OCR isn't repeated, and Chunks and Findings of the
+restored texts stay valid.
+
+Until it has run, the backend logs a warning at startup, `GET /documents` shows those texts as missing, and Text Extraction and pipelines with
+`ocr` or `ocr_figures` and "Read figures" are refused:
+
+```
+70 OCR texts in /app/extracted/ocr are from before OCR with figures was a Rendition of its own. Run
+`analyze_cli.py migrate-ocr-renditions` first (`make migrate-ocr-renditions`), otherwise their OCR would be repeated.
+```
+
+The `make` targets (also of `.\make.ps1`) run it in the running backend container, which must have this code (`make recreate`):
+
+```bash
+make migrate-ocr-renditions          # dry run: checks everything, writes nothing
+make migrate-ocr-renditions-apply    # the same checks, then writes the files
+# or from darc-el-backend/ on the host:
+python src/analyze_cli.py migrate-ocr-renditions [--apply] [--compare-with <folder>]
+```
+
+Neo4j must be up; it is only read. Every text whose figure values are taken out must then be the one its Chunks were cut from. If one isn't, or another problem is found,
+the problems are listed, nothing is written for any file and the command exits 1. It also refuses to run during a Background
+Operation; if the backend (`--backend-url`, default `http://localhost:8000`) can't be asked, it says so and continues, so make sure
+yourself that none is running. A text without Chunks can't be checked this way and is listed as "Not checked". A text whose
+figures were not read is moved unchanged; if its Chunks were cut from another text, it is only listed as already Stale.
+
+`--compare-with` also compares each restored text with the file of the same name in a folder of OCR texts from before their
+figures were read; a difference is a problem too. For the `make` targets, the container must see the
+folder: `make migrate-ocr-renditions COMPARE_WITH=/app/extracted/<backup>`, or
+`.\make.ps1 migrate-ocr-renditions -CompareWith /app/extracted/<backup>`.
+
+If a text doesn't match, put its version from the backup in `extracted/ocr/` and run the command again; its figures then
+have to be read again. The originals are kept in `extracted/ocr/before-migration/`: delete them yourself when everything
+looks right. An interrupted migration can be repeated.
 
 ### Via the API
 
@@ -713,11 +776,14 @@ cd darc-el-backend
 python src/extract_cli.py --source ../data --out ../extracted --method pypdf
 python src/extract_cli.py --source ../data --out ../extracted --method ocr \
   --ocr-base-url http://localhost:8200      # OCR container's host port
+python src/extract_cli.py --source ../data --out ../extracted --method ocr_figures \
+  --ocr-base-url http://localhost:8200
+# "Read figures": from the existing ocr files only
 python src/extract_cli.py --figures-only --ocr-base-url http://localhost:8200
 ```
 
-`--method` accepts `pypdf`, `ocr` or `both`. Add `--overwrite` to re-extract, `--dois` to
-choose Documents and `--no-figures` to skip [figure values](#figure-values). Once the
+`--method` accepts `pypdf` (the default), `ocr`, `ocr_figures` or `both` (`pypdf` and `ocr`). Add `--overwrite` to
+re-extract with the chosen method and `--dois` to choose Documents. Once the
 package is installed, the same command is available as `extract-pdfs`
 (and `analyze_cli.py` as `analyze`).
 
@@ -755,7 +821,7 @@ quote is then searched in the text: a value whose quote is not found word for wo
 | What | Where (host) | In the container | Override |
 | --- | --- | --- | --- |
 | PDFs | `data/*.pdf` | `/app/data` | `EXTRACTION_SOURCE_ROOT` |
-| Markdown Renditions | `extracted/{pypdf,ocr}/<stem>.md` | `/app/extracted` | `EXTRACTION_OUTPUT_ROOT` |
+| Markdown Renditions | `extracted/{pypdf,ocr/plain,ocr/figures}/<stem>.md` | `/app/extracted` | `EXTRACTION_OUTPUT_ROOT` |
 | Ground Truth | `data/ground_truth/ground_truth.xlsx` | `/app/data/ground_truth/ground_truth.xlsx` | `GROUND_TRUTH_PATH` |
 | Prompt Sets | Neo4j; seeded once from `config/prompts/<property>.yaml` | `/app/config/prompts` (seed files only; editing them changes nothing once seeded) | — |
 | DOI overrides | `config/doi_overrides.yaml` | `/app/config/doi_overrides.yaml` (mounted) | `DOI_OVERRIDES_PATH` |
@@ -853,7 +919,7 @@ reused for each other, are separate Benchmark groups, and are named in the Repor
 columns when its runs differ in it. The settings also hold a revision (`KEYWORD_REVISION` in
 `analysis/retrieval_options.py`), to be raised when a code change alters the ranking.
 
-It works for both Renditions, but in the check only `ocr` gained without a loss: on `pypdf` it found
+It works for every Rendition. The check compared `pypdf` and `ocr`, and only `ocr` gained without a loss: on `pypdf` it found
 more targets overall and 1 or 2 fewer for Economic Viability.
 
 ### Prompt Sets
@@ -980,7 +1046,7 @@ python src/analyze_cli.py run --method retrieval --rendition ocr --keyword-searc
 
 # score the newest completed run per method x Rendition x model x Model Parameters
 # (temperature, max_tokens, top_p, reasoning_effort, seed, presence_penalty, top_k, use_json_schema)
-# x settings (e.g. the Chunk version's values) x whether any Document had figure values
+# x settings (e.g. the Chunk version's values)
 python src/analyze_cli.py benchmark --latest
 
 # how often retrieval finds known values and quotes (embedding model only, no chat model)
@@ -997,6 +1063,9 @@ python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://
 
 Options that matter:
 
+- `--rendition` and `--renditions` take `pypdf`, `ocr` and `ocr_figures`. The pipeline uses only `ocr` by default,
+  `retrieval-check` `pypdf,ocr`. `--renditions ocr,ocr_figures` compares the OCR text without and with
+  [figure values](#figure-values): OCR runs once per Document, but each has its own Chunks, runs and Benchmark rows.
 - `--dois a,b` and `--properties overpotential,stability` narrow a run or the pipeline.
   By default, every Ground Truth Document with the Rendition (or with a PDF, for the
   pipeline) is used, with all four Properties.
@@ -1062,7 +1131,7 @@ holds every target with its rank, the queries, the embedding model and each Rend
 fingerprint, but no time, so two files can be compared directly. New Prompted Findings add quotes,
 so compare results made from the same Findings. Chunks are embedded one at a time, because the
 embedding server gives slightly different vectors when it works on several texts at once; for the same
-reason, let nothing else use it during the check. Embedding both Renditions of the whole Corpus takes
+reason, let nothing else use it during the check. Embedding `pypdf` and `ocr` of the whole Corpus, the default, takes
 about 15 minutes on the CPU server; `--dois` and `--renditions` narrow it.
 
 ### Via the API
@@ -1126,14 +1195,14 @@ missing or Langfuse unreachable, it exits 1 and changes nothing.
 
 ### Benchmark metrics
 
-Runs are grouped by Analysis Method, Rendition, chat model, every recorded Model Parameter, the
-method's `settings` (number of Chunks, the Chunk version's effective values, embedding model, keyword search) and whether
-any Document's text held figure values; older runs count as without. By default the newest completed run of
+Runs are grouped by Analysis Method, Rendition, chat model, every recorded Model Parameter and the
+method's `settings` (number of Chunks, the Chunk version's effective values, embedding model, keyword search). Runs on `ocr` and
+`ocr_figures` are therefore separate groups. By default the newest completed run of
 each group is scored. Runs with different seeds are separate
 groups; nothing is averaged over them. An unrecorded `use_json_schema` groups with on. The CLI's
 table names `seed`, `presence_penalty` (as `presence`) and `top_k` only when sent, and the schema
 only when off (`schema=off`). It adds the `settings` for the Retrieval Method, and `figures=N` when N
-Documents had figure values.
+Documents had figure values, which is only information.
 
 Per run x Property, over the Documents that are in the run and in the Ground Truth,
 minus the `source_doi` of the few-shot examples. A run with none of these gets no rows; when
@@ -1159,8 +1228,8 @@ missing pages. The scores are the same either way.
 | `vocabulary/` | The shared enums: Property, Analysis Method, Rendition, Quantity |
 | `infra/` | Technical modules: LLM registry, Background Operation runner, base errors, DOI, version, `/health` and `/llm/status` |
 | `workspace.py` | Builds and wires everything for the server and both CLIs |
-| `corpus/` | Corpus: the Documents, upload, the Document list and delete, reading Markdown Renditions (pages, back matter, fingerprints), and the `/documents` and `/upload` routes |
-| `text_extraction/` | Text Extraction: pypdf and OCR, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation, and the `/extract` and `/ocr` routes |
+| `corpus/` | Corpus: the Documents, upload, the Document list and delete, reading Markdown Renditions (pages, back matter, fingerprints), their folders and the migration of older OCR texts, and the `/documents` and `/upload` routes |
+| `text_extraction/` | Text Extraction: pypdf, OCR and reading figures, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation, and the `/extract` and `/ocr` routes |
 | `indexing/` | Indexing: Chunk cutting, the embedding model, the indexer, the chunk store (Neo4j and in memory), its Background Operation and `/renditions/index` routes |
 | `analysis/` | Analysis: the models (answers, Findings, runs, Finding keys), Prompt Sets (checking, fingerprints, the versioned repository in Neo4j and in memory, seeding), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, the retrieval check, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |
 | `ground_truth/` | Ground Truth: reading the workbook, the expected values, the workbook file and its previous version (replace, restore, delete), and the `/ground-truth` routes |
