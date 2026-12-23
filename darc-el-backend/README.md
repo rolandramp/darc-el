@@ -299,6 +299,8 @@ erDiagram
     Document ||--o{ RenditionIndex : HAS_INDEX
     Document ||--o{ PropertyFinding : HAS_FINDING
     AnalysisRun }o--o{ PropertyFinding : INCLUDES
+    AnalysisRun }o--o{ PromptSetVersion : USED_PROMPT
+    PromptSet ||--|{ PromptSetVersion : HAS_VERSION
 
     Document {
         string doi UK
@@ -316,6 +318,7 @@ erDiagram
         string rendition
         string chunk_set
         string chunk_version
+        string chunk_values_json
         string embedding_model
         string status
         int chunk_count
@@ -328,17 +331,44 @@ erDiagram
         string key UK
         string doi
         string property
+        string method
+        string rendition
+        string model
+        string prompt_version
+        string settings
+        string text_hash
         bool reported
+        bool verified
         string values_json
+        string statement_json
+        string trace_id
     }
     AnalysisRun {
         string id UK
         string method
         string rendition
         string model
+        string settings
+        string chunk_version
+        bool keyword_search
         string state
+        string prompt_numbers_json
+        string outcomes_json
+    }
+    PromptSet {
+        string property UK
+    }
+    PromptSetVersion {
+        string property "unique with number"
+        int number "unique with property"
+        string text
+        string fingerprint
+        string created_at
+        string note
     }
 ```
+
+The diagram shows the main properties; [Properties](#properties) lists all of them.
 
 ```
 (:Document {doi})-[:HAS_CHUNK]->(:DocumentChunk {rendition, chunk_set, index, page})
@@ -350,7 +380,7 @@ erDiagram
 
 Each Property has one `PromptSet` and an append-only list of `PromptSetVersion`s, numbered
 from 1 without gaps; the highest number is the live version. A run links to the version it
-used for every Property it asks about. Findings do not link to versions (one Finding is
+used for every Property it asks about, if that version is stored. Findings do not link to versions (one Finding is
 shared by many runs); they carry the tag in `prompt_version`.
 
 **Chunk sets.** Chunks are kept side by side, one set per [Chunk version](#chunk-versions) and
@@ -380,7 +410,8 @@ embedding model gets sets of its own, also with other dimensions.
 At the same moment it migrates a database from before Chunk sets, once and without re-embedding:
 existing chunks and index records join the set of `window-1200-150` with
 `nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0` (assumed: the model was never recorded), and the unused
-vector index `document_chunk_embedding` is dropped.
+vector index `document_chunk_embedding` is dropped. It also gives `Document` nodes without a `doi`
+the one their file name stands for, and removes what the retired `POST /upload` wrote.
 
 ### Properties
 
@@ -392,7 +423,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | --- | --- | --- |
 | `doi` | string | The Document's DOI, lowercase (`10.1039/d3mh02090h`). Unique. |
 | `file_name` | string | Its PDF in the corpus folder (`10.1039_D3MH02090H.pdf`). Set on create. |
-| `source_type` | string | Always `pdf`. Set on create. *Written, not read.* |
+| `source_type` | string | Always `pdf`. Set on create, but absent when the node was created by a failed Indexing. *Written, not read.* |
 | `updated_at` | datetime | When the node was created. *Written, not read.* |
 
 **`DocumentChunk`** (one piece of a Markdown Rendition, see [The two Analysis Methods](#the-two-analysis-methods))
@@ -416,7 +447,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `chunk_values_json` | string (JSON) | The version's effective values: cutter, revision, size, overlap, cleanup, context, and `cleanup_revision` / `context_revision` when on. |
 | `embedding_model` | string | The embedding model's name. |
 | `status` | string | `indexed` or `failed`. |
-| `chunk_count` | int | Chunks stored by the last successful Indexing. |
+| `chunk_count` | int | Chunks stored by the last successful Indexing. *Written, not read*: the backend counts the chunks. |
 | `source_hash` | string | Hash of the Rendition that was indexed. If it no longer matches, `GET /documents` shows `stale`. |
 | `text_hash` | string | Hash of the text the chunks were cut from, without its frontmatter; written together with the chunks. Null for a text without `text_version`, and for older chunks. |
 | `figure_values` | bool | That text held values read from figures. |
@@ -442,8 +473,8 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `use_json_schema` | bool | Whether the answer's JSON schema was sent as `response_format` (the prompt always holds it). Null means not recorded; it then counts as on. |
 | `text_hash` | string | Hash of the text the answer comes from; for `retrieval` the text the chunks were cut from. Null for a text without `text_version`. |
 | `reported` | bool | The Document reports the Property. |
-| `verified` | bool | Every evidence quote was found in the text. |
-| `values_json` | string (JSON) | List of `PropertyValue`: quantity, value, unit, normalized value, material, conditions, evidence. |
+| `verified` | bool | Every evidence quote was found in the text. *Written, not read*: worked out again from the evidence. |
+| `values_json` | string (JSON) | List of `PropertyValue`: quantity, value, unit, normalized value, material, conditions, evidence (quote, page, verified, and `from_figure` when the quote was found only among [figure values](#figure-values)). |
 | `statement_json` | string (JSON) | `Statement` (text and evidence) or `null`. |
 | `pages_asked`, `pages_failed` | int | Model calls made, and how many of them failed. |
 | `duration_s` | float | Time spent on this Finding. |
@@ -466,6 +497,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `started_at`, `finished_at` | string (ISO time) | Start and end. `finished_at` is null while running. |
 | `traced` | bool | Whether the run's model calls were traced in Langfuse, set when it starts. Null for older runs until `migrate-traces` checks them. |
 | `prompt_versions_json` | string (JSON) | Object mapping each Property to its Prompt Set Version tag (`v{number}+{fingerprint}`). |
+| `prompt_numbers_json` | string (JSON) | Object mapping each Property to its Prompt Set Version number; `USED_PROMPT` is made from it. Empty or absent on runs from before Prompt Sets were versioned in Neo4j. |
 | `outcomes_json` | string (JSON) | List of `FindingOutcome`: DOI, Property, status (`analysed`, `reused`, `failed`), Finding key, reported, verified, error, duration, and whether the text used held figure values (absent, so false, on older runs). |
 
 **`PromptSet`** (one per Property)
