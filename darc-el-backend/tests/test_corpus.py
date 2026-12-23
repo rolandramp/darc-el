@@ -226,6 +226,40 @@ class ListDocumentsTest(CorpusFixture):
         self.assertEqual(documents[DOI_A].renditions["pypdf"].other_chunk_sets, [])
         self.assertEqual(documents[DOI_B].renditions["ocr"].other_chunk_sets, [])
 
+    def test_each_rendition_is_opened_at_most_once(self):
+        # On a bind mount every open costs milliseconds, and there are hundreds of Renditions.
+        stem = "10.1002_adfm.202107862"
+        paths = {r: self.write_rendition(stem, r) for r in ("pypdf", "ocr", "ocr_figures")}
+        figures = paths["ocr_figures"]
+        ocr_text = body_hash(paths["ocr"].read_text(encoding="utf-8"))
+        figures.write_text(
+            with_frontmatter(figures.read_text(encoding="utf-8"), ocr_text=ocr_text),
+            encoding="utf-8",
+        )
+        states = {
+            (DOI_A, Rendition(name), chunk_set.id): IndexRecord(
+                status="indexed", chunk_count=3, source_hash=fingerprint(path)
+            )
+            for name, path in paths.items()
+            for chunk_set in (WINDOW_SET, OTHER_SET)
+        }
+        opened = []
+        real_open = io.open
+
+        def counting_open(file, *args, **kwargs):
+            opened.append(Path(file))
+            return real_open(file, *args, **kwargs)
+
+        with patch("io.open", counting_open):
+            renditions = self.documents(states)[DOI_A].renditions
+
+        self.assertEqual(
+            {name: opened.count(path) for name, path in paths.items()},
+            {"pypdf": 1, "ocr": 1, "ocr_figures": 1},
+        )
+        self.assertEqual({r.indexing.state for r in renditions.values()}, {"indexed"})
+        self.assertIs(renditions["ocr_figures"].extraction.from_earlier_ocr, False)
+
     def test_chunks_without_their_rendition_are_stale(self):
         states = {
             (DOI_A, Rendition.OCR, WINDOW_SET.id): IndexRecord(status="indexed", chunk_count=2)

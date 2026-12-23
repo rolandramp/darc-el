@@ -201,7 +201,7 @@
                         <td>{{ run.started_at|slice:":16" }}</td>
                         <td class="documents">{{ run.dois|length }}</td>
                         {% if run.scope != "corpus" %}<td class="not-covered">-</td>
-                        {% elif run.not_covered is None %}<td class="not-covered" title="{{ run.not_covered_error|default:'Not in GET /corpus' }}">?</td>
+                        {% elif run.not_covered is None %}<td class="not-covered" title="{{ run.not_covered_error }}">?</td>
                         {% else %}<td class="not-covered"{% if run.not_covered %} title="{{ run.not_covered|join:', ' }}"{% endif %}>{{ run.not_covered|length }}</td>{% endif %}
                         <td>{{ run.summary.analysed }} / {{ run.summary.reused }} / {{ run.summary.failed }}</td>
                         <td><a href="{% url 'analysis_run_csv' run.id %}">CSV</a></td>

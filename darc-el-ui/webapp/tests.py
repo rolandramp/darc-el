@@ -2092,10 +2092,10 @@ PARAMETER_HEADERS = (
 class RunsTableTest(SimpleTestCase):
     """The one runs table of the Analysis page, for every Run Scope."""
 
-    def page(self, runs, query="", corpus=None):
+    def page(self, runs, query="", documents=None):
         routes = {("GET", "/analysis/runs"): (200, {"runs": list(runs), "count": len(runs)})}
-        if corpus is not None:
-            routes[("GET", "/corpus")] = corpus
+        if documents is not None:
+            routes[("GET", "/documents")] = documents
         self.calls = []
         with patch.object(analysis_views.httpx, "Client", FakeBackend(routes, self.calls)):
             return self.client.get(reverse("analysis") + query)
@@ -2313,8 +2313,9 @@ class RunsTableTest(SimpleTestCase):
             scoped_run("c1", "corpus", dois=["10.1/a", "10.1/b"]),
             scoped_run("g1", "ground_truth", dois=["10.1/a", "10.1/b", "10.1/e"]),
         ]
-        corpus = (200, {"runs": [{"id": "c1", "not_covered": ["10.1/c", "10.1/d"]}]})
-        response = self.page(runs, corpus=corpus)
+        dois = ("10.1/d", "10.1/a", "10.1/b", "10.1/c")
+        documents = (200, {"documents": [corpus_document(doi) for doi in dois]})
+        response = self.page(runs, documents=documents)
         self.assertContains(response, '<td class="documents">2</td>', html=True)
         self.assertContains(response, '<td class="documents">3</td>', html=True)
         self.assertContains(
@@ -2322,17 +2323,19 @@ class RunsTableTest(SimpleTestCase):
         )
         self.assertContains(response, '<td class="not-covered">-</td>', count=1, html=True)
 
-    def test_corpus_overview_is_read_only_when_a_corpus_run_is_shown(self):
-        self.page([scoped_run("g1", "ground_truth")], corpus=(200, {"runs": []}))
-        self.assertNotIn("/corpus", [path for _, path, _ in self.calls])
-        self.page([scoped_run("c1", "corpus")], "?scope=custom", corpus=(200, {"runs": []}))
-        self.assertNotIn("/corpus", [path for _, path, _ in self.calls])
+    def test_the_documents_are_listed_only_once(self):
+        # GET /corpus lists every Document again, which takes seconds.
+        self.page([scoped_run("c1", "corpus")], documents=(200, {"documents": []}))
+        paths = [path for _, path, _ in self.calls]
+        self.assertEqual(paths.count("/documents"), 1)
+        self.assertNotIn("/corpus", paths)
 
-    def test_not_covered_is_unknown_when_the_corpus_overview_fails(self):
-        response = self.page([scoped_run("c1", "corpus")], corpus=(502, {"detail": "Neo4j down"}))
+    def test_not_covered_is_unknown_when_the_documents_cannot_be_listed(self):
+        response = self.page([scoped_run("c1", "corpus")], documents=(502, {"detail": "disk gone"}))
         self.assertContains(
             response,
-            '<td class="not-covered" title="GET /corpus: backend returned 502: Neo4j down">?</td>',
+            '<td class="not-covered" '
+            'title="GET /documents: backend returned 502: disk gone">?</td>',
             html=True,
         )
 

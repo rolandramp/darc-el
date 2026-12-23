@@ -22,11 +22,11 @@ from vocabulary import Rendition
 from .records import ChunkRecords, IndexingRecord, TextExtractionOutcome, TextExtractionOutcomes
 from .renditions import (
     FiguresRead,
+    RenditionFile,
     RenditionStore,
-    body_hash,
     figures_read,
-    fingerprint,
     ocr_text_hash,
+    only_one_page,
 )
 
 EXTRACTION_SOURCE_ROOT_ENV = "EXTRACTION_SOURCE_ROOT"
@@ -164,14 +164,24 @@ def pdf_page_count(path: Path) -> int | None:
         return None
 
 
+def read_rendition(path: Path | None) -> RenditionFile | None:
+    """The Rendition at `path`; None without one, or when it was deleted since it was listed."""
+    if path is None:
+        return None
+    try:
+        return RenditionFile(path)
+    except FileNotFoundError:
+        return None
+
+
 def extraction_status(
-    markdown: Path | None, last_outcome: TextExtractionOutcome | None
+    markdown: RenditionFile | None, last_outcome: TextExtractionOutcome | None
 ) -> ExtractionStatus:
     failed = last_outcome is not None and last_outcome.status == "failed"
-    if markdown is not None and markdown.is_file():
+    if markdown is not None:
         return ExtractionStatus(
             state="exists",
-            written_at=_iso(markdown.stat().st_mtime),
+            written_at=_iso(markdown.modified_at),
             error=last_outcome.error if failed else None,
         )
     if failed:
@@ -179,16 +189,18 @@ def extraction_status(
     return ExtractionStatus(state="missing")
 
 
-def from_earlier_ocr(figures_markdown: str, ocr: Path | None) -> bool | None:
+def from_earlier_ocr(figures_markdown: str, ocr: RenditionFile | None) -> bool | None:
     """Whether the `ocr_figures` text was made from another text than the one now in `ocr`; None
     without that file, or when the text doesn't say what it was made from."""
     made_from = ocr_text_hash(figures_markdown)
-    if made_from is None or ocr is None or not ocr.is_file():
+    if made_from is None or ocr is None:
         return None
-    return made_from != body_hash(ocr.read_text(encoding="utf-8"))
+    return made_from != ocr.body_hash
 
 
-def indexing_status(markdown: Path | None, record: IndexingRecord | None) -> IndexingStatus:
+def indexing_status(
+    markdown: RenditionFile | None, record: IndexingRecord | None
+) -> IndexingStatus:
     if record is None:
         return IndexingStatus(state="not_indexed")
     base = {
@@ -200,15 +212,15 @@ def indexing_status(markdown: Path | None, record: IndexingRecord | None) -> Ind
         return IndexingStatus(state="failed", **base)
     if not record.chunk_count:
         return IndexingStatus(state="not_indexed", **base)
-    if markdown is None or not markdown.is_file():
+    if markdown is None:
         return IndexingStatus(state="stale", **base)  # its Rendition is gone
-    if record.source_hash and record.source_hash != fingerprint(markdown):
+    if record.source_hash and record.source_hash != markdown.fingerprint:
         return IndexingStatus(state="stale", **base)
     return IndexingStatus(state="indexed", **base)
 
 
 def other_chunk_sets(
-    markdown: Path | None, records: Mapping[str, IndexingRecord], default: str
+    markdown: RenditionFile | None, records: Mapping[str, IndexingRecord], default: str
 ) -> list[ChunkSetStatus]:
     """The state of every Chunk set in `records` (set id -> record) but the default one."""
     others = [
@@ -282,14 +294,15 @@ class CorpusService:
             for (doi, rendition, chunk_set), record in index_states.items():
                 records.setdefault((doi, rendition), {})[chunk_set] = record
         last_outcomes = self.outcomes.last()
-        incomplete = self.renditions.possibly_incomplete()
         available = {rendition: self.renditions.available(rendition) for rendition in Rendition}
 
         documents: list[CorpusDocument] = []
         for doi, pdf in self.pdfs().items():
             renditions: dict[str, RenditionStatus] = {}
-            for rendition in Rendition:
-                markdown = available[rendition].get(doi)
+            files = {
+                rendition: read_rendition(available[rendition].get(doi)) for rendition in Rendition
+            }
+            for rendition, markdown in files.items():
                 others: list[ChunkSetStatus] = []
                 if found is None:
                     indexing = IndexingStatus(state="unknown")
@@ -300,11 +313,10 @@ class CorpusService:
                 extraction = extraction_status(
                     markdown, last_outcomes.get((pdf.name, rendition.value))
                 )
-                if rendition is Rendition.OCR_FIGURES and extraction.state == "exists":
-                    text = markdown.read_text(encoding="utf-8")
-                    extraction.figures = figures_read(text)
+                if rendition is Rendition.OCR_FIGURES and markdown is not None:
+                    extraction.figures = figures_read(markdown.text)
                     extraction.from_earlier_ocr = from_earlier_ocr(
-                        text, available[Rendition.OCR].get(doi)
+                        markdown.text, files[Rendition.OCR]
                     )
                 renditions[rendition.value] = RenditionStatus(
                     extraction=extraction,
@@ -319,7 +331,9 @@ class CorpusService:
                     size_bytes=stat.st_size,
                     added_at=_iso(stat.st_mtime),
                     in_ground_truth=doi in self.ground_truth_dois,
-                    possibly_incomplete=incomplete.get(doi),
+                    possibly_incomplete=only_one_page(
+                        file.page_count for file in files.values() if file is not None
+                    ),
                     renditions=renditions,
                 )
             )
@@ -422,4 +436,5 @@ __all__ = [
     "from_earlier_ocr",
     "indexing_status",
     "pdf_page_count",
+    "read_rendition",
 ]

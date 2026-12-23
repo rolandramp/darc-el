@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+from collections.abc import Iterable
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +63,41 @@ def rendition_file(root: Path, rendition: Rendition, file_stem: str) -> Path:
 def fingerprint(path: Path) -> str:
     """Content hash of a Markdown Rendition; Chunks cut from another version are Stale."""
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+class RenditionFile:
+    """One Markdown Rendition read from disk once, however much is asked of it.
+
+    On a bind mount every open and stat costs milliseconds, so a listing of the whole Corpus
+    reads each file through this instead of by its path."""
+
+    def __init__(self, path: Path) -> None:
+        with Path(path).open("rb") as file:
+            self.modified_at = os.fstat(file.fileno()).st_mtime
+            self._data = file.read()
+
+    @cached_property
+    def fingerprint(self) -> str:
+        """As `fingerprint` of its path."""
+        return hashlib.sha256(self._data).hexdigest()
+
+    @cached_property
+    def text(self) -> str:
+        """With every line end as \\n, as `Path.read_text` gives it. Bytes that are not UTF-8 are
+        replaced, so one damaged file does not hide every Document."""
+        return (
+            self._data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+        )
+
+    @cached_property
+    def body_hash(self) -> str:
+        return body_hash(self.text)
+
+    @property
+    def page_count(self) -> int | None:
+        """How many pages the PDF has, if the frontmatter says so."""
+        frontmatter, _ = _split_frontmatter(self.text)
+        return _page_count(frontmatter)
 
 
 class Page(BaseModel):
@@ -126,6 +164,19 @@ def _read_frontmatter(path: Path) -> str:
                 return "".join(lines)
             lines.append(line)
     return ""  # never closed
+
+
+def _page_count(frontmatter: str) -> int | None:
+    match = _PAGE_COUNT_KEY.search(frontmatter)
+    return int(match.group(1)) if match else None
+
+
+def only_one_page(page_counts: Iterable[int | None]) -> bool | None:
+    """Whether a Document's PDF has only one page, so may be just a preview, from the page count
+    each of its Renditions gives; None when none does. When they disagree, one is left from a PDF
+    since replaced, and the highest number counts."""
+    known = [count for count in page_counts if count is not None]
+    return max(known) == 1 if known else None
 
 
 def with_frontmatter(markdown: str, **values: Any) -> str:
@@ -241,16 +292,14 @@ class RenditionStore(BaseModel):
         """DOI -> whether the Document's PDF has only one page, so may be just a preview.
 
         Read from the Renditions, as opening every PDF is slow; a Document of which none says how
-        many pages there are is left out. When they disagree, one is left from a PDF since
-        replaced, and the highest number counts.
+        many pages there are is left out.
         """
-        page_counts: dict[str, int] = {}
+        page_counts: dict[str, list[int | None]] = {}
         for rendition in Rendition:
             for doi, path in self.available(rendition).items():
-                match = _PAGE_COUNT_KEY.search(_read_frontmatter(path))
-                if match:
-                    page_counts[doi] = max(int(match.group(1)), page_counts.get(doi, 0))
-        return {doi: count == 1 for doi, count in page_counts.items()}
+                page_counts.setdefault(doi, []).append(_page_count(_read_frontmatter(path)))
+        flags = {doi: only_one_page(counts) for doi, counts in page_counts.items()}
+        return {doi: flag for doi, flag in flags.items() if flag is not None}
 
     def read(self, doi: str, rendition: Rendition, cut_back: bool = True) -> RenditionDocument:
         doi = normalize_doi(doi)

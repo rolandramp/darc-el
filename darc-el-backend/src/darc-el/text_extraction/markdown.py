@@ -15,6 +15,7 @@ from corpus import (
     body_hash,
     figures_read,
     from_earlier_ocr,
+    read_rendition,
     rendition_file,
     with_frontmatter,
 )
@@ -223,7 +224,7 @@ class MarkdownExtractionService(BaseModel):
             earlier = None
             if target.is_file():
                 markdown, _ = self._read(target)
-                if not from_earlier_ocr(markdown, ocr_file):
+                if not from_earlier_ocr(markdown, read_rendition(ocr_file)):
                     earlier = figures_read(markdown)
             if earlier is not None and not earlier.failed:
                 figures = FigureCounts(read=earlier.read, values=earlier.values, failed=0)

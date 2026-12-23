@@ -284,17 +284,20 @@ def runs_table(
     ]
 
 
-def add_not_covered(rows: list[dict[str, Any]]) -> None:
-    """Give each corpus run among the rows the Corpus Documents it does not cover, from
-    GET /corpus, which is only read when such a run is shown. On a failed read the rows keep
-    not_covered None and carry the error instead."""
-    corpus_rows = [row for row in rows if row.get("scope") == "corpus"]
-    if not corpus_rows:
-        return
-    overview, error = _call("GET", "/corpus")
-    known = {run["id"]: run.get("not_covered") or [] for run in (overview or {}).get("runs", [])}
-    for row in corpus_rows:
-        row["not_covered"] = known.get(row["id"])
+def add_not_covered(
+    rows: list[dict[str, Any]], documents: list[dict[str, Any]], error: str | None
+) -> None:
+    """Give each corpus run among the rows the Corpus Documents it does not cover: those added
+    later, or not ready when it ran. When the Documents could not be listed the rows keep
+    not_covered None and carry the error instead.
+
+    GET /corpus gives the same, but lists every Document a second time to do so."""
+    dois = sorted(document["doi"] for document in documents)
+    for row in rows:
+        if row.get("scope") != "corpus":
+            continue
+        covered = set(row.get("dois") or [])
+        row["not_covered"] = None if error else [doi for doi in dois if doi not in covered]
         row["not_covered_error"] = error
 
 
@@ -384,7 +387,8 @@ def analysis_page(request):
     pipeline_status, context["pipeline_status_error"] = _call("GET", "/pipeline/status")
     analysis_status, context["analysis_status_error"] = _call("GET", "/analysis/status")
     runs, context["runs_error"] = _call("GET", "/analysis/runs")
-    documents, context["documents_error"] = _call("GET", "/documents")
+    listing, context["documents_error"] = _call("GET", "/documents")
+    documents = (listing or {}).get("documents", [])
     context["chat_models"] = chat_model_choices()
     context["chunk_versions"] = chunk_version_choices()
     context["pipeline_status"] = pipeline_status
@@ -399,10 +403,10 @@ def analysis_page(request):
         select_latest=request.method == "GET" and request.GET.get("select") == "latest",
         ticked=_ticked(request.POST.getlist("run_ids")),
     )
-    add_not_covered(context["runs_shown"])
+    add_not_covered(context["runs_shown"], documents, context["documents_error"])
     # The backend sends langfuse_session_url only for a run it traced and can link to.
     context["show_langfuse"] = any(row.get("langfuse_session_url") for row in context["runs_shown"])
-    context["picker"] = picker_rows((documents or {}).get("documents", []), context["runs"])
+    context["picker"] = picker_rows(documents, context["runs"])
     running = any(
         (status or {}).get("state") == "running" for status in (pipeline_status, analysis_status)
     )

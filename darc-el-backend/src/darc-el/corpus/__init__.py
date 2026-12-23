@@ -27,6 +27,7 @@ from .documents import (
     from_earlier_ocr,
     indexing_status,
     pdf_page_count,
+    read_rendition,
 )
 from .figures import (
     FigureReading,
@@ -92,6 +93,7 @@ __all__ = [
     "ocr_text_hash",
     "page_starts",
     "pdf_page_count",
+    "read_rendition",
     "rendition_file",
     "split_pages",
     "with_frontmatter",
