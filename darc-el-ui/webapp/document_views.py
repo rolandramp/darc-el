@@ -1,7 +1,7 @@
 """Document page: the Corpus as the backend sees it.
 
 A Document is a PDF in the backend's data folder, named after its DOI. For each
-Rendition (pypdf, OCR) the page shows whether Text Extraction wrote it and whether
+Rendition (pypdf, OCR, OCR with figures) the page shows whether Text Extraction wrote it and whether
 it is indexed, and lets the user upload PDFs, delete Documents and start Text
 Extraction, reading figures or Indexing, one Document at a time or for every Document that needs it.
 The page is about one Chunk version, the default or the one picked in ?chunking=: Indexing
@@ -32,8 +32,10 @@ from webapp.health import ServiceHealth, service_health
 from webapp.model_parameters import OCR_OVERRIDES, override_fields, overrides
 from webapp.readiness import EXTRACTION_BADGES, INDEXING_BADGES, INDEXING_LABELS
 
-RENDITIONS = [("pypdf", "pypdf"), ("ocr", "OCR")]
+RENDITIONS = [("pypdf", "pypdf"), ("ocr", "OCR"), ("ocr_figures", "OCR with figures")]
 RENDITION_LABELS = dict(RENDITIONS)
+# The Renditions whose Text Extraction calls the OCR model.
+OCR_RENDITIONS = {"ocr", "ocr_figures"}
 
 # Jobs that keep each other out: while one runs, the page offers no new work.
 JOBS = [
@@ -94,8 +96,6 @@ def _upload(request) -> None:
         messages.error(request, "Choose at least one PDF to upload.")
         return
     data: dict[str, Any] = {"extract": request.POST.getlist("extract")}
-    if "skip_figures" in request.POST:
-        data["read_figures"] = "false"
     doi = str(request.POST.get("doi", "")).strip()
     if doi:
         data["doi"] = doi
@@ -229,10 +229,16 @@ def _cancel_figures(request) -> None:
 
 
 def _needs_figures(document: dict[str, Any]) -> bool:
-    """Whether its OCR Rendition has figures not read yet, or images that failed."""
-    extraction = document["renditions"]["ocr"]["extraction"]
-    figures = extraction.get("figures")
-    return extraction["state"] == "exists" and (figures is None or bool(figures["failed"]))
+    """Whether "Read figures" would do something: it has an OCR Rendition, and its OCR with
+    figures is missing, has images that failed or is from an earlier OCR."""
+    if document["renditions"]["ocr"]["extraction"]["state"] != "exists":
+        return False
+    extraction = document["renditions"]["ocr_figures"]["extraction"]
+    return (
+        extraction["state"] != "exists"
+        or bool((extraction.get("figures") or {}).get("failed"))
+        or extraction.get("from_earlier_ocr") is True
+    )
 
 
 def _start_pending_figures(request) -> None:
@@ -347,16 +353,14 @@ def _handle_post(request, versions: dict[str, Any], chunking: str) -> None:
         return
     overwrite = request.POST.get("overwrite") == "1"
     doi = str(request.POST.get("doi", "")).strip()
-    # The OCR Model Parameters the user changed, and whether figures are read; pypdf has none.
+    # The OCR Model Parameters the user changed; pypdf has none.
     parameters: dict[str, Any] = {}
-    if action in {"extract", "extract_pending"} and rendition == "ocr":
+    if action in {"extract", "extract_pending"} and rendition in OCR_RENDITIONS:
         try:
             parameters = overrides(request.POST, OCR_OVERRIDES)
         except ValueError as exc:
             messages.error(request, f"Text Extraction not started: {exc}")
             return
-        if "skip_figures" in request.POST:
-            parameters["read_figures"] = False
 
     if action in GROUND_TRUTH_ACTIONS:
         GROUND_TRUTH_ACTIONS[action](request)
@@ -440,7 +444,7 @@ def _cells(
         extraction = status["extraction"]
         indexing = status["indexing"]
         extract_blocked = busy and f"{busy} is running"
-        if not extract_blocked and key == "ocr":
+        if not extract_blocked and key in OCR_RENDITIONS:
             extract_blocked = _unavailable(health, "ocr")
         index_blocked = busy and f"{busy} is running"
         if not index_blocked and extraction["state"] != "exists":
@@ -460,6 +464,7 @@ def _cells(
                 "extract_blocked": extract_blocked or None,
                 "index_blocked": index_blocked or None,
                 "reextract": extraction["state"] == "exists",
+                "needs_figures": key == "ocr_figures" and _needs_figures(document),
                 "reindex": indexing["state"] in {"indexed", "stale"}
                 or (indexing["state"] == "failed" and indexing.get("chunk_count")),
             }
@@ -523,7 +528,7 @@ def document_page(request):
             and row["renditions"][key]["indexing"]["state"] in NEEDS_INDEXING
         )
         extract_blocked = busy and f"{busy} is running"
-        if not extract_blocked and key == "ocr":
+        if not extract_blocked and key in OCR_RENDITIONS:
             extract_blocked = _unavailable(health, "ocr")
         index_blocked = (
             (busy and f"{busy} is running")
@@ -541,6 +546,7 @@ def document_page(request):
             }
         )
 
+    to_read_figures = [document for document in documents if _needs_figures(document)]
     context = {
         "backend_base_url": settings.BACKEND_BASE_URL,
         "active_page": "document",
@@ -563,7 +569,12 @@ def document_page(request):
         "extraction_status": statuses["Text Extraction"],
         "index_status": statuses["Indexing"],
         "figures_status": statuses["Reading figures"],
-        "to_read_figures": sum(1 for document in documents if _needs_figures(document)),
+        "to_read_figures": len(to_read_figures),
+        # Those whose OCR with figures is there already, so that it changes.
+        "to_change_figures": sum(
+            document["renditions"]["ocr_figures"]["extraction"]["state"] == "exists"
+            for document in to_read_figures
+        ),
         "figures_blocked": (busy and f"{busy} is running") or _unavailable(health, "ocr"),
         "busy": busy,
         "ocr_unavailable": _unavailable(health, "ocr"),

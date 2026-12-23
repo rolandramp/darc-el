@@ -128,7 +128,9 @@
                 <label {% if ocr_unavailable %}title="{{ ocr_unavailable }}"{% endif %}>
                     <input type="checkbox" name="extract" value="ocr" {% if ocr_unavailable %}disabled{% endif %}> OCR (slow)
                 </label>
-                <label><input type="checkbox" name="skip_figures"> With OCR: don't read the values printed in figures</label>
+                <label {% if ocr_unavailable %}title="{{ ocr_unavailable }}"{% endif %}>
+                    <input type="checkbox" name="extract" value="ocr_figures" {% if ocr_unavailable %}disabled{% endif %}> OCR with figures (slowest)
+                </label>
             </fieldset>
         </div>
         <div class="form-actions">
@@ -203,18 +205,15 @@
         </form>
         {% endfor %}
         <form method="post" class="inline-form"
-              onsubmit="return confirm('Read the figures of {{ to_read_figures }} OCR Renditions? This takes about 6 s per figure, and their Chunks are Stale afterwards.');">
+              onsubmit="return confirm('Read the figures of {{ to_read_figures }} Documents? This takes about 6 s per figure.{% if to_change_figures %} {{ to_change_figures }} of them already {{ to_change_figures|pluralize:"has,have" }} an OCR with figures Rendition; those Chunk Sets are Stale afterwards.{% endif %}');">
             {% csrf_token %}
             <input type="hidden" name="action" value="figures_pending">
             <button class="btn" type="submit" {% if figures_blocked or not to_read_figures %}disabled{% endif %}
-                title="{% if figures_blocked %}{{ figures_blocked }}{% else %}Adds the values printed in figures to OCR Renditions without them, and retries images that failed{% endif %}">
+                title="{% if figures_blocked %}{{ figures_blocked }}{% else %}Makes the OCR with figures Rendition of Documents with OCR: where it is missing or from an earlier OCR, and retries images that failed{% endif %}">
                 Read figures for {{ to_read_figures }} Documents
             </button>
         </form>
     </div>
-    <p>
-        <label><input type="checkbox" id="skip-figures" name="skip_figures" form="extract-pending-ocr"> Don't read figures with the OCR Text Extractions started on this page</label>
-    </p>
     <p class="note">
         OCR uses the default OCR model{% if ocr_parameters.model %}, {{ ocr_parameters.model }}{% endif %}.
         {% if ocr_parameters.error %}<span class="error">OCR model parameters unavailable: {{ ocr_parameters.error }}</span>{% endif %}
@@ -222,13 +221,14 @@
     {% include "webapp/_parameter_overrides.html" with id="ocr-parameters" form_id="extract-pending-ocr" fields=ocr_parameters.fields note="Prefilled from the OCR model's registry values; only the values you change are sent, with every OCR Text Extraction started on this page." %}
 </section>
 <script>
-    // The OCR Model parameters and the figures switch belong to the "Extract OCR" form; a Document's own OCR Extract
-    // form gets a copy of them when it is sent. Without this script that form sends none and
-    // the registry values are used.
+    // The OCR Model parameters belong to the "Extract OCR" form; every other form that starts a Text
+    // Extraction with the OCR model gets a copy of them when it is sent. Without this script those
+    // forms send none and the registry values are used.
     document.addEventListener("submit", (event) => {
         const form = event.target;
         if (event.defaultPrevented || form.id === "extract-pending-ocr") return;
-        if (form.elements.action?.value !== "extract" || form.elements.rendition?.value !== "ocr") return;
+        if (!["extract", "extract_pending"].includes(form.elements.action?.value)) return;
+        if (!["ocr", "ocr_figures"].includes(form.elements.rendition?.value)) return;
         form.querySelectorAll("input[data-copied]").forEach((input) => input.remove());
         document.querySelectorAll("#ocr-parameters input[name]").forEach((source) => {
             const copy = document.createElement("input");
@@ -238,14 +238,6 @@
             copy.dataset.copied = "";
             form.appendChild(copy);
         });
-        if (document.getElementById("skip-figures").checked) {
-            const skip = document.createElement("input");
-            skip.type = "hidden";
-            skip.name = "skip_figures";
-            skip.value = "on";
-            skip.dataset.copied = "";
-            form.appendChild(skip);
-        }
     });
 </script>
 
@@ -371,14 +363,15 @@
                                 <button class="btn btn-small" type="submit" {% if cell.index_blocked %}disabled title="{{ cell.index_blocked }}"{% endif %}>{% if cell.reindex %}Re-index{% else %}Index{% endif %}</button>
                             </form>
                         </div>
-                        {% if cell.key == 'ocr' and cell.extraction.state == 'exists' %}
+                        {% if cell.extraction.figures or cell.needs_figures %}
                         <div class="rendition-line">
                             <span class="muted">Figures</span>
                             {% with figures=cell.extraction.figures %}
                             <span class="status-badge {% if figures and not figures.failed %}status-ok{% else %}status-warn{% endif %}">{% if figures %}{{ figures.values }} values from {{ figures.read }} figures{% if figures.failed %}, {{ figures.failed|length }} failed{% endif %}{% else %}not read{% endif %}</span>
-                            {% if not figures or figures.failed %}
+                            {% if cell.extraction.from_earlier_ocr %}<span class="status-badge status-warn" title="The OCR was repeated after this Rendition was made. &quot;Read figures&quot; rebuilds it from the current OCR text.">from an earlier OCR</span>{% endif %}
+                            {% if cell.needs_figures %}
                             <form method="post" class="inline-form"
-                                  onsubmit="return confirm('Read the figures of {{ row.doi|escapejs }}? Its OCR Chunks are Stale afterwards.');">
+                                  onsubmit="return confirm('Read the figures of {{ row.doi|escapejs }}?{% if cell.reextract %} Its OCR with figures Chunk Sets are Stale afterwards.{% endif %}');">
                                 {% csrf_token %}
                                 <input type="hidden" name="action" value="figures">
                                 <input type="hidden" name="doi" value="{{ row.doi }}">
