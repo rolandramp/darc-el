@@ -413,13 +413,13 @@ class Workspace:
         max_tokens: int | None = None,
         request_timeout: float | None = None,
     ) -> MarkdownExtractionService:
-        """The OCR service, built only for OCR, takes the overrides given; the rest stay the
+        """The OCR service, built only for `ocr` and `ocr_figures`, takes the overrides given; the rest stay the
         OCR model's registry values."""
         ocr = (
             self.models.ocr().with_overrides(
                 temperature=temperature, max_tokens=max_tokens, request_timeout=request_timeout
             )
-            if ExtractionMethod.OCR in methods
+            if any(method.uses_ocr_model for method in methods)
             else None
         )
         return MarkdownExtractionService(ocr_service=ocr)

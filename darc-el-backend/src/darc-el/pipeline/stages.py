@@ -109,10 +109,6 @@ class PipelineRequest(BaseModel):
         description=f"{CHUNKING_FIELD} Used by Indexing and the Retrieval Method only.",
     )
     keyword_search: bool = Field(default=False, description=KEYWORD_SEARCH_FIELD)
-    read_figures: bool = Field(
-        default=True,
-        description="OCR only: also read the values printed in figures of the PDFs extracted now.",
-    )
     overwrite_extraction: bool = False
     overwrite_index: bool = False
     overwrite_findings: bool = Field(
@@ -290,7 +286,6 @@ class Pipeline:
             overwrite=request.overwrite_extraction,
             on_progress=events.on_extraction,
             trace_session=report.id,  # the pipeline's OCR Traces share its Session
-            read_figures=request.read_figures,
         )
         # The Document page reads failures from the merged report.
         extractor.write_report(output, result)

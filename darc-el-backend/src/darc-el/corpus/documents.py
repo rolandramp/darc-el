@@ -419,6 +419,7 @@ __all__ = [
     "extraction_status",
     "file_stem_for_doi",
     "folder_inside",
+    "from_earlier_ocr",
     "indexing_status",
     "pdf_page_count",
 ]

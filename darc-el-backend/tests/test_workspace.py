@@ -284,8 +284,9 @@ class WorkspaceTest(WorkspaceFixture):
     def test_text_extraction_service_asks_for_ocr_only_when_needed(self):
         workspace = self.workspace()
         self.assertIsNone(workspace.text_extraction_service([ExtractionMethod.PYPDF]).ocr_service)
-        with self.assertRaises(ValueError):
-            workspace.text_extraction_service([ExtractionMethod.OCR])
+        for method in (ExtractionMethod.OCR, ExtractionMethod.OCR_FIGURES):
+            with self.subTest(method), self.assertRaises(ValueError):
+                workspace.text_extraction_service([method])
 
 
 def sent(asker):

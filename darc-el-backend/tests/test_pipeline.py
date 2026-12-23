@@ -170,11 +170,14 @@ class PipelineServiceTest(PipelineFixture):
         runs = [self.store.get_run(run_id) for run_id in report.run_ids]
         self.assertEqual({r.temperature for r in runs}, {None})
 
-    def test_figures_are_read_unless_switched_off(self):
+    def test_figures_are_read_only_for_ocr_figures(self):
         page = 'Text.\n\n<img src="images/bbox_1_1_9_9.jpg" />'
-        for read_figures, expected in ((True, True), (False, False)):
+        for rendition, folder, expected in (
+            ("ocr", "plain", False),
+            ("ocr_figures", "figures", True),
+        ):
             with (
-                self.subTest(read_figures=read_figures),
+                self.subTest(rendition),
                 patch.dict(OCR_TEXT, {name: [page] for name in OCR_TEXT}),
                 patch.object(FakeOcr, "crop_figures", lambda *_: [b"png"], create=True),
                 patch.object(
@@ -189,10 +192,10 @@ class PipelineServiceTest(PipelineFixture):
                         properties=PROPERTIES,
                         methods=["prompted"],
                         overwrite_extraction=True,
-                        read_figures=read_figures,
+                        renditions=[rendition],
                     )
                 )
-                text = (self.extracted / "ocr" / "plain" / "10.1039_D3MH02090H.md").read_text(
+                text = (self.extracted / "ocr" / folder / "10.1039_D3MH02090H.md").read_text(
                     "utf-8"
                 )
                 self.assertEqual("- Pt: 31" in text, expected)

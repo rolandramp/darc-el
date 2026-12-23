@@ -36,16 +36,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--dois", default="", help="Comma-separated DOIs (default: every PDF in --source)"
     )
-    figures = parser.add_mutually_exclusive_group()
-    figures.add_argument(
-        "--no-figures",
-        action="store_true",
-        help="Don't read the values printed in figures during OCR",
-    )
-    figures.add_argument(
+    parser.add_argument(
         "--figures-only",
         action="store_true",
-        help="Read the figures of existing ocr .md files instead of extracting text. Files "
+        help="Make the ocr_figures .md files from existing ocr ones instead of extracting text. Files "
         "already done are skipped, so an interrupted run continues; --method and --overwrite "
         "are ignored",
     )
@@ -126,7 +120,6 @@ def extract_all(args: argparse.Namespace) -> int:
         methods=METHOD_CHOICES[args.method],
         overwrite=args.overwrite,
         dois=_dois(args),
-        read_figures=not args.no_figures,
     )
     with workspace_from_args(args) as workspace:
         try:

@@ -24,6 +24,7 @@ from .documents import (
     extraction_status,
     file_stem_for_doi,
     folder_inside,
+    from_earlier_ocr,
     indexing_status,
     pdf_page_count,
 )
@@ -86,6 +87,7 @@ __all__ = [
     "file_stem_for_doi",
     "fingerprint",
     "folder_inside",
+    "from_earlier_ocr",
     "indexing_status",
     "ocr_text_hash",
     "page_starts",

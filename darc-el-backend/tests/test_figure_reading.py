@@ -1,4 +1,4 @@
-"""Reading figure values into `ocr` Renditions: with a new Text Extraction, and as "Read figures"."""
+"""The `ocr_figures` Rendition: made by Text Extraction, and by "Read figures"."""
 
 import contextlib
 import io
@@ -11,10 +11,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 import text_extraction
-from corpus import RenditionStore, without_figure_blocks
+from corpus import RenditionStore, body_hash, without_figure_blocks
 from fastapi.testclient import TestClient
 from indexing import RenditionIndexService
-from text_extraction import BatchExtractionRequest, FigureReadingRequest, OcrService
+from text_extraction import (
+    BatchExtractionRequest,
+    FigureReadingRequest,
+    OcrService,
+    TextExtractionOutcomes,
+)
 from text_extraction.ocr_prompts import (
     CHART_PARSING_PROMPT,
     DOCUMENT_MARKDOWN_PROMPT,
@@ -60,6 +65,7 @@ class FigureFixture(unittest.TestCase):
         self.source, self.extracted = root / "data", root / "extracted"
         self.source.mkdir()
         self.ocr_dir = self.extracted / "ocr" / "plain"
+        self.figures_dir = self.extracted / "ocr" / "figures"
         for stem in ("10.1002_adfm.202107862", "10.1039_D3MH02090H"):
             (self.source / f"{stem}.pdf").write_bytes(build_pdf(["Pt 31"]))
         self.plain_answers = []  # one per figure, then the default
@@ -89,44 +95,199 @@ class FigureFixture(unittest.TestCase):
         for stem in stems:
             (self.ocr_dir / f"{stem}.md").write_bytes(OLD.encode())
 
-    def text(self, stem="10.1039_D3MH02090H"):
+    def ocr_text(self, stem="10.1039_D3MH02090H"):
         return (self.ocr_dir / f"{stem}.md").read_bytes().decode()
+
+    def text(self, stem="10.1039_D3MH02090H"):
+        """The text with figures."""
+        return (self.figures_dir / f"{stem}.md").read_bytes().decode()
+
+    def assert_no_figures_file(self, stem="10.1039_D3MH02090H"):
+        """Nor a part of one."""
+        self.assertEqual(list(self.figures_dir.glob(f"{stem}*")), [])
+
+    def prompts(self):
+        """The kinds of calls made since the last time, in order."""
+        names = {
+            DOCUMENT_MARKDOWN_PROMPT: "page",
+            PLAIN_OCR_PROMPT: "plain",
+            CHART_PARSING_PROMPT: "chart",
+        }
+        calls = [names[c["messages"][0]["content"][1]["text"]] for c in self.client.calls]
+        self.client.calls.clear()
+        return calls
+
+    def extraction_status(self):
+        documents = {d.doi: d for d in self.workspace.corpus().list_documents().documents}
+        return documents[DOI_B].renditions["ocr_figures"].extraction
 
     def read(self, operation=None, **request):
         launch = text_extraction.start_figures(FigureReadingRequest(**request))(self.workspace)
         return launch.work(operation or RecordingOperation())
 
 
+FIGURE_CALLS = ["plain", "chart"] * 2
+
+
 class NewTextExtractionTest(FigureFixture):
-    def extract(self, **request):
-        payload = BatchExtractionRequest(methods=["ocr"], dois=[DOI_B], **request)
+    def extract(self, *methods, **request):
+        """(the launch, [(method, status)], the outcomes)"""
+        request = {"dois": [DOI_B], **request}
+        payload = BatchExtractionRequest(methods=methods, **request)
         launch = text_extraction.start(payload)(self.workspace)
         operation = RecordingOperation()
         launch.work(operation)
-        return launch, operation.progress_items[0]["outcome"]
+        outcomes = [item["outcome"] for item in operation.progress_items]
+        self.assertEqual({item["total"] for item in operation.progress_items}, {len(outcomes)})
+        return launch, [(o["method"], o["status"]) for o in outcomes], outcomes
 
-    def test_figures_are_read_and_written_after_their_image_tag(self):
-        _, outcome = self.extract()
+    def test_ocr_reads_no_figures(self):
+        _, done, outcomes = self.extract("ocr")
+
+        self.assertEqual(done, [("ocr", "written")])
+        self.assertEqual(self.prompts(), ["page"])
+        self.assertNotIn("figure", self.ocr_text())
+        self.assertIsNone(outcomes[0]["figures"])
+        self.assert_no_figures_file()
+
+    def test_without_an_ocr_text_both_are_written_and_reported(self):
+        launch, done, outcomes = self.extract("ocr_figures")
+
+        self.assertEqual(done, [("ocr", "written"), ("ocr_figures", "written")])
+        self.assertEqual(self.prompts(), ["page", *FIGURE_CALLS])
+        self.assertEqual(outcomes[1]["figures"], {"read": 2, "values": 4, "failed": 0})
+        self.assertEqual(launch.fields["ocr"]["model"], "ocr-a")
+        self.assertEqual(
+            set(TextExtractionOutcomes(self.extracted).last()),
+            {("10.1039_D3MH02090H.pdf", "ocr"), ("10.1039_D3MH02090H.pdf", "ocr_figures")},
+        )
         text = self.text().replace("\r\n", "\n")
-
         self.assertIn(f'bbox_100_100_500_400.jpg" />\n\n{BLOCK}\n\n<img', text)
-        self.assertIn("\nfigures_read: 2\nfigure_values: 4\n", text)
-        self.assertEqual(outcome["figures"], {"read": 2, "values": 4, "failed": 0})
-        document = RenditionStore(root=self.extracted).read(DOI_B, Rendition.OCR)
+        self.assertIn('\nmethod: "ocr_figures"\n', text)
+        self.assertNotIn('method: "ocr"\n', text)
+        self.assertIn(f'\nocr_text: "{body_hash(self.ocr_text())}"\n', text)
+        self.assertIn("\ntext_version: 2\nfigures_read: 2\nfigure_values: 4\n", text)
+        document = RenditionStore(root=self.extracted).read(DOI_B, Rendition.OCR_FIGURES)
         self.assertTrue(document.source_text.figure_values)
+        self.assertIs(self.extraction_status().from_earlier_ocr, False)
 
-    def test_the_switch_leaves_them_unread(self):
-        launch, outcome = self.extract(read_figures=False)
+    def test_an_existing_ocr_text_is_used_without_ocr(self):
+        self.write_old("10.1039_D3MH02090H")
+        _, done, _ = self.extract("ocr_figures")
 
-        self.assertNotIn("figure", self.text())
-        self.assertIsNone(outcome["figures"])
+        self.assertEqual(done, [("ocr_figures", "written")])
+        self.assertEqual(self.prompts(), FIGURE_CALLS)
+        self.assertEqual(self.ocr_text(), OLD)
+
+    def test_an_existing_file_needs_neither_ocr_nor_figures(self):
+        self.extract("ocr_figures")
+        (self.ocr_dir / "10.1039_D3MH02090H.md").unlink()
+        self.prompts()
+
+        _, done, _ = self.extract("ocr_figures")
+        self.assertEqual((done, self.prompts()), ([("ocr_figures", "skipped")], []))
+
+    def test_methods_run_in_order_and_only_missing_ocr_texts_are_added(self):
+        self.write_old("10.1002_adfm.202107862")
+        _, done, outcomes = self.extract("ocr_figures", "pypdf", dois=None)
+        self.assertEqual(
+            [(o["method"], o["source"][:7]) for o in outcomes],
+            [
+                ("pypdf", "10.1002"),
+                ("pypdf", "10.1039"),
+                ("ocr", "10.1039"),
+                ("ocr_figures", "10.1002"),
+                ("ocr_figures", "10.1039"),
+            ],
+        )
+        self.assertEqual({status for _, status in done}, {"written"})
+
+    def test_when_the_ocr_fails_so_do_the_figures(self):
+        self.client._reply = lambda *_: unreachable()
+        for number, request in enumerate(
+            [
+                {"methods": ["ocr_figures"]},
+                {"methods": ["ocr", "ocr_figures"], "overwrite": True},  # an ocr text survives
+            ]
+        ):
+            if number:
+                self.write_old("10.1039_D3MH02090H")
+            with self.subTest(**request):
+                self.client.calls.clear()
+                methods = request["methods"]
+                _, done, outcomes = self.extract(*methods, overwrite=bool(number))
+                self.assertEqual(done, [("ocr", "failed"), ("ocr_figures", "failed")])
+                self.assertEqual(outcomes[0]["error"], outcomes[1]["error"])
+                self.assertEqual(len(self.client.calls), 1)
+                self.assert_no_figures_file()
+
+    def test_overwrite_applies_to_the_chosen_methods_only(self):
+        self.write_old("10.1039_D3MH02090H")
+        self.extract("ocr_figures")
+        self.prompts()
+
+        self.extract("ocr_figures", overwrite=True)
+        self.assertEqual(self.prompts(), FIGURE_CALLS)
+        self.assertEqual(self.ocr_text(), OLD)
+
+        self.extract("ocr", "ocr_figures", overwrite=True)
+        self.assertEqual(self.prompts(), ["page", *FIGURE_CALLS])
+        self.assertNotEqual(self.ocr_text(), OLD)
+        self.assertIn(body_hash(self.ocr_text()), self.text())
+
+    def test_a_document_without_figures_gets_the_same_text(self):
+        self.write_old("10.1039_D3MH02090H")
+        path = self.ocr_dir / "10.1039_D3MH02090H.md"
+        path.write_bytes(OLD.replace(PAGE, "Only text.").encode())
+        _, done, _ = self.extract("ocr_figures")
+
+        self.assertEqual((done, self.prompts()), ([("ocr_figures", "written")], []))
+        self.assertEqual(body_hash(self.text()), body_hash(self.ocr_text()))
+        self.assertEqual(self.read()["summary"]["skipped"], 1)
+
+    def test_repeating_the_ocr_keeps_the_figures_until_they_are_read_again(self):
+        self.write_old("10.1039_D3MH02090H")
+        self.read()
+        before = self.text()
+        embedder = FakeEmbedder()
+        workspace = self.workspace = self.workspace.replace(
+            models=FakeModels(client=None, embedder=embedder, ocr=self.workspace.models.ocr())
+        )
+        RenditionIndexService(
+            workspace.renditions(), embedder, workspace.chunk_store(), WINDOW
+        ).index(DOI_B, Rendition.OCR_FIGURES)
+
+        self.extract("ocr", overwrite=True)
+        self.assertEqual(self.text(), before)
+        documents = {d.doi: d for d in workspace.corpus().list_documents().documents}
+        self.assertEqual(documents[DOI_B].renditions["ocr_figures"].indexing.state, "indexed")
+        self.assertIs(self.extraction_status().from_earlier_ocr, True)
+        self.assertEqual(self.extract("ocr_figures")[1], [("ocr_figures", "skipped")])
+
+        self.prompts()
+        self.assertEqual(self.read()["summary"]["written"], 1)
+        self.assertEqual(self.prompts(), FIGURE_CALLS)
+        self.assertIs(self.extraction_status().from_earlier_ocr, False)
+
+    def test_an_unreachable_server_while_reading_figures_fails_the_rest(self):
+        self.write_old("10.1002_adfm.202107862", "10.1039_D3MH02090H")
+        self.plain_answers = [unreachable()]
+        _, done, outcomes = self.extract("ocr_figures", dois=None)
+        self.assertEqual(done, [("ocr_figures", "failed")] * 2)
+        self.assertIn("Skipped after earlier failure", outcomes[1]["error"])
         self.assertEqual(len(self.client.calls), 1)
-        self.assertIs(launch.fields["read_figures"], False)
+        self.assertEqual(list(self.figures_dir.glob("*")), [])
 
-    def test_the_calls_belong_to_the_documents_trace(self):
+    def test_ocr_and_figures_are_two_traces_in_one_session(self):
         traces = recording_traces(self, self.client)
-        self.extract()
-        self.assertEqual([len(scope.calls) for scope in traces.scopes], [5])
+        self.extract("ocr_figures")
+        self.assertEqual([len(scope.calls) for scope in traces.scopes], [1, 4])
+        self.assertEqual(
+            {(scope.name, scope.session_id, scope.metadata["doi"]) for scope in traces.scopes},
+            {("text-extraction", "op-recorded", DOI_B)},
+        )
+        sent = [scope.calls[0]["max_tokens"] for scope in traces.scopes]
+        self.assertEqual([scope.metadata["max_tokens"] for scope in traces.scopes], sent)
 
 
 class ReadFiguresTest(FigureFixture):
@@ -169,7 +330,7 @@ class ReadFiguresTest(FigureFixture):
         self.read()
 
         self.assertEqual(len(self.client.calls), 2)
-        self.assertNotIn("<figure-values>", self.text())
+        self.assertEqual(body_hash(self.text()), body_hash(self.ocr_text()))
         self.assertIn("\nfigures_read: 2\nfigure_values: 0\n", self.text())
 
     def test_an_answer_cut_off_by_its_length_gives_no_values(self):
@@ -213,7 +374,7 @@ class ReadFiguresTest(FigureFixture):
 
         self.assertEqual(result["state"], "cancelled")
         self.assertIn(BLOCK, self.text("10.1002_adfm.202107862"))
-        self.assertEqual(self.text(), OLD)
+        self.assert_no_figures_file()
 
         summary = self.read()["summary"]
         self.assertEqual((summary["skipped"], summary["written"]), (1, 1))
@@ -226,14 +387,27 @@ class ReadFiguresTest(FigureFixture):
 
         self.assertEqual(result["summary"]["failed"], 2)
         self.assertEqual(len(self.client.calls), 1)
-        self.assertEqual(self.text(), OLD)
+        self.assertEqual(list(self.figures_dir.glob("*")), [])
+        self.assertIn("Skipped after earlier failure", self.extraction_status().error)
+
+        self.read()  # a success ends the failure
+        self.assertIsNone(self.extraction_status().error)
+
+    def test_an_unreachable_server_does_not_fail_documents_already_done(self):
+        self.write_old("10.1002_adfm.202107862", "10.1039_D3MH02090H")
+        self.read(dois=[DOI_B])
+        self.plain_answers = [unreachable()]
+        summary = self.read()["summary"]
+
+        self.assertEqual((summary["failed"], summary["skipped"]), (1, 1))
+        self.assertIsNone(self.extraction_status().error)
 
     def test_only_the_requested_documents_and_each_has_its_trace(self):
         self.write_old("10.1002_adfm.202107862", "10.1039_D3MH02090H")
         traces = recording_traces(self, self.client)
         self.read(dois=[DOI_A])
 
-        self.assertEqual(self.text(), OLD)
+        self.assert_no_figures_file()
         (scope,) = traces.scopes
         self.assertEqual((scope.name, scope.session_id), ("text-extraction", "op-recorded"))
         self.assertEqual((scope.metadata["doi"], len(scope.calls)), (DOI_A, 4))
@@ -250,25 +424,32 @@ class ReadFiguresTest(FigureFixture):
         self.read()
         self.assertNotRegex(self.text(), r"(?<!\r)\n")
 
-    def test_the_chunks_are_stale_afterwards(self):
+    def test_the_ocr_text_and_its_chunk_sets_stay_as_they_are(self):
         self.write_old("10.1039_D3MH02090H")
         embedder = FakeEmbedder()
         workspace = self.workspace.replace(
             models=FakeModels(client=None, embedder=embedder, ocr=self.workspace.models.ocr())
         )
-        RenditionIndexService(
+        indexer = RenditionIndexService(
             workspace.renditions(), embedder, workspace.chunk_store(), WINDOW
-        ).index(DOI_B, Rendition.OCR)
+        )
+        indexer.index(DOI_B, Rendition.OCR)
 
-        def indexing_state():
+        def states():
             documents = {d.doi: d for d in workspace.corpus().list_documents().documents}
-            status = documents[DOI_B].renditions["ocr"]
-            return status.indexing.state
+            renditions = documents[DOI_B].renditions
+            return [renditions[name].indexing.state for name in ("ocr", "ocr_figures")]
 
-        self.assertEqual(indexing_state(), "indexed")
+        self.assertEqual(states(), ["indexed", "not_indexed"])
         self.plain_answers = [answer_timeout()]
         self.read()
-        self.assertEqual(indexing_state(), "stale")
+        self.assertEqual(self.ocr_text(), OLD)
+        self.assertEqual(states(), ["indexed", "not_indexed"])
+
+        indexer.index(DOI_B, Rendition.OCR_FIGURES)
+        self.assertEqual(states(), ["indexed", "indexed"])
+        self.read()  # retries the failed image
+        self.assertEqual(states(), ["indexed", "stale"])
 
 
 class FigureRoutesTest(FigureFixture):
@@ -325,16 +506,16 @@ class FigureRoutesTest(FigureFixture):
             release.set()
             status = self.wait("/extract/figures/status")
         self.assertEqual(status["state"], "cancelled")
-        self.assertEqual(self.text(), OLD)
+        self.assert_no_figures_file()
 
-    def test_an_upload_can_leave_the_figures_unread(self):
-        for number, (data, calls) in enumerate([({}, 5), ({"read_figures": "false"}, 1)]):
+    def test_an_upload_reads_figures_only_for_ocr_figures(self):
+        for number, (method, calls) in enumerate([("ocr", 1), ("ocr_figures", 5)]):
             self.client.calls.clear()
-            with self.subTest(data=data), self.http:
+            with self.subTest(method), self.http:
                 response = self.http.post(
                     "/upload",
                     files=[("files", (f"10.1000_new.{number}.pdf", build_pdf(["x"])))],
-                    data={"extract": ["ocr"], **data},
+                    data={"extract": [method]},
                 )
                 self.assertEqual(response.json()["extraction"]["status"], "started")
                 self.wait("/extract/status")
@@ -352,14 +533,10 @@ class FigureCliTest(FigureFixture):
             code = extract_cli.main(list(args))
         return code, stdout.getvalue(), stderr.getvalue()
 
-    def test_a_text_extraction_reads_figures_unless_told_not_to(self):
-        _, out, _ = self.run_cli("--method", "ocr", "--no-figures")
-        self.assertNotIn("values", out)
-        self.assertNotIn("figure", self.text())
-        _, out, _ = self.run_cli("--method", "ocr", "--overwrite")
-        self.assertRegex(
-            out, r"ocr   written 10.1039_D3MH02090H.pdf \(.*s\)  4 values from 2 figures"
-        )
+    def test_ocr_reads_no_figures(self):
+        _, out, _ = self.run_cli("--method", "ocr")
+        self.assertRegex(out, r"ocr   written 10.1039_D3MH02090H.pdf")
+        self.assertEqual(set(self.prompts()), {"page"})
 
     def test_figures_only_reads_those_of_existing_renditions(self):
         self.write_old("10.1039_D3MH02090H")

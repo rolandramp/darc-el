@@ -11,6 +11,12 @@ class ExtractionMethod(str, Enum):
 
     PYPDF = "pypdf"
     OCR = "ocr"
+    # The OCR text with the values printed in its figures added.
+    OCR_FIGURES = "ocr_figures"
+
+    @property
+    def uses_ocr_model(self) -> bool:
+        return self is not ExtractionMethod.PYPDF
 
 
 class ExtractedPage(BaseModel):
@@ -31,7 +37,7 @@ class FigureCounts(BaseModel):
 
     @classmethod
     def total(cls, outcomes: list[FileOutcome]) -> FigureCounts | None:
-        """Of the Renditions written; None when they have no figures or none were to be read."""
+        """Of the Renditions written; None when none of them has figures."""
         counts = [o.figures for o in outcomes if o.status == "written" and o.figures]
         total = cls(
             read=sum(c.read for c in counts),
@@ -49,7 +55,7 @@ class FileOutcome(BaseModel):
     error: str | None = None
     duration_s: float = 0.0
     figures: FigureCounts | None = Field(
-        default=None, description="OCR only: None when the figures were not read."
+        default=None, description="ocr_figures only: what the Rendition now holds."
     )
 
 
@@ -70,28 +76,26 @@ class BatchExtractionRequest(BaseModel):
     methods: list[ExtractionMethod] = Field(
         default_factory=lambda: [ExtractionMethod.PYPDF, ExtractionMethod.OCR],
         min_length=1,
+        description="`ocr_figures` is made from the `ocr` text, about 6 s per figure; a Document "
+        "without that text gets it first.",
     )
     overwrite: bool = Field(
         default=False,
-        description="Re-extract PDFs that already have a Markdown file.",
-    )
-    read_figures: bool = Field(
-        default=True,
-        description="OCR only: also read the values printed in figures, about 6 s per figure.",
+        description="Re-extract PDFs that already have a Markdown file, with these methods only.",
     )
     temperature: float | None = Field(
         default=None,
         ge=0.0,
         le=2.0,
-        description="OCR only. Empty = the OCR model's registry value.",
+        description="OCR model only. Empty = the OCR model's registry value.",
     )
     max_tokens: int | None = Field(
-        default=None, ge=1, description="OCR only. Empty = the OCR model's registry value."
+        default=None, ge=1, description="OCR model only. Empty = the OCR model's registry value."
     )
     request_timeout: float | None = Field(
         default=None,
         gt=0,
-        description="OCR only, in seconds. Empty = the OCR model's registry value.",
+        description="OCR model only, in seconds. Empty = the OCR model's registry value.",
     )
 
 
