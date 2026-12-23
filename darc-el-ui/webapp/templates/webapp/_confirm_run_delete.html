@@ -1,10 +1,13 @@
 <script>
+    const tickedRuns = (form) => Array.from(form.querySelectorAll('input[name="run_ids"]:checked'));
+    const tickedOnOtherPages = (form) =>
+        tickedRuns(form).filter((box) => box.closest("tr").hidden).length;
+
     // Confirm "Delete selected runs" with the number of runs ticked in the button's form,
     // and how many of them are on other pages of the runs table.
     function confirmRunDelete(form) {
-        const ticked = Array.from(form.querySelectorAll('input[name="run_ids"]:checked'));
-        const count = ticked.length;
-        const elsewhere = ticked.filter((box) => box.closest("tr").hidden).length;
+        const count = tickedRuns(form).length;
+        const elsewhere = tickedOnOtherPages(form);
         if (count === 0) {
             alert("Select the Analysis Runs to delete first.");
             return false;

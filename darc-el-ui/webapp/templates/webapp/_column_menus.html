@@ -4,14 +4,6 @@
     // cannot be hidden, data-columns-hidden the ones hidden at first. Columns switched from that
     // default are remembered in this browser. Without this script every column is shown.
     (function () {
-        // Storage can be blocked; the menus then work but forget.
-        const read = (storage, key) => {
-            try { return JSON.parse(window[storage].getItem(key)); } catch { return null; }
-        };
-        const write = (storage, key, value) => {
-            try { window[storage].setItem(key, JSON.stringify(value)); } catch { /* not remembered */ }
-        };
-
         document.querySelectorAll("table[data-columns]").forEach((table) => {
             const name = table.dataset.columns;
             const slot = document.querySelector(`[data-columns-menu="${name}"]`);
@@ -21,7 +13,7 @@
             const fixed = table.dataset.columnsFixed.split(",");
             const hiddenAtFirst = table.dataset.columnsHidden.split(",");
             const rows = Array.from(table.tBodies[0].rows);
-            let switched = read("localStorage", key) || {}; // column -> shown
+            let switched = remember.read("localStorage", key) || {}; // column -> shown
 
             const menu = document.createElement("details");
             menu.className = "column-menu";
@@ -50,7 +42,7 @@
                 list.append(label);
                 column.box.addEventListener("change", () => {
                     switched[column.name] = column.box.checked;
-                    write("localStorage", key, switched);
+                    remember.write("localStorage", key, switched);
                     update();
                 });
             });
@@ -61,7 +53,7 @@
             reset.textContent = "Reset to default";
             reset.addEventListener("click", () => {
                 switched = {};
-                write("localStorage", key, switched);
+                remember.write("localStorage", key, switched);
                 update();
             });
             list.append(reset);
@@ -83,8 +75,8 @@
             }
 
             // The page reloads itself while work runs; an open menu stays open.
-            menu.open = read("sessionStorage", openKey) === true;
-            menu.addEventListener("toggle", () => write("sessionStorage", openKey, menu.open));
+            menu.open = remember.read("sessionStorage", openKey) === true;
+            menu.addEventListener("toggle", () => remember.write("sessionStorage", openKey, menu.open));
             update();
             slot.append(menu);
         });
