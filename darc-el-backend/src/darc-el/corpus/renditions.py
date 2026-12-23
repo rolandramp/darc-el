@@ -57,9 +57,24 @@ def rendition_file(root: Path, rendition: Rendition, file_stem: str) -> Path:
     return _directory(root, rendition) / f"{file_stem}.md"
 
 
+def old_ocr_files(root: Path) -> list[Path]:
+    """The OCR texts in the layout from before there was an `ocr_figures` Rendition, to migrate."""
+    return sorted(Path(root, "ocr").glob("*.md"))
+
+
+def old_ocr_copies(root: Path) -> Path:
+    """Where the migration keeps the files it split."""
+    return Path(root, "ocr", "before-migration")
+
+
 def fingerprint(path: Path) -> str:
     """Content hash of a Markdown Rendition; Chunks cut from another version are Stale."""
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    return bytes_fingerprint(Path(path).read_bytes())
+
+
+def bytes_fingerprint(content: bytes) -> str:
+    """The `fingerprint` of a file with this content."""
+    return hashlib.sha256(content).hexdigest()
 
 
 class Page(BaseModel):

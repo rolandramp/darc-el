@@ -24,7 +24,7 @@ from analysis import (
     RunScope,
 )
 from benchmark import BenchmarkReport, BenchmarkService, NoGroundTruthInScope
-from corpus import CorpusService
+from corpus import CorpusService, require_migrated_ocr
 from ground_truth import GroundTruth
 from indexing import CHUNKING_FIELD, IndexOutcome, RenditionIndexService
 from infra.doi import normalize_doi
@@ -198,7 +198,10 @@ class Pipeline:
 
     def check(self, request: PipelineRequest) -> None:
         """NotConfigured when an Analysis Method of the request is not set up, ValueError when
-        the Retrieval Method is asked for with an unknown Chunk version."""
+        the Retrieval Method is asked for with an unknown Chunk version, or OCR before the OCR
+        texts in the old layout are migrated."""
+        if any(ExtractionMethod(r.value).uses_ocr_model for r in request.renditions):
+            require_migrated_ocr(self.corpus.extracted_root)
         for method in request.methods:
             self.analysis_runs.check(method, request.chunking)
 

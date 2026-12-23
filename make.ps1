@@ -12,6 +12,8 @@
         -Service / $env:SERVICE       (default: darc-el-backend)
         -UiService / $env:UI_SERVICE  (default: darc-el-ui)
         -Python / $env:PYTHON         (default: python)
+        -CompareWith / $env:COMPARE_WITH  (default: none) for migrate-ocr-renditions: a folder
+            with earlier OCR texts to compare with, as the container sees it
 
 .EXAMPLE
     .\make.ps1 up
@@ -27,7 +29,8 @@ param(
     [string]$Compose,
     [string]$Service,
     [string]$UiService,
-    [string]$Python
+    [string]$Python,
+    [string]$CompareWith
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,12 +46,18 @@ $Compose   = Get-Setting $Compose   'COMPOSE'    'docker compose'
 $Service   = Get-Setting $Service   'SERVICE'    'darc-el-backend'
 $UiService = Get-Setting $UiService 'UI_SERVICE' 'darc-el-ui'
 $Python    = Get-Setting $Python    'PYTHON'     'python'
+$CompareWith = Get-Setting $CompareWith 'COMPARE_WITH' ''
 
 $LangfuseServices = @('langfuse-web', 'langfuse-worker', 'langfuse-postgres',
     'langfuse-clickhouse', 'langfuse-redis', 'langfuse-minio')
 # The Analysis store is the compose Neo4j; Langfuse comes from the container's environment.
 $MigrateTraces = @('exec', $Service, 'python', 'src/analyze_cli.py', 'migrate-traces',
     '--neo4j-uri', 'bolt://darc-el-neo4j-kg:7687')
+# Splits the old files in the mounted ./extracted/ocr; Neo4j is only read.
+$MigrateOcr = @('exec', $Service, 'python', 'src/analyze_cli.py', 'migrate-ocr-renditions',
+    '--neo4j-uri', 'bolt://darc-el-neo4j-kg:7687', '--extracted-root', '/app/extracted',
+    '--doi-overrides', '/app/config/doi_overrides.yaml')
+if ($CompareWith) { $MigrateOcr += @('--compare-with', $CompareWith) }
 $LintPaths = @('darc-el-backend/src', 'darc-el-backend/tests', 'darc-el-ui', 'scripts')
 
 # Paths in the Makefile are relative to the repo root, so run from there.
@@ -108,6 +117,8 @@ Available targets:
   .\make.ps1 langfuse-down - Stop and remove the Langfuse containers (data volumes are kept)
   .\make.ps1 migrate-traces - One-off, in the running ${Service}: mark old Analysis Runs traced or not, link their Findings to Langfuse Traces
   .\make.ps1 migrate-traces-recheck - migrate-traces, also checking the runs already marked untraced
+  .\make.ps1 migrate-ocr-renditions - One-off, in the running ${Service}: report how the files in extracted/ocr would be split (-CompareWith /app/extracted/<backup> compares them)
+  .\make.ps1 migrate-ocr-renditions-apply - migrate-ocr-renditions, writing the files
   .\make.ps1 lint          - Run static analysis with Ruff
   .\make.ps1 lint-fix      - Run Ruff with auto-fixes
   .\make.ps1 format-check  - Ruff format --check on the Python files changed since main
@@ -194,6 +205,8 @@ $targets = [ordered]@{
     'langfuse-down' = { Invoke-Compose (@('--profile', 'langfuse', 'rm', '--stop', '--force') + $LangfuseServices) }
     'migrate-traces' = { Invoke-Compose $MigrateTraces }
     'migrate-traces-recheck' = { Invoke-Compose ($MigrateTraces + @('--recheck')) }
+    'migrate-ocr-renditions' = { Invoke-Compose $MigrateOcr }
+    'migrate-ocr-renditions-apply' = { Invoke-Compose ($MigrateOcr + @('--apply')) }
     'lint'          = { Invoke-Native $Python @('scripts/check.py', 'lint') }
     'lint-fix'      = { Invoke-Native 'uv' (@('run', '--project', 'darc-el-backend', 'ruff', 'check', '--fix') + $LintPaths) }
     'format-check'  = { Invoke-Native $Python @('scripts/check.py', 'format') }

@@ -2,9 +2,11 @@ COMPOSE ?= docker compose
 SERVICE ?= darc-el-backend
 UI_SERVICE ?= darc-el-ui
 PYTHON ?= python
+# migrate-ocr-renditions: a folder with earlier OCR texts to compare with, as the container sees it.
+COMPARE_WITH ?=
 LANGFUSE_SERVICES = langfuse-web langfuse-worker langfuse-postgres langfuse-clickhouse langfuse-redis langfuse-minio
 
-.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell langfuse-env langfuse-up langfuse-logs langfuse-down migrate-traces migrate-traces-recheck lint lint-fix format-check test check hooks neo4j-test-up test-neo4j test-stack-up test-stack-down clean
+.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell langfuse-env langfuse-up langfuse-logs langfuse-down migrate-traces migrate-traces-recheck migrate-ocr-renditions migrate-ocr-renditions-apply lint lint-fix format-check test check hooks neo4j-test-up test-neo4j test-stack-up test-stack-down clean
 
 help:
 	@echo "Available targets:"
@@ -41,6 +43,8 @@ help:
 	@echo "  make langfuse-down - Stop and remove the Langfuse containers (data volumes are kept)"
 	@echo "  make migrate-traces - One-off, in the running $(SERVICE): mark old Analysis Runs traced or not, link their Findings to Langfuse Traces"
 	@echo "  make migrate-traces-recheck - migrate-traces, also checking the runs already marked untraced"
+	@echo "  make migrate-ocr-renditions - One-off, in the running $(SERVICE): report how the files in extracted/ocr would be split (COMPARE_WITH=/app/extracted/<backup> compares them)"
+	@echo "  make migrate-ocr-renditions-apply - migrate-ocr-renditions, writing the files"
 	@echo "  make lint          - Run static analysis with Ruff"
 	@echo "  make lint-fix      - Run Ruff with auto-fixes"
 	@echo "  make format-check  - Ruff format --check on the Python files changed since main"
@@ -151,6 +155,15 @@ migrate-traces:
 
 migrate-traces-recheck:
 	$(MIGRATE_TRACES) --recheck
+
+# Splits the old files in the mounted ./extracted/ocr; Neo4j is only read.
+MIGRATE_OCR = $(COMPOSE) exec $(SERVICE) python src/analyze_cli.py migrate-ocr-renditions --neo4j-uri bolt://darc-el-neo4j-kg:7687 --extracted-root /app/extracted --doi-overrides /app/config/doi_overrides.yaml $(if $(COMPARE_WITH),--compare-with "$(COMPARE_WITH)")
+
+migrate-ocr-renditions:
+	$(MIGRATE_OCR)
+
+migrate-ocr-renditions-apply:
+	$(MIGRATE_OCR) --apply
 
 lint:
 	$(PYTHON) scripts/check.py lint

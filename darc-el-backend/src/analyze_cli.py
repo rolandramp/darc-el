@@ -15,6 +15,7 @@ Examples (from darc-el-backend/, with the gpu compose profile up):
     python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \\
         --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
     python src/analyze_cli.py migrate-traces
+    python src/analyze_cli.py migrate-ocr-renditions
 """
 
 from __future__ import annotations
@@ -275,6 +276,36 @@ def build_parser() -> argparse.ArgumentParser:
         help="Neo4j holding the runs (user/password from NEO4J_USER/NEO4J_PASS or .env)",
     )
 
+    migrate_ocr = commands.add_parser(
+        "migrate-ocr-renditions",
+        help="One-off: split the OCR texts directly in <root>/ocr into <root>/ocr/plain and, where "
+        "figures were read, <root>/ocr/figures. Only a report without --apply",
+    )
+    _add_common(migrate_ocr)
+    migrate_ocr.add_argument(
+        "--apply",
+        action="store_true",
+        help="Write the files. The originals are kept in <root>/ocr/before-migration",
+    )
+    migrate_ocr.add_argument(
+        "--compare-with",
+        default=None,
+        help="Folder with OCR texts from before their figures were read: stop when a text without "
+        "Figure Values differs from the file of the same name there",
+    )
+    migrate_ocr.add_argument(
+        "--backend-url",
+        default="http://localhost:8000",
+        help="Backend to ask whether a Background Operation is running "
+        "(default: http://localhost:8000)",
+    )
+    migrate_ocr.add_argument(
+        "--neo4j-uri",
+        default="bolt://localhost:7687",
+        help="Neo4j holding the Chunk Sets, which is only read (user/password from "
+        "NEO4J_USER/NEO4J_PASS or .env)",
+    )
+
     pipeline = commands.add_parser(
         "pipeline",
         help="Everything: PDFs -> Markdown -> Chunks -> Analysis Runs -> Benchmark "
@@ -335,9 +366,10 @@ def workspace_from_args(args: argparse.Namespace):
     from workspace import LlmModels, MemoryStorage, Neo4jStorage, Workspace
 
     ground_truth = Path(args.ground_truth)
-    if args.command not in ("index", "migrate-traces") and not ground_truth.exists():
+    without_ground_truth = ("index", "migrate-traces", "migrate-ocr-renditions")
+    if args.command not in without_ground_truth and not ground_truth.exists():
         print(f"(no Ground Truth at {ground_truth}: results are not compared)", file=sys.stderr)
-    writes = args.command != "retrieval-check"
+    writes = args.command not in ("retrieval-check", "migrate-ocr-renditions")
     config_path = getattr(args, "llm_config_path", str(REPO_ROOT / "config" / "llm_models.yaml"))
 
     def registry():
@@ -607,6 +639,108 @@ def cmd_migrate_traces(args: argparse.Namespace, workspace) -> int:
     return 0
 
 
+# Where the backend reports each kind of Background Operation.
+_STATUS_ROUTES = {
+    "extraction": "/extract/status",
+    "figures": "/extract/figures/status",
+    "indexing": "/renditions/index/status",
+    "pipeline": "/pipeline/status",
+    "analysis": "/analysis/status",
+}
+
+
+def _backend(url: str):
+    import httpx
+
+    return httpx.Client(base_url=url, timeout=5)
+
+
+def _running_operation(url: str) -> str | None:
+    """The Background Operation the backend is running, if any. A backend that can't be asked is
+    reported and counts as none."""
+    import httpx
+    from infra.background_operations import KINDS
+
+    failure: Exception | None = None
+    with _backend(url) as client:
+        for kind, route in _STATUS_ROUTES.items():
+            try:
+                status = client.get(route).raise_for_status().json()
+            except (httpx.HTTPError, ValueError) as exc:
+                failure = failure or exc
+                continue
+            if status.get("state") == "running":
+                return KINDS[kind].running_name
+    if failure:
+        print(
+            f"The backend at {url} could not be asked ({failure}): make sure that no Background "
+            "Operation is running"
+        )
+    return None
+
+
+def cmd_migrate_ocr_renditions(args: argparse.Namespace, workspace) -> int:
+    from corpus import plan_ocr_migration, unmigrated_ocr
+    from infra.errors import Conflict, NotConfigured, ServiceUnavailable, Unavailable
+    from neo4j.exceptions import DriverError, Neo4jError
+    from vocabulary import Rendition
+
+    def refuse(reason: str) -> int:
+        print(f"{reason}: nothing was written", file=sys.stderr)
+        return 1
+
+    backup = Path(args.compare_with) if args.compare_with else None
+    for folder in (workspace.extracted_root, backup):
+        if folder is not None and not folder.is_dir():
+            return refuse(f"No folder {folder}")
+    if unmigrated_ocr(workspace.extracted_root) is None:
+        print(f"Nothing to migrate in {workspace.extracted_root}")
+        return 0
+    if running := _running_operation(args.backend_url):
+        return refuse(f"{running} is running")
+    try:
+        index_states = workspace.chunk_store().index_states()
+        runs = workspace.analysis_store().list_runs()
+    except (NotConfigured, ServiceUnavailable, Unavailable, DriverError, Neo4jError) as exc:
+        return refuse(f"Neo4j can't be read ({exc})")
+
+    plan = plan_ocr_migration(workspace.renditions(), index_states, backup)
+    total = len(plan.files)
+    print(
+        f"{total} files: {plan.figures_count} to split into ocr/plain and ocr/figures, "
+        f"{total - plan.figures_count} without figures read to move to ocr/plain"
+    )
+    print(f"{total - len(plan.not_checked)} files compared with the text of their Chunk Sets")
+    with_values = [
+        f"{run.id} ({run.figure_documents} Documents)"
+        for run in runs
+        if run.rendition is Rendition.OCR and run.figure_documents
+    ]
+    for title, items in (
+        ("Not checked, no Chunk Set says which text it was cut from", plan.not_checked),
+        ("Chunk Sets already Stale, moved as it is", plan.stale),
+        (f"Not in {backup}", plan.not_in_backup),
+        ("Analysis Runs on ocr that used Figure Values; they stay runs on ocr", with_values),
+        ("Problems", plan.problems),
+    ):
+        if items:
+            print(f"{title}:")
+            for item in items:
+                print(f"  {item}")
+    if plan.problems:
+        return refuse(f"{len(plan.problems)} problems")
+    if not args.apply:
+        print("Dry run, nothing was written. Run it again with --apply to migrate the files.")
+        return 0
+    try:
+        plan.apply()
+    except Conflict as exc:
+        print(f"Stopped: {exc}. The files after it are not migrated yet.", file=sys.stderr)
+        return 1
+    print(f"{total} files migrated. The originals are in ocr/before-migration")
+    return 0
+
+
 def describe_pipeline_event(event: dict) -> str | None:
     """One line for each item, stage and run the pipeline announces."""
     kind = event["kind"]
@@ -707,6 +841,7 @@ def main(argv: list[str] | None = None) -> int:
         "pipeline": cmd_pipeline,
         "retrieval-check": cmd_retrieval_check,
         "migrate-traces": cmd_migrate_traces,
+        "migrate-ocr-renditions": cmd_migrate_ocr_renditions,
     }
     from infra.tracing import load_tracing_env, tracing_active
 

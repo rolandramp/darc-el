@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import sys
 from contextlib import asynccontextmanager
@@ -18,6 +19,8 @@ PACKAGE_ROOT = Path(__file__).resolve().parent / "darc-el"
 if str(PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(PACKAGE_ROOT))
 
+logger = logging.getLogger(__name__)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -25,8 +28,24 @@ async def lifespan(app: FastAPI):
     load_dotenv(dotenv_path=repo_root / ".env", override=False)
     from infra.tracing import tracing_active  # type: ignore[import-not-found]
 
+    warn_about_unmigrated_ocr()
     with tracing_active():
         yield
+
+
+def warn_about_unmigrated_ocr() -> None:
+    from corpus import (  # type: ignore[import-not-found]
+        EXTRACTION_OUTPUT_ROOT_ENV,
+        unmigrated_ocr,
+    )
+    from workspace import (  # type: ignore[import-not-found]
+        DEFAULT_EXTRACTION_OUTPUT_ROOT,
+        root_from_env,
+    )
+
+    root = root_from_env(EXTRACTION_OUTPUT_ROOT_ENV, DEFAULT_EXTRACTION_OUTPUT_ROOT)
+    if message := unmigrated_ocr(root):
+        logger.warning(message)
 
 
 from infra.version import backend_version  # noqa: E402  (needs PACKAGE_ROOT on sys.path)
