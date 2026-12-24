@@ -7,7 +7,7 @@
 <p>
     The instructions, few-shot examples and retrieval queries used to ask the chat model about
     each Property. The backend keeps every saved version in Neo4j; the latest version is the
-    one Analysis Runs use, and every run records the version tag of the Prompt Sets it used.
+    one Analysis Runs use unless an older one is chosen, and every run records the version tag of the Prompt Sets it used.
 </p>
 
 {% for message in messages %}

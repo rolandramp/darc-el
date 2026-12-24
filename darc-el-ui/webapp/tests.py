@@ -2376,6 +2376,29 @@ class RunsTableTest(SimpleTestCase):
             g2,
         )
 
+    def test_the_runs_table_shows_the_prompt_set_version_of_each_property(self):
+        numbered = scoped_run(
+            "g1",
+            "ground_truth",
+            prompt_versions={"stability": "v2+abc", "overpotential": "v3+def"},
+            prompt_numbers={"stability": 2, "overpotential": 3},
+        )
+        # Stored before the numbers were recorded: the tag is all there is.
+        tagged = scoped_run(
+            "c1", "corpus", prompt_versions={"overpotential": "2+abc"}, prompt_numbers={}
+        )
+        unrecorded = scoped_run("g2", "ground_truth", prompt_versions={})
+        for run, shown in (
+            (numbered, "Overpotential v3, Stability v2"),
+            (tagged, "Overpotential 2+abc"),
+            (unrecorded, "not recorded"),
+        ):
+            with self.subTest(run["id"]):
+                html = self.page([run]).content.decode()
+                self.assertIn("<th>Prompt Set Versions</th>", html)
+                cell = re.search(r'<td class="prompt-set-versions wrap"[^>]*>(.*?)</td>', html)
+                self.assertEqual(cell[1], shown)
+
     def test_the_column_menus_name_headers_of_their_tables(self):
         """The Columns menus find columns by header text, so a renamed header must be renamed
         there too, or it would silently stay shown (or could be hidden)."""
@@ -3822,6 +3845,162 @@ class AnalysisChunkVersionTest(SimpleTestCase):
                 self.assertContains(listed, f'<td class="chunk-version">{shown}</td>')
                 page = self.client.get(reverse("analysis_run", args=[run["id"]]))
                 self.assertContains(page, f'<span class="kv-value chunk-version">{shown}</span>')
+
+
+PROMPT_SET_VERSIONS = {
+    "overpotential": [(2, "2026-12-20T17:27:51+00:00", "seeded from config/prompts")],
+    "activation_energy": [(2, "2026-12-20T17:27:51+00:00", None)],
+    "stability": [
+        (3, "2026-12-22T09:05:00+00:00", "shorter <examples>"),
+        (2, "2026-12-20T17:27:51+00:00", None),
+        (1, "2026-12-19T08:00:00+00:00", "first"),
+    ],
+    "economic_viability": [(2, "2026-12-20T17:27:51+00:00", None)],
+}
+
+
+class AnalysisPromptSetVersionTest(SimpleTestCase):
+    """The start form's choice of a Prompt Set Version per Property."""
+
+    def backend(self, overrides=None):
+        routes = {
+            ("GET", f"/prompt-sets/{prop}/versions"): (
+                200,
+                {
+                    "property": prop,
+                    "versions": [
+                        {
+                            "property": prop,
+                            "number": number,
+                            "tag": f"v{number}+abc",
+                            "created_at": created_at,
+                            "note": note,
+                        }
+                        for number, created_at, note in versions
+                    ],
+                },
+            )
+            for prop, versions in PROMPT_SET_VERSIONS.items()
+        }
+        routes[("POST", "/pipeline")] = (202, {"pipeline_id": "p1", "dois": ["a"]})
+        routes.update(overrides or {})
+        self.calls = []
+        target = patch.object(analysis_views.httpx, "Client", FakeBackend(routes, self.calls))
+        target.start()
+        self.addCleanup(target.stop)
+
+    def options(self, response, prop):
+        """The dropdown's options as (value, text)."""
+        html = response.content.decode()
+        select = re.search(
+            rf'<select[^>]* name="prompt_number_{prop}".*?</select>', html, re.DOTALL
+        )
+        self.assertIsNotNone(select, f"no dropdown for {prop}")
+        return re.findall(r'<option value="(\d*)">(.*?)</option>', select[0])
+
+    def test_each_property_lists_its_versions_newest_first_with_the_latest_preselected(self):
+        self.backend()
+        response = self.client.get(reverse("analysis"))
+        self.assertEqual(
+            self.options(response, "stability"),
+            [
+                ("", "Latest (v3) · 2026-12-22 09:05 · shorter &lt;examples&gt;"),
+                ("2", "v2 · 2026-12-20 17:27"),
+                ("1", "v1 · 2026-12-19 08:00 · first"),
+            ],
+        )
+        for prop in ("overpotential", "activation_energy", "economic_viability"):
+            self.assertEqual(len(self.options(response, prop)), 1)
+
+    def start(self, **form):
+        """The pipeline body the form sends, None when nothing is started, and the page after."""
+        response = self.client.post(
+            reverse("analysis"), {"action": "start_pipeline", **form}, follow=True
+        )
+        bodies = [body for method, path, body in self.calls if path == "/pipeline"]
+        return (bodies[0] if bodies else None), response
+
+    def test_only_a_chosen_older_version_is_sent(self):
+        self.backend()
+        untouched = {f"prompt_number_{prop}": "" for prop in PROMPT_SET_VERSIONS}
+        chosen = {"properties": list(PROMPT_SET_VERSIONS), "prompt_number_stability": "2"}
+        body, _ = self.start(**untouched | chosen)
+        self.assertEqual(body["prompt_numbers"], {"stability": 2})
+
+    def test_an_untouched_form_sends_no_prompt_numbers(self):
+        self.backend()
+        body, _ = self.start(
+            properties=list(PROMPT_SET_VERSIONS),
+            **{f"prompt_number_{prop}": "" for prop in PROMPT_SET_VERSIONS},
+        )
+        self.assertEqual(len(body["properties"]), 4)
+        self.assertNotIn("prompt_numbers", body)
+
+    def test_the_version_of_an_unticked_property_is_not_sent(self):
+        self.backend()
+        body, _ = self.start(
+            properties=["overpotential", "activation_energy"],
+            prompt_number_activation_energy="1",
+            prompt_number_stability="2",
+        )
+        self.assertEqual(body["prompt_numbers"], {"activation_energy": 1})
+
+    def test_with_no_property_ticked_no_version_is_sent(self):
+        self.backend()
+        body, _ = self.start(prompt_number_stability="2")
+        self.assertNotIn("prompt_numbers", body)
+
+    def test_a_version_that_is_not_a_number_starts_nothing(self):
+        self.backend()
+        body, response = self.start(properties=["stability"], prompt_number_stability="two")
+        self.assertIsNone(body)
+        self.assertContains(
+            response, "Stability: &#x27;two&#x27; is not a Prompt Set Version number."
+        )
+
+    def test_versions_that_cannot_be_loaded_say_why_and_leave_the_latest(self):
+        self.backend(
+            {
+                ("GET", "/prompt-sets/stability/versions"): (
+                    503,
+                    {"detail": "Neo4j cannot be reached"},
+                )
+            }
+        )
+        response = self.client.get(reverse("analysis"))
+        self.assertContains(response, "Neo4j cannot be reached", count=1)
+        self.assertEqual(self.options(response, "stability"), [("", "Latest")])
+        self.assertEqual(len(self.options(response, "overpotential")), 1)
+        body, _ = self.start(properties=["stability"], prompt_number_stability="")
+        self.assertNotIn("prompt_numbers", body)
+
+    def test_the_versions_are_loaded_while_the_runs_are(self):
+        # Without Neo4j both take until the timeout; one after the other doubles the wait.
+        # The barrier breaks unless the runs and all four Properties are asked for at once.
+        all_asked = threading.Barrier(5, timeout=2)
+
+        def handler(request):
+            if request.url.path.startswith(("/prompt-sets/", "/analysis/runs")):
+                all_asked.wait()
+            return httpx.Response(200, json={})
+
+        with fake_backend(handler):
+            context = self.client.get(reverse("analysis")).context
+        self.assertIsNone(context["runs_error"])
+        self.assertEqual([prop["error"] for prop in context["prompt_set_versions"]], [None] * 4)
+
+    def test_a_property_without_a_prompt_set_says_so(self):
+        self.backend({("GET", "/prompt-sets/stability/versions"): (200, {"versions": []})})
+        response = self.client.get(reverse("analysis"))
+        self.assertContains(response, "No Prompt Set yet", count=1)
+        self.assertEqual(self.options(response, "stability"), [("", "Latest")])
+
+    def test_a_refused_start_shows_the_backends_message(self):
+        self.backend(
+            {("POST", "/pipeline"): (404, {"detail": "stability has no Prompt Set Version 9"})}
+        )
+        _, response = self.start(properties=["stability"], prompt_number_stability="9")
+        self.assertContains(response, "stability has no Prompt Set Version 9")
 
 
 class TrialChunkVersionTest(SimpleTestCase):

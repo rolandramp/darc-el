@@ -131,6 +131,7 @@
         <p data-retrieval-only>
             {% include "webapp/_keyword_search.html" %}
         </p>
+        {% include "webapp/_prompt_set_version_selects.html" %}
         {% include "webapp/_parameter_overrides.html" with id="chat-parameters" fields=chat_models.fields note="Prefilled from the chat model's registry values; only the values you change are sent, for every run the pipeline starts. Not sent: the request leaves the value out and the Provider's default applies." %}
         <button class="btn" type="submit" id="start-pipeline" {% if running %}disabled title="Something is already running"{% endif %}>Start pipeline</button>
     </form>
@@ -186,6 +187,7 @@
                         <th title="Retrieval Method only">Chunk version</th>
                         <th>Scope</th>
                         <th>Model</th>
+                        <th>Prompt Set Versions</th>
                         <th>Temperature</th>
                         <th>Max tokens</th>
                         <th>Top P</th>
@@ -213,6 +215,7 @@
                         <td class="chunk-version">{% include "webapp/_run_chunk_version.html" %}</td>
                         <td>{{ run.scope|default:"-" }}</td>
                         <td class="wrap">{{ run.model }}</td>
+                        <td class="prompt-set-versions wrap">{{ run.prompt_set_versions }}</td>
                         {% include "webapp/_parameter_cells.html" with row=run %}
                         <td><span class="status-badge {% if run.state == 'completed' %}status-ok{% elif run.state == 'failed' %}status-fail{% else %}status-warn{% endif %}">{{ run.state }}</span></td>
                         <td>{{ run.started_at|slice:":16" }}</td>

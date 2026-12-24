@@ -7,7 +7,6 @@ and answers 503 while Neo4j cannot be reached.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 import httpx
@@ -23,6 +22,7 @@ from webapp.analysis_views import (
     RENDITIONS,
     _error_detail,
     _url,
+    _with_time,
     chunk_version_choices,
 )
 
@@ -73,15 +73,6 @@ def _ask(
     if expect_json and payload is None:
         return BackendAnswer(status, error=f"{method} {endpoint}: backend did not return JSON")
     return BackendAnswer(status, payload, response=response)
-
-
-def _with_time(row: dict[str, Any]) -> dict[str, Any]:
-    """The row with `saved_at`, its created_at as a datetime for the templates."""
-    try:
-        saved_at = datetime.fromisoformat(str(row.get("created_at")))
-    except ValueError:
-        saved_at = None
-    return row | {"saved_at": saved_at}
 
 
 def _context(**extra: Any) -> dict[str, Any]:

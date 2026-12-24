@@ -207,7 +207,7 @@ a running install.** Import it instead.
   twice changes nothing. The highest number of each Property is live afterwards. The zip is
   refused as a whole, with nothing written and every problem listed, if it is not valid, if a
   version is stored there with a different text, or if a number would be missing in between. A
-  fresh install seeds its own versions on first use, which includes opening the Prompts page, and
+  fresh install seeds its own versions on first use, which includes opening the Prompts or the Analysis page, and
   these can conflict with the zip. To start with another history, run `make prompts-import` before
   that, or replace `config/prompts/prompt-sets.zip` before the first start.
 - **From the command line**, with only Neo4j running: `make prompts-export` writes the zip to

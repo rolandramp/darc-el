@@ -104,7 +104,11 @@ There is one page for every Run Scope; there is no separate Corpus page.
   the chosen chat model's registry values (`GET /llm/registry`; a little JavaScript refills
   them when the model changes) and only the values changed from the prefill are sent as
   overrides; all but `max_tokens` can be "not sent", and one changed
-  to it is sent as `null`; follow its stage and
+  to it is sent as `null`. Under **Prompt Set Versions** each Property has a dropdown of its versions
+  (`GET /prompt-sets/<property>/versions`), newest first, with number, date and note. "Latest (vN)"
+  is preselected and sends nothing; an older version is sent as `prompt_numbers`, only for a ticked
+  Property. If the versions cannot be loaded, the page says why and offers only the latest. Follow
+  the pipeline's stage and
   progress (`GET /pipeline/status`; the page reloads every 5 s while work runs); cancel
   it; see the Benchmark of the last pipeline. Benchmark at the end scores only the Ground
   Truth Documents in the runs, and is skipped with "No Ground Truth Documents in scope"
@@ -117,7 +121,8 @@ There is one page for every Run Scope; there is no separate Corpus page.
   work and the server rejects Selected Documents with none ticked.
 - **Analysis Runs:** one table of every stored run (`GET /analysis/runs`), filtered by
   scope (`?scope=all|ground_truth|corpus|custom`), with its Chunk version (`-` for the
-  Prompted Method, "not recorded" for older runs) and whether it used keyword search, state, Scope, model, temperature,
+  Prompted Method, "not recorded" for older runs) and whether it used keyword search, state, Scope, model, the Prompt Set Version of each
+  Property (the version tags for runs that did not record the numbers), temperature,
   max tokens, Top P, reasoning effort, seed, presence penalty, Top K (`–` when not sent, `?` for
   runs that did not record them) and JSON schema (on, off, or `?` when not recorded), Documents, Not
   covered (Corpus runs only: the Corpus Documents the run has no Finding for) and Latest. **Select
@@ -163,9 +168,9 @@ python manage.py test webapp
 
 The tests replace the backend with a fake, so no backend needs to run.
 
-They do not run the pages' JavaScript. The paging and Columns menus of the Analysis page, and
-the cards that a page loads after it has opened, have browser tests in `browser_tests/`; run them
-from the repository root after changing those tables, those cards or their scripts:
+They do not run the pages' JavaScript. The paging and Columns menus of the Analysis page, its
+start form at phone width, and the cards that a page loads after it has opened, have browser tests in `browser_tests/`; run them
+from the repository root after changing those tables, that form, those cards or their scripts:
 
 ```bash
 make test-ui-browser   # .\make.ps1 test-ui-browser on Windows

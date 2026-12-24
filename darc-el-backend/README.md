@@ -956,7 +956,7 @@ logged, and those Properties then have no Prompt Set. The backend reads a correc
 after a restart. Importing it needs none, but is refused if it conflicts with stored versions.
 **Replacing the zip does not change a
 running install**: change the Prompt Set on the Prompts page, or import the zip. Opening the
-Prompts page counts as first use. To fill a new install with another history, run
+Prompts page or the Analysis page counts as first use. To fill a new install with another history, run
 `prompts-import` before that, or replace the zip before the first start.
 
 **Download and upload.** One version moves as YAML, the whole history as a zip:
@@ -1244,7 +1244,7 @@ From the repository root (`.\make.ps1 <target>` on Windows takes the same target
 | `make lint` / `make lint-fix` | Ruff lint on the backend, the UI and `scripts/` |
 | `make format-check` | `ruff format --check` on the Python files changed since `main` (`CHECK_BASE` picks another ref) |
 | `make test` | The backend (`pytest`), UI (`manage.py test webapp`) and `scripts/tests` suites |
-| `make test-ui-browser` | The paging and Columns menus of the Analysis page, and the cards that the entry page and the Monitor page load after they have opened, in headless Chrome. Not part of `make check`: it needs Node 22+ and Chrome. Run it after changing those tables, those cards or their scripts. |
+| `make test-ui-browser` | The paging and Columns menus of the Analysis page, its start form at phone width, and the cards that the entry page and the Monitor page load after they have opened, in headless Chrome. Not part of `make check`: it needs Node 22+ and Chrome. Run it after changing those tables, that form, those cards or their scripts. |
 | `make hooks` | Once per clone: a pre-commit hook running Ruff lint and format on the staged files, and a commit-msg hook refusing Claude attribution lines |
 | `make test-neo4j` | The backend suite against a fresh throwaway Neo4j, deleted afterwards |
 

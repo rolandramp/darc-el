@@ -1,0 +1,24 @@
+{# One Prompt Set Version per Property, newest first; the latest is preselected and sent as empty. #}
+<fieldset class="check-group" id="prompt-set-versions">
+    <legend>Prompt Set Versions</legend>
+    <div class="form-grid">
+        {% for prop in prompt_set_versions %}
+        <div>
+            <label for="prompt_number_{{ prop.key }}">{{ prop.label }}</label>
+            <select id="prompt_number_{{ prop.key }}" class="input" name="prompt_number_{{ prop.key }}">
+                {% for version in prop.versions %}
+                <option value="{% if not forloop.first %}{{ version.number }}{% endif %}">{% if forloop.first %}Latest (v{{ version.number }}){% else %}v{{ version.number }}{% endif %} · {{ version.saved_at|date:"Y-m-d H:i" }}{% if version.note %} · {{ version.note }}{% endif %}</option>
+                {% empty %}
+                <option value="">Latest</option>
+                {% endfor %}
+            </select>
+            {% if prop.error %}
+            <span class="error">Prompt Set Versions unavailable: {{ prop.error }}</span>
+            {% elif not prop.versions %}
+            <span class="error">No Prompt Set yet: save one on the Prompts page before starting a run with this Property.</span>
+            {% endif %}
+        </div>
+        {% endfor %}
+    </div>
+    <span class="note">A chosen version is used only for a Property ticked above. The versions are saved on the <a href="{% url 'prompts' %}">Prompts page</a>. To compare two versions, start one pipeline for each.</span>
+</fieldset>
