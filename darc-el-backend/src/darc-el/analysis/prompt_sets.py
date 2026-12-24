@@ -15,7 +15,7 @@ from infra.errors import Conflict, NotFound
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from vocabulary import Property
 
-from .models import ANSWER_FORMAT, PropertyAnswer
+from .models import ANSWER_FORMAT, AnalysisRun, PropertyAnswer
 
 # The highest version number a History Zip may bring: far more than any history has, and Neo4j
 # can count on from it.
@@ -99,7 +99,15 @@ class PromptSet(BaseModel):
 
     def fingerprint(self) -> str:
         """Hash of the content, so a run records exactly which prompt it used."""
-        content = self.model_dump(mode="json") | {"answer_format": ANSWER_FORMAT}
+        return self._hash(answer_format=ANSWER_FORMAT)
+
+    def tag_before_numbers(self, number: int) -> str:
+        """The tag that runs recorded for this content before they recorded `prompt_numbers`:
+        the hash then included the version number, and the ANSWER_FORMAT was 2."""
+        return f"v{number}+{self._hash(answer_format=2, version=number)}"
+
+    def _hash(self, **extra: int) -> str:
+        content = self.model_dump(mode="json") | extra
         canonical = json.dumps(content, sort_keys=True, ensure_ascii=False)
         return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:12]
 
@@ -284,6 +292,35 @@ class PromptSetRepository(Protocol):
         seed first, or the seed could conflict with them in an empty database. Results for
         the Properties given, in Property order."""
         ...
+
+
+def versions_used(
+    repository: PromptSetRepository, runs: Iterable[AnalysisRun]
+) -> list[PromptSetVersion]:
+    """The Prompt Set Versions that the runs used, without those that are not stored (any more).
+
+    A run stored before the numbers were recorded has only tags, made in another way than
+    today's (`PromptSet.tag_before_numbers`)."""
+    numbered: set[tuple[Property, int]] = set()
+    old_tags: dict[Property, set[str]] = {}
+    for run in runs:
+        numbered.update(run.prompt_numbers.items())
+        for prop, tag in run.prompt_versions.items():
+            if prop not in run.prompt_numbers:
+                old_tags.setdefault(prop, set()).add(tag)
+    versions = []
+    for prop, number in sorted(numbered):
+        try:
+            versions.append(repository.get(prop, number))
+        except PromptSetNotFound:
+            continue
+    for prop, tags in old_tags.items():
+        versions += [
+            version
+            for version in repository.history(prop)
+            if version.prompt_set.tag_before_numbers(version.number) in tags
+        ]
+    return versions
 
 
 def normalize_text(text: str) -> str:

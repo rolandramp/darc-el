@@ -309,11 +309,9 @@ def runs_table(
 ) -> list[dict[str, Any]]:
     """The rows the runs table shows for the scope filter, in the backend's order.
 
-    Among the shown runs, the newest completed one per method x Rendition x model x
-    temperature x max_tokens x top_p x reasoning_effort x seed x presence_penalty x top_k x
-    use_json_schema x settings is marked latest, as the backend's Benchmark groups them
-    (`latest_run_ids`): a use_json_schema that was not recorded (null) counts as on. The ticked
-    runs (those just posted) stay ticked; with select_latest the latest runs are ticked instead.
+    Among the shown runs, the newest completed one of each group is marked latest; the groups
+    are those of the backend's `BenchmarkService.latest_run_ids`. The ticked runs (those just
+    posted) stay ticked; with select_latest the latest runs are ticked instead.
     """
     ticked = set(ticked)
     shown = [run for run in runs if scope == "all" or run.get("scope") == scope]
@@ -332,6 +330,7 @@ def runs_table(
             run.get("top_k"),
             run.get("use_json_schema") is not False,
             run.get("settings") or "",
+            frozenset((run.get("prompt_versions") or {}).items()),
         )
         if run.get("state") == "completed" and group not in latest:
             latest[group] = run["id"]
@@ -381,7 +380,9 @@ def benchmark_context(run_ids: list[str]) -> dict[str, Any]:
         return {"action_error": error}
     return {
         "benchmark": report,
-        "benchmark_run_ids": ",".join(sorted({row["run_id"] for row in report["rows"]})),
+        # For the CSV downloads: also the runs without rows, whose Prompt Set Versions still
+        # decide which few-shot Documents are left out.
+        "benchmark_run_ids": ",".join(run_ids),
     }
 
 

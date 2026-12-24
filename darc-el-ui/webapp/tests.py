@@ -262,6 +262,15 @@ class AnalysisPageTest(SimpleTestCase):
         body = next(c for c in self.calls if c[1] == "/benchmark")[2]
         self.assertEqual(body, {"run_ids": ["run1"]})
 
+    def test_the_benchmark_downloads_name_every_ticked_run_in_order(self):
+        # Also run0, which has no rows: its Prompt Set Versions still decide which Documents are
+        # left out, so a download without it would score others than the table.
+        self.backend()
+        response = self.client.post(
+            reverse("analysis"), {"action": "benchmark", "run_ids": ["run1", "run0"]}
+        )
+        self.assertContains(response, reverse("benchmark_csv") + "?runs=run1,run0", count=2)
+
     def test_benchmark_warns_about_possibly_incomplete_documents(self):
         doi = "10.1016/j.jechem.2022.08.019"
         for names, count in (([doi], 1), ([], 0)):
@@ -324,6 +333,27 @@ class AnalysisPageTest(SimpleTestCase):
             '<td class="top-k">?</td><td class="json-schema">?</td>',
             table,
         )
+
+    def test_benchmark_rows_show_the_prompt_version_of_their_property(self):
+        rows = [
+            {**ROW, "prompt_version": "v3+aaa"},
+            {**ROW, "property": "stability", "prompt_version": "v12+bbb"},
+            {**ROW, "property": "activation_energy", "prompt_version": ""},
+        ]
+        self.backend({("POST", "/benchmark"): (200, {**REPORT, "rows": rows})})
+        response = self.client.post(
+            reverse("analysis"), {"action": "benchmark", "run_ids": ["run1"]}
+        )
+        self.assertContains(response, ">Prompt Set Version</th>")
+        for prop, version in (
+            ("overpotential", "v3+aaa"),
+            ("stability", "v12+bbb"),
+            ("activation_energy", "?"),
+        ):
+            self.assertRegex(
+                response.content.decode(),
+                rf'<td>{prop}</td>\s*<td class="prompt-set-version">{re.escape(version)}</td>',
+            )
 
     def test_benchmark_rows_show_the_settings_and_figure_values(self):
         settings = "top_k=8;chunks=600/150;embedding=nomic"
@@ -2446,6 +2476,23 @@ class RunsTableTest(SimpleTestCase):
         ]
         rows = self.page(runs).context["runs_shown"]
         self.assertEqual([row["latest"] for row in rows], [True, True])
+
+    def test_latest_is_per_prompt_versions_too(self):
+        # As in the backend's tests of latest_run_ids.
+        full = {"overpotential": "v1+aaa", "stability": "v1+aaa"}
+        runs = [
+            scoped_run(run_id, "ground_truth", f"2026-12-{day}T10:00:00+00:00", prompt_versions=v)
+            for run_id, day, v in (
+                ("one-property", "12", {"stability": "v1+aaa"}),
+                ("changed", "11", {**full, "stability": "v2+bbb"}),
+                ("full", "10", dict(reversed(full.items()))),
+                ("full-older", "09", full),
+            )
+        ]
+        rows = self.page(runs, "?select=latest").context["runs_shown"]
+        self.assertEqual(
+            [row["id"] for row in rows if row["ticked"]], ["one-property", "changed", "full"]
+        )
 
     def test_latest_is_per_top_p_and_reasoning_effort_too(self):
         runs = [

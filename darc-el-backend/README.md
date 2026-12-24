@@ -1055,9 +1055,7 @@ python src/analyze_cli.py run --method retrieval --rendition ocr --keyword-searc
 python src/analyze_cli.py run --prompt-versions stability=2,overpotential=3 \
   --llm-base-url http://localhost:1235
 
-# score the newest completed run per method x Rendition x model x Model Parameters
-# (temperature, max_tokens, top_p, reasoning_effort, seed, presence_penalty, top_k, use_json_schema)
-# x settings (e.g. the Chunk version's values)
+# score the newest completed run of each group (see "Benchmark metrics")
 python src/analyze_cli.py benchmark --latest
 
 # how often retrieval finds known values and quotes (embedding model only, no chat model)
@@ -1189,16 +1187,21 @@ is turned off.
 ### Benchmark metrics
 
 Runs are grouped by Analysis Method, Rendition, chat model, every recorded Model Parameter and the
-method's `settings` (number of Chunks, the Chunk version's effective values, embedding model, keyword search). Runs on `ocr` and
-`ocr_figures` are therefore separate groups. By default the newest completed run of
-each group is scored. Runs with different seeds are separate
+method's `settings` (number of Chunks, the Chunk version's effective values, embedding model, keyword search), and
+by the recorded Prompt Set Version tags of all the run's Properties. Runs on `ocr` and
+`ocr_figures` are therefore separate groups, and so are runs that differ in one Prompt Set Version
+or cover other Properties: a newer run over one Property does not hide an older one over all four.
+By default the newest completed run of each group is scored. Runs with different seeds are separate
 groups; nothing is averaged over them. An unrecorded `use_json_schema` groups with on. The CLI's
 table names `seed`, `presence_penalty` (as `presence`) and `top_k` only when sent, and the schema
 only when off (`schema=off`). It adds the `settings` for the Retrieval Method, and `figures=N` when N
-Documents had figure values, which is only information.
+Documents had figure values, which is only information. Every row names the Prompt Set Version tag of
+its Property: the CSV in `prompt_version`, the CLI's table under `prompt set version` (`?` when not recorded).
 
 Per run x Property, over the Documents that are in the run and in the Ground Truth,
-minus the `source_doi` of the few-shot examples. A run with none of these gets no rows; when
+minus the `source_doi` of the few-shot examples in the latest Prompt Set Versions and in every version
+that one of the compared runs used. The same Documents are left out for every run, so the scores stay
+comparable; a version that is no longer stored is ignored. A run with none of these gets no rows; when
 none of the chosen runs has any, `POST /benchmark` answers 400 "No Ground Truth Documents in
 scope" and the pipeline's Benchmark stage is `skipped` with that message. The report's
 `possibly_incomplete` (and a line under the CLI's table) names the scored Documents that are possibly

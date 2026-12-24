@@ -9,11 +9,12 @@ Workspace opens it also closes: use it as a context manager, or call `close`.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from analysis import (
+    AnalysisRun,
     AnalysisRunService,
     AnalysisStore,
     InMemoryAnalysisStore,
@@ -26,6 +27,7 @@ from analysis import (
     excluded_dois,
     prompted_findings,
     read_seed,
+    versions_used,
 )
 from analysis.prompt_store import SEED_ZIP
 from benchmark import BenchmarkService
@@ -376,9 +378,12 @@ class Workspace:
             return set()
         return set(truth.dois()) if truth else set()
 
-    def few_shot_dois(self) -> set[str]:
-        """Documents used as few-shot examples in the latest Prompt Sets, left out of Benchmarks."""
-        return excluded_dois(v.prompt_set for v in self.prompt_set_repository().list_latest())
+    def few_shot_dois(self, runs: Iterable[AnalysisRun] = ()) -> set[str]:
+        """Documents used as few-shot examples in the latest Prompt Set Versions or in one that
+        any of the runs used. A Benchmark of these runs leaves them out, their exports flag them."""
+        repository = self.prompt_set_repository()
+        versions = [*repository.list_latest(), *versions_used(repository, runs)]
+        return excluded_dois(version.prompt_set for version in versions)
 
     # -- Documents and text
 
@@ -542,7 +547,7 @@ class Workspace:
         return BenchmarkService(
             self.analysis_store(),
             truth,
-            self.few_shot_dois(),
+            self.few_shot_dois,
             possibly_incomplete={doi for doi, incomplete in flags.items() if incomplete},
         )
 

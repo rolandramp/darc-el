@@ -60,7 +60,8 @@ class CorpusExportRequest(BaseModel):
     summary="Export a Corpus Analysis",
     description=(
         "`?format=findings.csv`: the Property Findings of all chosen runs, one row per value, "
-        "with in_ground_truth and few_shot_example flags. `?format=matrix.csv` (or `matrix` for "
+        "with in_ground_truth and few_shot_example flags (an example in the latest Prompt Set "
+        "Versions or in one the runs used, as in the Benchmark). `?format=matrix.csv` (or `matrix` for "
         "JSON): the Reporting Matrix, one row per Document of the chosen runs (the whole Corpus "
         "if one of them has scope `corpus`) and one column per Property x run, "
         "each cell yes, unverified (Reported, evidence not Verified), no, failed, or empty (not "
@@ -90,7 +91,7 @@ def corpus_export(
             raise ValueError(f"No Analysis Run with id {', '.join(unknown)}")
         with upstream("Analysis store"):
             runs = [(run, store.run_findings(run_id)) for run_id, run in found.items()]
-        few_shot = workspace.few_shot_dois()
+        few_shot = workspace.few_shot_dois(run for run, _ in runs)
         corpus = workspace.corpus()
     ground_truth, corpus_dois = corpus.ground_truth_dois, corpus.pdfs()
     if format == "findings.csv":

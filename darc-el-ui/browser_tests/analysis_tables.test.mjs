@@ -235,7 +235,7 @@ describe("Analysis page tables", { concurrency: true }, () => {
             await tick(page, "r60");
             await page.loads(() => click(page, 'button[value="benchmark"]'));
             const columns = await shownColumns(page, "benchmark");
-            assert.equal(columns.length, 16);
+            assert.equal(columns.length, 17);
             assert.deepEqual(columns.filter((column) => PARAMETERS.includes(column)), []);
             const names = (await offered(page, "benchmark")).map(([name]) => name);
             for (const fixed of ["Method / Rendition", "Property"]) assert.ok(!names.includes(fixed), fixed);

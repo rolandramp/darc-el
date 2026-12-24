@@ -63,6 +63,7 @@ from .prompt_sets import (
     SaveResult,
     excluded_dois,
     parse_prompt_set,
+    versions_used,
 )
 from .prompt_store import Neo4jPromptSetRepository
 from .prompted import (
@@ -174,4 +175,5 @@ __all__ = [
     "run_to_node",
     "start",
     "value_in_text",
+    "versions_used",
 ]

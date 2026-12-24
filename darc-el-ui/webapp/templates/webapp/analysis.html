@@ -153,7 +153,7 @@
     </nav>
     <p class="form-actions">
         <a class="btn btn-link" id="select-latest" href="?scope={{ scope_filter }}&amp;select=latest">Select latest</a>
-        <span class="note">Ticks the newest completed run per method × Rendition × model × temperature × max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema × settings among the shown runs.</span>
+        <span class="note">Ticks the newest completed run per method × Rendition × model × temperature × max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema × settings × Prompt Set Versions among the shown runs.</span>
     </p>
     {% if not runs_shown %}
     <p>No Analysis Runs with this Run Scope.</p>
@@ -203,7 +203,7 @@
                         <th>Analysed / reused / failed</th>
                         <th>Findings CSV</th>
                         {% if show_langfuse %}<th>Langfuse</th>{% endif %}
-                        <th title="The newest completed run per method × Rendition × model × temperature × max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema × settings among the shown runs">Latest</th>
+                        <th title="The newest completed run per method × Rendition × model × temperature × max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema × settings × Prompt Set Versions among the shown runs">Latest</th>
                     </tr>
                 </thead>
                 <tbody>

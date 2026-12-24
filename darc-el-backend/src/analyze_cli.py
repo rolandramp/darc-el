@@ -254,7 +254,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "The newest completed run per method x Rendition x model x temperature x "
             "max_tokens x top_p x reasoning_effort x seed x presence_penalty x top_k x "
-            "use_json_schema"
+            "use_json_schema x settings x Prompt Set Versions of all its Properties"
         ),
     )
     benchmark.add_argument(

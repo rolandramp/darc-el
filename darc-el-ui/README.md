@@ -128,8 +128,8 @@ There is one page for every Run Scope; there is no separate Corpus page.
   covered (Corpus runs only: the Corpus Documents the run has no Finding for) and Latest. **Select
   latest** ticks the newest completed run per method × Rendition × model × temperature ×
   max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema ×
-  settings (so also per Chunk version) within the filter, as the backend groups them; an unrecorded
-  `use_json_schema` counts as on.
+  settings (so also per Chunk version) × Prompt Set Versions of all the run's Properties within the
+  filter, as the backend groups them; an unrecorded `use_json_schema` counts as on.
 
   The table is shown in pages of 25 runs (or 10, 50 or all). Ticked runs stay ticked on other
   pages and every action includes them; the counter and the Delete confirmation say how many
@@ -141,8 +141,9 @@ There is one page for every Run Scope; there is no separate Corpus page.
 
   Every action needs at least one ticked run:
   - **Benchmark** (`POST /benchmark`), each row labelled by its method, Rendition, model
-    and the same Model Parameters as in the runs table, its Chunk version, settings and the number
-    of Documents with figure values, with the metrics and per-Document CSV downloads;
+    and the same Model Parameters as in the runs table, its Chunk version, settings, the number
+    of Documents with figure values and the Prompt Set Version tag of its Property (`?` when not
+    recorded), with the metrics and per-Document CSV downloads;
     skipped as above when the runs hold no Ground Truth Document. A warning names the scored
     Documents that are possibly incomplete;
   - **Findings CSV** and **Reporting Matrix CSV** (`POST /corpus/export`); the Reporting
