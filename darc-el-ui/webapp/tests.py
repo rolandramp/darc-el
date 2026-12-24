@@ -1253,6 +1253,53 @@ class DocumentServiceHealthTest(SimpleTestCase):
             )
 
 
+class EntryPageTest(SimpleTestCase):
+    """The entry page explains the project and how to get from a PDF to a result."""
+
+    def entry_page(self):
+        """The page, with the backend paths it asked for in `asked`."""
+        self.asked = []
+
+        def recording(request):
+            self.asked.append(request.url.path)
+            return httpx.Response(200, json={})
+
+        with fake_backend(recording):
+            return self.client.get("/")
+
+    def content(self):
+        """The page below the menu, which every page has."""
+        return self.entry_page().content.decode().split("</nav>", 1)[1]
+
+    def test_the_content_links_to_every_page(self):
+        content = self.content()
+        for path in ("/document/", "/analysis/", "/prompts/", "/models/", "/monitor/"):
+            with self.subTest(path):
+                self.assertIn(f'<a href="{path}">', content)
+
+    def test_only_the_monitor_page_shows_the_backend_url(self):
+        with override_settings(BACKEND_BASE_URL="http://backend.example:8000"):
+            self.assertNotContains(self.entry_page(), "backend.example")
+            self.assertContains(self.client.get("/monitor/"), "http://backend.example:8000")
+
+    def test_the_author_and_source_code_links_open_in_a_new_tab(self):
+        response = self.entry_page()
+        for url, text in (
+            ("https://orcid.org/0009-0003-5145-2197", "0009-0003-5145-2197"),
+            ("https://github.com/rolandramp/darc-el", "github.com/rolandramp/darc-el"),
+        ):
+            with self.subTest(url):
+                self.assertContains(
+                    response,
+                    f'<a href="{url}" target="_blank" rel="noopener">{text}</a>',
+                    html=True,
+                )
+
+    def test_the_page_opens_without_asking_the_backend(self):
+        self.assertEqual(self.entry_page().status_code, 200)
+        self.assertEqual(self.asked, [])
+
+
 class MonitorPageTest(SimpleTestCase):
     """The page opens at once; its two cards are loaded after it, each from its own URL."""
 

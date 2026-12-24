@@ -108,6 +108,18 @@ p {
     color: var(--muted);
 }
 
+/* Lists of sentences, as on the entry page. */
+.text-list {
+    margin: 0;
+    padding-left: 1.4rem;
+    overflow-wrap: anywhere; /* long file names and links, on a phone with enlarged text */
+}
+
+.text-list li + li,
+.text-list .text-list {
+    margin-top: 0.4rem;
+}
+
 .grid {
     display: grid;
     gap: 1rem;

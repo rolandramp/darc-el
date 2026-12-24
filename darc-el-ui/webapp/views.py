@@ -24,7 +24,6 @@ def _fetch_json(client: httpx.Client, endpoint: str) -> tuple[dict[str, Any] | N
 
 def _base_context(active_page: str) -> dict[str, Any]:
     return {
-        "backend_base_url": settings.BACKEND_BASE_URL,
         "active_page": active_page,
     }
 
@@ -37,6 +36,7 @@ def home(request):
 def monitor(request):
     """The page without any state: its script loads the two cards below, each by itself."""
     context = _base_context(active_page="monitor")
+    context["backend_base_url"] = settings.BACKEND_BASE_URL
     context["langfuse_ui_url"] = settings.LANGFUSE_UI_URL
     return render(request, "webapp/monitor.html", context)
 

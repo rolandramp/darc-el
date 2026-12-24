@@ -154,7 +154,6 @@ def chunk_version_choices() -> dict[str, Any]:
 
 def _context(**extra: Any) -> dict[str, Any]:
     return {
-        "backend_base_url": settings.BACKEND_BASE_URL,
         "active_page": "analysis",
         "properties": PROPERTIES,
         "methods": METHODS,
