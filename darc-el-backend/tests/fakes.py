@@ -415,6 +415,12 @@ class InMemoryPromptSetRepository:
         self.ensure_seeded()
         return list(reversed(self.versions.get(prop, [])))
 
+    def all_versions(self) -> list[Any]:
+        from vocabulary import Property
+
+        self.ensure_seeded()
+        return [version for prop in Property for version in self.versions.get(prop, [])]
+
     def get(self, prop: Any, number: int) -> Any:
         from analysis.prompt_sets import PromptSetNotFound
 
@@ -444,6 +450,21 @@ class InMemoryPromptSetRepository:
                 self._write(prop, text, prompt_set, note, None)
                 for prop, (text, prompt_set) in prepared.items()
             ]
+
+    def import_versions(self, versions: Any) -> list[Any]:
+        from analysis.prompt_sets import plan_import
+
+        with self._lock:
+            stored = {
+                prop: {version.number: version.text for version in found}
+                for prop, found in self.versions.items()
+            }
+            to_add, results = plan_import(stored, versions)
+            for version in to_add:
+                found = self.versions.setdefault(version.property, [])
+                found.append(version)
+                found.sort(key=lambda version: version.number)
+            return results
 
     def _write(
         self, prop: Any, text: str, prompt_set: Any, note: str | None, base_version: int | None

@@ -25,7 +25,7 @@ from infra.errors import TooLarge
 from pydantic import BaseModel, Field, StrictInt, ValidationError, field_validator
 from vocabulary import Property
 
-from .prompt_sets import MAX_NUMBER, PromptSetVersion, parse_prompt_set
+from .prompt_sets import MAX_NUMBER, PromptSetVersion, missing_versions, parse_prompt_set
 
 MAX_FILE_BYTES = 1024 * 1024
 MAX_ZIP_BYTES = 5 * 1024 * 1024
@@ -383,9 +383,4 @@ def _sequence_problems(
     present = sorted({*numbers, *(number for number in elsewhere if first < number < last)})
     if last - first + 1 - len(present) <= unknown:
         return problems
-    for number, following in zip(present, present[1:]):
-        if following == number + 2:
-            problems.append(f"{prop.value}: version {number + 1} is missing")
-        elif following > number + 2:
-            problems.append(f"{prop.value}: versions {number + 1} to {following - 1} are missing")
-    return problems
+    return problems + [f"{prop.value}: {gap}" for gap in missing_versions(present)]

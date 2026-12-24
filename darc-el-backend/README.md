@@ -528,7 +528,14 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 - **Saving a Prompt Set** (save, upload, restore) locks the Property's `PromptSet`, reads the
   latest number and creates the next `PromptSetVersion` in one transaction. Text equal to the
   latest version creates nothing. Versions are never changed or deleted.
-- **Seeding**: the first use of the Prompt Sets in a process imports every Property that has no
+- **Importing Prompt Set Versions** (`import_versions`; no endpoint or command calls it yet)
+  takes the same lock, for each Property in Property order, and adds the versions that are
+  missing with the number, date and note they bring, in one transaction. One stored with the
+  same text is skipped, and keeps its date and note. One stored with a different text, or a gap
+  in a Property's numbers, refuses the whole import, and every such problem is named. The highest
+  number is live afterwards. An import does not seed first: a Property it lacks is seeded on the
+  next use.
+- **Seeding**: the first use of the Prompt Sets in a process seeds every Property that has no
   `PromptSet` yet from `config/prompts/<property>.yaml`, as version `version` of that file
   (default 1). After that the file is not read again for that Property.
 

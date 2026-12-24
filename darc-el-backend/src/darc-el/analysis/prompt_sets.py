@@ -161,6 +161,15 @@ class SaveResult(BaseModel):
     previous: PromptSetVersion | None = None
 
 
+class ImportResult(BaseModel):
+    """What an import did to one Property."""
+
+    property: Property
+    added: list[int] = Field(description="The numbers added, lowest first.")
+    skipped: int = Field(description="How many versions were already stored with the same text.")
+    latest: int = Field(description="The highest number stored afterwards: the live version.")
+
+
 class PromptSetRepository(Protocol):
     """The append-only version history of every Property's Prompt Set; the latest is live."""
 
@@ -176,6 +185,10 @@ class PromptSetRepository(Protocol):
 
     def history(self, prop: Property) -> list[PromptSetVersion]:
         """Every version, newest first; empty when there is none."""
+        ...
+
+    def all_versions(self) -> list[PromptSetVersion]:
+        """Every version of every Property, by Property, then number."""
         ...
 
     def get(self, prop: Property, number: int) -> PromptSetVersion:
@@ -200,6 +213,13 @@ class PromptSetRepository(Protocol):
     ) -> list[SaveResult]:
         """Save each text as with save (without a base_version check), all or nothing: one
         invalid text is a ValueError and nothing is written. Results in the order given."""
+        ...
+
+    def import_versions(self, versions: Iterable[PromptSetVersion]) -> list[ImportResult]:
+        """Add the versions that are not stored yet, each with its number, date and note, all
+        or nothing; see plan_import for the rules and for what versions may hold. Does not
+        seed first, or the seed could conflict with them in an empty database. Results for
+        the Properties given, in Property order."""
         ...
 
 
@@ -238,6 +258,72 @@ def new_version(
         note=note,
         prompt_set=prompt_set,
     )
+
+
+def missing_versions(numbers: Iterable[int]) -> list[str]:
+    """What is missing between the lowest and the highest number, in words; empty without gaps."""
+    present = sorted(numbers)
+    missing = []
+    # By pairs, not over the whole range: a number can be as high as MAX_NUMBER.
+    for number, following in zip(present, present[1:]):
+        if following == number + 2:
+            missing.append(f"version {number + 1} is missing")
+        elif following > number + 2:
+            missing.append(f"versions {number + 1} to {following - 1} are missing")
+    return missing
+
+
+# -- import -------------------------------------------------------------------------------------
+
+
+class ImportConflict(Conflict):
+    """An import that was refused as a whole; problems names every conflict and gap."""
+
+    def __init__(self, problems: list[str]) -> None:
+        self.problems = problems
+        super().__init__(f"nothing was imported: {'; '.join(problems)}")
+
+
+def plan_import(
+    stored: Mapping[Property, Mapping[int, str]], versions: Iterable[PromptSetVersion]
+) -> tuple[list[PromptSetVersion], list[ImportResult]]:
+    """What importing versions into the stored texts (by Property and number) does: the versions
+    to add, and the result for each Property given, both in Property order. A version stored
+    with the same text is skipped. ImportConflict when one is stored with another text, or when
+    a Property's numbers would have a gap. The versions are as read_history_zip gives them:
+    valid, and no number twice for a Property."""
+    incoming: dict[Property, dict[int, PromptSetVersion]] = {prop: {} for prop in Property}
+    for version in versions:
+        incoming[version.property][version.number] = version
+    to_add: list[PromptSetVersion] = []
+    results: list[ImportResult] = []
+    problems: list[str] = []
+    for prop, found in incoming.items():
+        if not found:
+            continue
+        texts = stored.get(prop, {})
+        problems += [
+            f"{prop.value}: version {number} is stored with a different text"
+            for number in sorted(found.keys() & texts.keys())
+            if found[number].text != texts[number]
+        ]
+        numbers = found.keys() | texts.keys()
+        problems += [
+            f"{prop.value}: {gap}, both here and in the import" for gap in missing_versions(numbers)
+        ]
+        added = sorted(found.keys() - texts.keys())
+        to_add += [found[number] for number in added]
+        results.append(
+            ImportResult(
+                property=prop,
+                added=added,
+                skipped=len(found) - len(added),
+                latest=max(numbers),
+            )
+        )
+    if problems:
+        raise ImportConflict(problems)
+    return to_add, results
 
 
 # -- seeding ------------------------------------------------------------------------------------

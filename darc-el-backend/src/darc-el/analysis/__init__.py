@@ -50,6 +50,8 @@ from .neo4j_store import (
 from .operation import KIND, AnalysisWorkspace, run_payload, start
 from .prompt_sets import (
     FewShotExample,
+    ImportConflict,
+    ImportResult,
     PromptSet,
     PromptSetConflict,
     PromptSetNotFound,
@@ -106,6 +108,8 @@ __all__ = [
     "FewShotExample",
     "FindingOutcome",
     "FindingStatus",
+    "ImportConflict",
+    "ImportResult",
     "InMemoryAnalysisStore",
     "MethodBuilder",
     "MethodResult",

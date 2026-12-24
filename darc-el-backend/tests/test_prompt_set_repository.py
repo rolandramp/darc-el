@@ -9,9 +9,15 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import yaml
-from analysis.prompt_sets import SEED_NOTE, PromptSetConflict
-from analysis.prompt_store import Neo4jPromptSetRepository, reset_seeded
-from infra.errors import NotFound, ServiceUnavailable
+from analysis.prompt_archive import read_history_zip, write_history_zip
+from analysis.prompt_sets import (
+    SEED_NOTE,
+    PromptSetConflict,
+    PromptSetVersion,
+    parse_prompt_set,
+)
+from analysis.prompt_store import Neo4jPromptSetRepository, reset_seeded, version_to_node
+from infra.errors import Conflict, NotFound, ServiceUnavailable
 from infra.neo4j import Neo4jConnection
 from vocabulary import Property
 
@@ -29,6 +35,23 @@ CONFIG_PROMPTS = Path(__file__).resolve().parents[2] / "config" / "prompts"
 
 def text(**overrides) -> str:
     return yaml.safe_dump(prompt_set_data(**overrides), allow_unicode=True)
+
+
+def version(prop: Property, number: int, instructions: str | None = None) -> PromptSetVersion:
+    """A version as a History Zip brings it, dated and noted unlike anything saved here."""
+    content = text(
+        property=prop.value, instructions=instructions or f"Imported {number}.", examples=[]
+    )
+    prompt_set = parse_prompt_set(content, prop)
+    return PromptSetVersion(
+        property=prop,
+        number=number,
+        text=content,
+        fingerprint=prompt_set.fingerprint(),
+        created_at=f"2026-01-{number:02d}T08:00:00+00:00",
+        note=f"note {number}",
+        prompt_set=prompt_set,
+    )
 
 
 class RepositoryContract:
@@ -199,6 +222,126 @@ class RepositoryContract:
             self.repository.save_many(texts)
         self.assertEqual(self.repository.list_latest(), [])
 
+    def test_all_versions_are_listed_by_property_then_number(self):
+        self.repository.save(STABILITY, version(STABILITY, 1).text)
+        for number in (1, 2):
+            self.repository.save(OVERPOTENTIAL, version(OVERPOTENTIAL, number).text)
+
+        listed = [(v.property, v.number) for v in self.repository.all_versions()]
+
+        self.assertEqual(listed, [(OVERPOTENTIAL, 1), (OVERPOTENTIAL, 2), (STABILITY, 1)])
+
+    def test_reading_all_versions_seeds_first(self):
+        repository = self.seeded_repository(self.seed_folder(overpotential=text(version=2)))
+        self.assertEqual([v.number for v in repository.all_versions()], [2])
+
+    def test_an_import_adds_missing_versions_with_their_number_date_and_note(self):
+        history = [version(OVERPOTENTIAL, 1), version(STABILITY, 2), version(STABILITY, 3)]
+
+        results = self.repository.import_versions(reversed(history))
+
+        self.assertEqual(self.repository.all_versions(), history)
+        self.assertEqual(
+            [r.model_dump() for r in results],
+            [
+                {"property": OVERPOTENTIAL, "added": [1], "skipped": 0, "latest": 1},
+                {"property": STABILITY, "added": [2, 3], "skipped": 0, "latest": 3},
+            ],
+        )
+
+    def test_an_import_skips_a_version_with_the_same_text_and_keeps_its_date_and_note(self):
+        stored = self.repository.save(OVERPOTENTIAL, version(OVERPOTENTIAL, 1).text, note="mine")
+
+        [result] = self.repository.import_versions(
+            [version(OVERPOTENTIAL, 1), version(OVERPOTENTIAL, 2)]
+        )
+
+        self.assertEqual((result.added, result.skipped, result.latest), ([2], 1, 2))
+        self.assertEqual(self.repository.get(OVERPOTENTIAL, 1), stored.version)
+
+    def test_an_import_leaves_versions_it_does_not_hold_alone(self):
+        history = [version(STABILITY, 1), version(OVERPOTENTIAL, 1), version(OVERPOTENTIAL, 2)]
+        self.repository.import_versions(history)
+
+        [result] = self.repository.import_versions([version(OVERPOTENTIAL, 1)])
+
+        self.assertEqual((result.added, result.skipped, result.latest), ([], 1, 2))
+        self.assertEqual(len(self.repository.all_versions()), 3)
+
+    def test_an_older_version_leaves_the_live_one_and_a_newer_one_becomes_live(self):
+        self.repository.import_versions([version(OVERPOTENTIAL, 3)])
+
+        [older] = self.repository.import_versions([version(OVERPOTENTIAL, 2)])
+        self.assertEqual(self.repository.latest(OVERPOTENTIAL), version(OVERPOTENTIAL, 3))
+        [newer] = self.repository.import_versions([version(OVERPOTENTIAL, 4)])
+        self.assertEqual(self.repository.latest(OVERPOTENTIAL), version(OVERPOTENTIAL, 4))
+
+        self.assertEqual((older.latest, newer.latest), (3, 4))
+        saved = self.repository.save(OVERPOTENTIAL, text()).version
+        self.assertEqual(saved.number, 5)
+
+    def test_importing_the_same_zip_twice_changes_nothing_the_second_time(self):
+        content = write_history_zip([version(OVERPOTENTIAL, 1), version(STABILITY, 2)])
+        self.repository.import_versions(read_history_zip(content))
+        before = self.repository.all_versions()
+
+        results = self.repository.import_versions(read_history_zip(content))
+
+        self.assertEqual([(r.added, r.skipped) for r in results], [([], 1), ([], 1)])
+        self.assertEqual(self.repository.all_versions(), before)
+        self.assertEqual(write_history_zip(before), content)
+
+    def test_one_conflict_or_gap_imports_nothing_and_all_of_them_are_reported(self):
+        self.repository.import_versions(
+            [version(OVERPOTENTIAL, 1), version(OVERPOTENTIAL, 2), version(STABILITY, 1)]
+        )
+        before = self.repository.all_versions()
+
+        with self.assertRaises(Conflict) as caught:
+            self.repository.import_versions(
+                [
+                    version(Property.ACTIVATION_ENERGY, 1),  # would be fine on its own
+                    version(OVERPOTENTIAL, 1, "Another text."),
+                    version(OVERPOTENTIAL, 2, "Another text, too."),
+                    version(OVERPOTENTIAL, 3),
+                    version(STABILITY, 5),
+                ]
+            )
+
+        self.assertEqual(self.repository.all_versions(), before)
+        self.assertEqual(len(caught.exception.problems), 3)
+        for problem, named in zip(
+            caught.exception.problems,
+            (
+                "overpotential: version 1 ",
+                "overpotential: version 2 ",
+                "stability: versions 2 to 4 ",
+            ),
+        ):
+            self.assertIn(named, problem)
+            self.assertIn(problem, str(caught.exception))
+
+    def test_an_import_below_the_stored_versions_may_not_leave_a_gap(self):
+        self.repository.import_versions([version(OVERPOTENTIAL, 4)])
+        with self.assertRaises(Conflict):
+            self.repository.import_versions([version(OVERPOTENTIAL, 2)])
+        self.assertEqual([v.number for v in self.repository.all_versions()], [4])
+
+    def test_an_import_into_an_empty_database_does_not_seed_first(self):
+        folder = self.seed_folder(
+            overpotential=text(version=2), stability=text(property="stability", examples=[])
+        )
+        repository = self.seeded_repository(folder)
+
+        repository.import_versions([version(OVERPOTENTIAL, 2)])
+
+        # Its own text for version 2 is no conflict, and only the other Property is seeded.
+        self.assertEqual(repository.history(OVERPOTENTIAL), [version(OVERPOTENTIAL, 2)])
+        self.assertEqual(repository.latest(STABILITY).note, SEED_NOTE)
+
+    def test_an_import_of_no_versions_does_nothing(self):
+        self.assertEqual(self.repository.import_versions([]), [])
+
 
 class InMemoryRepositoryTest(RepositoryContract, unittest.TestCase):
     def setUp(self):
@@ -220,6 +363,8 @@ class UnreachableNeo4jTest(unittest.TestCase):
             lambda: repository.get(OVERPOTENTIAL, 1),
             lambda: repository.save(OVERPOTENTIAL, text()),
             lambda: repository.save_many({OVERPOTENTIAL: text()}),
+            repository.all_versions,
+            lambda: repository.import_versions([version(OVERPOTENTIAL, 1)]),
         )
         for call in calls:
             with self.subTest(call=call), self.assertRaises(ServiceUnavailable):
@@ -309,6 +454,74 @@ class Neo4jRepositoryTest(RepositoryContract, unittest.TestCase):
         numbers = sorted(result.version.number for result in results)
         self.assertEqual(numbers, list(range(2, 2 + len(repositories))))
         self.assertEqual(len(self.repository.history(OVERPOTENTIAL)), 1 + len(repositories))
+
+    def test_imports_and_saves_at_the_same_time_leave_no_gap_and_no_double_number(self):
+        self.repository.import_versions([version(OVERPOTENTIAL, 1)])
+        imported = [version(OVERPOTENTIAL, 1), version(OVERPOTENTIAL, 2)]
+        repositories = [self.new_repository() for _ in range(8)]
+
+        def write(index):
+            if index % 2:
+                edit = text(instructions=f"Edit {index}.")
+                return repositories[index].save(OVERPOTENTIAL, edit).version.number
+            try:
+                return repositories[index].import_versions(imported)[0].added
+            except Conflict:  # a save took number 2 first
+                return []
+
+        with ThreadPoolExecutor(len(repositories)) as pool:
+            results = list(pool.map(write, range(len(repositories))))
+
+        saved = [result for result in results if isinstance(result, int)]
+        added = [number for result in results if isinstance(result, list) for number in result]
+        self.assertEqual(len(saved), 4)
+        self.assertEqual(sorted([1, *saved, *added]), list(range(1, 2 + len(saved) + len(added))))
+        numbers = [v.number for v in self.repository.all_versions()]
+        self.assertEqual(numbers, sorted([1, *saved, *added]))
+
+    def test_an_import_waits_for_a_save_that_is_not_finished(self):
+        self.repository.import_versions([version(OVERPOTENTIAL, 1)])
+        importer = self.new_repository()
+        importer.import_versions([])  # connected, so that only the lock can hold it up
+        with ThreadPoolExecutor(1) as pool, self.repository._session() as session:
+            with session.begin_transaction() as tx:
+                tx.run(
+                    "MATCH (s:PromptSet {property: 'overpotential'}) SET s.held = true"
+                ).consume()
+                pending = pool.submit(importer.import_versions, [version(OVERPOTENTIAL, 3)])
+                with self.assertRaises(TimeoutError):
+                    pending.result(timeout=1)
+                node = version_to_node(version(OVERPOTENTIAL, 2))
+                tx.run(
+                    "MATCH (s:PromptSet {property: 'overpotential'}) REMOVE s.held "
+                    "CREATE (s)-[:HAS_VERSION]->(v:PromptSetVersion) SET v = $node",
+                    node=node,
+                ).consume()
+                tx.commit()
+            # It reads version 2 only after the wait, or version 3 would leave a gap.
+            self.assertEqual(pending.result(timeout=30)[0].added, [3])
+
+    def test_a_refused_import_leaves_no_empty_prompt_set_behind(self):
+        self.repository.import_versions([version(STABILITY, 1)])
+        with self.assertRaises(Conflict):
+            self.repository.import_versions([version(OVERPOTENTIAL, 1), version(STABILITY, 3)])
+        rows = self.cypher("MATCH (s:PromptSet) RETURN s.property AS property")
+        self.assertEqual(rows, [{"property": "stability"}])
+
+    def test_an_import_leaves_the_links_of_analysis_runs_alone(self):
+        self.repository.import_versions([version(OVERPOTENTIAL, 2)])
+        self.cypher(
+            "MATCH (v:PromptSetVersion) "
+            "CREATE (:AnalysisRun {id: 'run'})-[:USED_PROMPT {property: v.property}]->(v)"
+        )
+
+        self.repository.import_versions([version(OVERPOTENTIAL, n) for n in (1, 2, 3)])
+
+        rows = self.cypher(
+            "MATCH (r:AnalysisRun)-[u:USED_PROMPT]->(v:PromptSetVersion) "
+            "RETURN r.id AS run, u.property AS property, v.number AS number"
+        )
+        self.assertEqual(rows, [{"run": "run", "property": "overpotential", "number": 2}])
 
     def test_the_schema_refuses_a_second_version_with_the_same_number(self):
         self.repository.save(OVERPOTENTIAL, text())

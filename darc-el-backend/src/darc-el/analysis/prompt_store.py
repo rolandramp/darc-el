@@ -2,19 +2,19 @@
 
 (:PromptSet {property})-[:HAS_VERSION]->(:PromptSetVersion {property, number, text, ...})
 
-Versions are immutable and numbered per Property without gaps. A save takes a write lock on
-its Property's PromptSet node before it reads the latest number, so concurrent saves queue up;
+Versions are immutable and numbered per Property without gaps. A save or an import takes a
+write lock on its Property's PromptSet node before it reads what is stored, so they queue up;
 the (property, number) uniqueness constraint (infra.neo4j.CONSTRAINTS) is the backstop.
 
-Seeding is lazy: the first call in a process imports, for every Property without a version,
+Seeding is lazy: the first call in a process seeds every Property without a version from
 its file in the seed folder (config/prompts, in the image through `COPY config`). It never
 runs at startup, so the backend starts with Neo4j down; after that the files are not read
-again for a Property that has a version.
+again for a Property that has a version. An import does not count as such a call.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -24,6 +24,7 @@ from infra.neo4j import Neo4jConnection
 from vocabulary import Property
 
 from .prompt_sets import (
+    ImportResult,
     PromptSet,
     PromptSetNotFound,
     PromptSetVersion,
@@ -31,6 +32,7 @@ from .prompt_sets import (
     check_base_version,
     new_version,
     parse_prompt_set,
+    plan_import,
     prepare_save,
     read_seed,
 )
@@ -68,14 +70,22 @@ def node_to_version(node: dict[str, Any]) -> PromptSetVersion:
     )
 
 
-_LOCK_AND_READ_LATEST = """
+_LOCK = """
 MERGE (s:PromptSet {property: $property})
 SET s._lock = true
 REMOVE s._lock
 WITH s
+"""
+
+_LOCK_AND_READ_LATEST = f"""{_LOCK}
 OPTIONAL MATCH (s)-[:HAS_VERSION]->(v:PromptSetVersion)
 WITH v ORDER BY v.number DESC LIMIT 1
 RETURN properties(v) AS latest
+"""
+
+_LOCK_AND_READ_TEXTS = f"""{_LOCK}
+MATCH (s)-[:HAS_VERSION]->(v:PromptSetVersion)
+RETURN v.number AS number, v.text AS text
 """
 
 _CREATE_VERSION = """
@@ -87,11 +97,7 @@ SET v = $node
 
 # MERGE under the PromptSet.property constraint and the write lock make concurrent seeders,
 # in any process, create the first version once; a Property with a version is left alone.
-_SEED_VERSION = """
-MERGE (s:PromptSet {property: $node.property})
-SET s._lock = true
-REMOVE s._lock
-WITH s
+_SEED_VERSION = f"""{_LOCK}
 WHERE NOT (s)-[:HAS_VERSION]->(:PromptSetVersion)
 CREATE (s)-[:HAS_VERSION]->(v:PromptSetVersion)
 SET v = $node
@@ -172,7 +178,9 @@ class Neo4jPromptSetRepository:
                 if seed is not None:
                     node = version_to_node(seed)
                     session.execute_write(
-                        lambda tx, node=node: tx.run(_SEED_VERSION, node=node).consume()
+                        lambda tx, node=node: tx.run(
+                            _SEED_VERSION, property=node["property"], node=node
+                        ).consume()
                     )
         _seeded.add(key)
 
@@ -205,6 +213,18 @@ class Neo4jPromptSetRepository:
             property=prop.value,
         )
         return [node_to_version(row["v"]) for row in rows]
+
+    def all_versions(self) -> list[PromptSetVersion]:
+        rows = self._read(
+            "MATCH (v:PromptSetVersion) RETURN v.property AS property, properties(v) AS v "
+            "ORDER BY v.number"
+        )
+        return [
+            node_to_version(row["v"])
+            for prop in Property
+            for row in rows
+            if row["property"] == prop.value
+        ]
 
     def get(self, prop: Property, number: int) -> PromptSetVersion:
         rows = self._read(
@@ -246,6 +266,28 @@ class Neo4jPromptSetRepository:
                 _write_version(tx, prop, text, prompt_set, note, None)
                 for prop, (text, prompt_set) in prepared.items()
             ]
+
+        with self._reachable(), self._session() as session:
+            return session.execute_write(write)
+
+    def import_versions(self, versions: Iterable[PromptSetVersion]) -> list[ImportResult]:
+        versions = list(versions)
+        given = {version.property for version in versions}
+
+        def write(tx: Any) -> list[ImportResult]:
+            # Every Property is locked, in Property order, before anything is compared.
+            stored = {
+                prop: {
+                    row["number"]: row["text"]
+                    for row in tx.run(_LOCK_AND_READ_TEXTS, property=prop.value)
+                }
+                for prop in Property
+                if prop in given
+            }
+            to_add, results = plan_import(stored, versions)
+            for version in to_add:
+                tx.run(_CREATE_VERSION, node=version_to_node(version)).consume()
+            return results
 
         with self._reachable(), self._session() as session:
             return session.execute_write(write)
