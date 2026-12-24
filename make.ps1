@@ -120,8 +120,18 @@ Available targets:
   .\make.ps1 test-stack-up - Throwaway Neo4j + backend + UI (:18000, :18081) for checks by hand
   .\make.ps1 test-stack-down - Stop the throwaway stack and delete its data
   .\make.ps1 clean         - Remove build artifacts and caches (dist, egg-info, __pycache__, ruff/pytest/mypy caches)
-  .\make.ps1 release       - Set version (-Version x.y.z), commit, tag and push the release
+  .\make.ps1 release       - Set version (-version x.y.z), commit, tag and push the release
 "@
+}
+
+function Get-BashPath {
+    # On Windows a plain 'bash' is usually WSL's, whose git doesn't share the
+    # Windows git config and credentials. Use the one shipped with Git for Windows.
+    if ($env:OS -ne 'Windows_NT') { return 'bash' }
+    $execPath = & git --exec-path   # <Git>/mingw64/libexec/git-core
+    $bash = [IO.Path]::GetFullPath((Join-Path $execPath '../../../bin/bash.exe'))
+    if (-not (Test-Path -LiteralPath $bash)) { throw "Git Bash not found at $bash" }
+    return $bash
 }
 
 function Invoke-Clean {
@@ -208,7 +218,7 @@ $targets = [ordered]@{
     'clean'         = { Invoke-Clean }
     'release'       = {
         if (-not $Version) { throw 'Missing version: .\make.ps1 release -Version x.y.z' }
-        Invoke-Native 'bash' @('perform_release.sh', $Version)
+        Invoke-Native (Get-BashPath) @('perform_release.sh', $Version)
     }
 }
 
