@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from typing import Any, Literal, TypeGuard
+from typing import Annotated, Any, Literal, TypeGuard
 
 from indexing import CHUNKING_FIELD
 from infra.llm import ReasoningEffort
@@ -308,6 +308,14 @@ NULLABLE_PARAMETERS = (
 )
 
 
+# The Prompt Set Version numbers chosen in a run or pipeline request.
+PromptNumbers = dict[Property, Annotated[int, Field(ge=1)]]
+PROMPT_NUMBERS_FIELD = (
+    'Prompt Set Version number per Property, for example {"stability": 2}; a Property that is '
+    "left out uses its latest version."
+)
+
+
 class AnalysisRunRequest(BaseModel):
     method: AnalysisMethod = AnalysisMethod.PROMPTED
     rendition: Rendition = Rendition.OCR
@@ -376,6 +384,7 @@ class AnalysisRunRequest(BaseModel):
         default=None, description=f"{CHUNKING_FIELD} The Prompted Method ignores it."
     )
     keyword_search: bool = Field(default=False, description=KEYWORD_SEARCH_FIELD)
+    prompt_numbers: PromptNumbers = Field(default_factory=dict, description=PROMPT_NUMBERS_FIELD)
 
     def nullable_overrides(self) -> dict[str, Any]:
         """The overrides of NULLABLE_PARAMETERS given: a field present as null is an override

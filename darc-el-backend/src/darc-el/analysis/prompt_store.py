@@ -40,6 +40,9 @@ from .prompt_sets import (
 # Where the image keeps the History Zip that seeds a fresh database (COPY config).
 SEED_ZIP = Path("/app/config/prompts/prompt-sets.zip")
 
+# The largest integer Neo4j can hold; its driver raises OverflowError for a larger parameter.
+_MAX_INTEGER = 2**63 - 1
+
 # (database, seed zip) pairs already seeded by this process, like infra.neo4j's schema.
 _seeded: set[tuple[str, str]] = set()
 
@@ -229,6 +232,8 @@ class Neo4jPromptSetRepository:
         ]
 
     def get(self, prop: Property, number: int) -> PromptSetVersion:
+        if number > _MAX_INTEGER:
+            raise PromptSetNotFound(prop, number)
         rows = self._read(
             "MATCH (v:PromptSetVersion {property: $property, number: $number}) "
             "RETURN properties(v) AS v",

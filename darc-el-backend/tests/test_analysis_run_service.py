@@ -288,6 +288,55 @@ class AnalysisRunServiceTest(RunFixture):
         )
         self.assertEqual(self.store.get_run(run.id).prompt_numbers, run.prompt_numbers)
 
+    def test_a_run_uses_records_and_links_the_chosen_version_and_the_latest_of_the_others(self):
+        chosen = self.prompt_sets.latest(Property.STABILITY)
+        save_stricter(self.prompt_sets, Property.STABILITY)
+        overpotential = save_stricter(self.prompt_sets, Property.OVERPOTENTIAL)
+
+        run = self.service().run(
+            AnalysisRunRequest(
+                properties=[Property.OVERPOTENTIAL, Property.STABILITY],
+                dois=[B],
+                prompt_numbers={"stability": chosen.number},
+            )
+        )
+
+        self.assertEqual(
+            run.prompt_versions,
+            {Property.OVERPOTENTIAL: overpotential.tag, Property.STABILITY: chosen.tag},
+        )
+        self.assertEqual(
+            self.store.get_run(run.id).prompt_numbers,  # USED_PROMPT is made from it
+            {Property.OVERPOTENTIAL: overpotential.number, Property.STABILITY: chosen.number},
+        )
+        asked = [call["messages"][0]["content"] for call in self.client.calls]
+        self.assertEqual(["Be strict." in text for text in asked], [True, False])
+
+    def test_a_version_for_a_property_outside_the_run_is_refused(self):
+        request = AnalysisRunRequest(
+            properties=[Property.OVERPOTENTIAL],
+            prompt_numbers={"stability": self.prompt_sets.latest(Property.STABILITY).number},
+        )
+        with self.assertRaisesRegex(ValueError, "stability"):
+            self.service().plan(request)
+        self.assertEqual(self.store.list_runs(), [])
+
+    def test_an_unknown_version_is_refused(self):
+        request = AnalysisRunRequest(prompt_numbers={"stability": 99})
+        with self.assertRaisesRegex(PromptSetNotFound, "no version 99 of the stability"):
+            self.service().plan(request)
+        self.assertEqual(self.store.list_runs(), [])
+
+    def test_switching_back_to_an_older_version_reuses_its_findings(self):
+        older = self.prompt_sets.latest(Property.STABILITY).number
+        latest = AnalysisRunRequest(properties=[Property.STABILITY])
+        self.service().run(latest)
+        save_stricter(self.prompt_sets, Property.STABILITY)
+        self.assertEqual(self.service().run(latest).summary()["analysed"], 2)
+
+        back = latest.model_copy(update={"prompt_numbers": {Property.STABILITY: older}})
+        self.assertEqual(self.service().run(back).summary()["reused"], 2)
+
     def test_a_save_during_a_run_does_not_change_the_prompt_set_it_uses(self):
         service = self.service()
         run, prompt_sets, asker = service.plan(

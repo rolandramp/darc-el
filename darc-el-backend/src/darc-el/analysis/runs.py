@@ -25,12 +25,13 @@ from .models import (
     AnalysisRun,
     AnalysisRunRequest,
     FindingOutcome,
+    PromptNumbers,
     RunScope,
     StoredFinding,
     finding_key,
     parameters_recorded,
 )
-from .prompt_sets import PromptSet, PromptSetRepository
+from .prompt_sets import PromptSet, PromptSetRepository, PromptSetVersion
 from .prompted import PromptedMethod
 from .retrieval import RetrievalMethod
 from .store import AnalysisStore
@@ -117,16 +118,31 @@ class AnalysisRunService:
         """The DOIs of the Documents that have a Markdown Rendition of this kind."""
         return set(self.renditions.available(rendition))
 
+    def chosen_versions(
+        self, properties: list[Property], numbers: PromptNumbers
+    ) -> dict[Property, PromptSetVersion]:
+        """The Prompt Set Versions chosen by number. ValueError for a Property that is not among
+        `properties`, PromptSetNotFound for a number that does not exist."""
+        outside = [prop.value for prop in numbers if prop not in properties]
+        if outside:
+            raise ValueError(
+                f"prompt_numbers names {', '.join(outside)}, but the request covers only "
+                f"{', '.join(prop.value for prop in properties)}"
+            )
+        return {prop: self.prompt_sets.get(prop, number) for prop, number in numbers.items()}
+
     def plan(
         self, request: AnalysisRunRequest
     ) -> tuple[AnalysisRun, dict[Property, PromptSet], PropertyAsker]:
         """Resolve Documents, Prompt Set versions and model; raises ValueError if nothing to do.
 
-        Each Property uses the version of its Prompt Set that is the latest now; a save while
-        the run executes does not change it. PromptSetNotFound for a Property without one."""
+        Each Property uses the version chosen in `prompt_numbers`, or else the one that is the
+        latest now; a save while the run executes does not change it. PromptSetNotFound for a
+        Property without a Prompt Set or without the chosen version."""
         chunk_version = self.methods.version(request.method, request.chunking)
         properties = list(dict.fromkeys(request.properties))
-        versions = {prop: self.prompt_sets.latest(prop) for prop in properties}
+        chosen = self.chosen_versions(properties, request.prompt_numbers)
+        versions = {prop: chosen.get(prop) or self.prompt_sets.latest(prop) for prop in properties}
         prompt_sets = {prop: version.prompt_set for prop, version in versions.items()}
         scope = self._scope(request)
         dois = self._documents(request, scope)

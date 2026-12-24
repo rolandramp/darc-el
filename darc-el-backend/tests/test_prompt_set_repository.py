@@ -259,6 +259,11 @@ class RepositoryContract:
             ],
         )
 
+    def test_a_number_too_large_for_the_database_is_not_found(self):
+        self.repository.save(OVERPOTENTIAL, text())
+        with self.assertRaisesRegex(NotFound, f"no version {2**63} of the overpotential"):
+            self.repository.get(OVERPOTENTIAL, 2**63)
+
     def test_an_import_skips_a_version_with_the_same_text_and_keeps_its_date_and_note(self):
         stored = self.repository.save(OVERPOTENTIAL, version(OVERPOTENTIAL, 1).text, note="mine")
 

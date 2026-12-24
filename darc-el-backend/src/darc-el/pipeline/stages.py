@@ -17,10 +17,12 @@ from typing import Any, Literal
 from analysis import (
     KEYWORD_SEARCH_FIELD,
     NULLABLE_PARAMETERS,
+    PROMPT_NUMBERS_FIELD,
     AnalysisRun,
     AnalysisRunRequest,
     AnalysisRunService,
     FindingOutcome,
+    PromptNumbers,
     RunScope,
 )
 from benchmark import BenchmarkReport, BenchmarkService, NoGroundTruthInScope
@@ -109,6 +111,7 @@ class PipelineRequest(BaseModel):
         description=f"{CHUNKING_FIELD} Used by Indexing and the Retrieval Method only.",
     )
     keyword_search: bool = Field(default=False, description=KEYWORD_SEARCH_FIELD)
+    prompt_numbers: PromptNumbers = Field(default_factory=dict, description=PROMPT_NUMBERS_FIELD)
     overwrite_extraction: bool = False
     overwrite_index: bool = False
     overwrite_findings: bool = Field(
@@ -198,9 +201,11 @@ class Pipeline:
 
     def check(self, request: PipelineRequest) -> None:
         """NotConfigured when an Analysis Method of the request is not set up, ValueError when
-        the Retrieval Method is asked for with an unknown Chunk version."""
+        the Retrieval Method is asked for with an unknown Chunk version. A chosen Prompt Set
+        Version that cannot be used is refused as when a run is planned."""
         for method in request.methods:
             self.analysis_runs.check(method, request.chunking)
+        self.analysis_runs.chosen_versions(request.properties, request.prompt_numbers)
 
     def run_scope(self, request: PipelineRequest) -> RunScope:
         """The scope the pipeline's Analysis Runs record."""
@@ -380,6 +385,7 @@ class Pipeline:
                     overwrite=request.overwrite_findings,
                     chunking=request.chunking,
                     keyword_search=request.keyword_search,
+                    prompt_numbers=request.prompt_numbers,
                     **overrides,
                 )
                 run, prompt_sets, asker = self.analysis_runs.plan(run_request)

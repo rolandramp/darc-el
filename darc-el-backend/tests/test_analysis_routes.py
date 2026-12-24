@@ -119,6 +119,23 @@ class AnalysisRouteTest(RunFixture):
         self.assertEqual(response.status_code, 404, response.text)
         self.assertFalse(main.app.state.operations.busy())
 
+    def test_a_chosen_prompt_set_version_that_cannot_be_used_is_refused(self):
+        for numbers, status_code, detail in (
+            ({"stability": 99}, 404, "no version 99 of the stability Prompt Set"),
+            ({"overpotential": 2}, 400, "prompt_numbers names overpotential"),
+            ({"stability": 0}, 422, "greater than or equal to 1"),
+            ({"activity": 2}, 422, "activation_energy"),
+        ):
+            with self.subTest(numbers):
+                response = self.http.post(
+                    "/analysis/runs",
+                    json={"properties": ["stability"], "prompt_numbers": numbers},
+                )
+                self.assertEqual(response.status_code, status_code, response.text)
+                self.assertIn(detail, response.text)
+                self.assertFalse(main.app.state.operations.busy())
+                self.assertEqual(self.store.list_runs(), [])
+
     def test_neo4j_down_is_503_and_starts_nothing(self):
         self.prompt_sets = Neo4jPromptSetRepository(
             Neo4jConnection(uri="bolt://127.0.0.1:1", password="unused")

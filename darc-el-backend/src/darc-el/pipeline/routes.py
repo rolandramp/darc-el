@@ -24,9 +24,10 @@ router = APIRouter()
     ),
     responses={
         400: {
-            "description": "No Documents with a PDF, invalid Prompt Set or unknown Chunk version."
+            "description": "No Documents with a PDF, invalid Prompt Set, unknown Chunk version, "
+            "or a `prompt_numbers` Property that is not in the request."
         },
-        404: {"description": "The PDF source folder or a Prompt Set file is missing."},
+        404: {"description": "The PDF source folder or a Prompt Set Version asked for is missing."},
         409: {
             "description": "A pipeline, an Analysis Run, Text Extraction or Indexing is running."
         },

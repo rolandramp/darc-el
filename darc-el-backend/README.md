@@ -102,6 +102,7 @@ Property Analysis (see [Property Analysis](#property-analysis)):
 - `POST /analysis/trial` runs a Prompt Set Version on one Document (Prompt Trial; nothing
   stored): the one numbered `version`, or the latest when `version` is left out.
 - `POST /analysis/runs`, `GET /analysis/status`, `POST /analysis/runs/cancel` run an Analysis Run in the background.
+  `prompt_numbers` picks the Prompt Set Version per Property (see [Prompt Sets](#prompt-sets)).
 - `GET /analysis/runs`, `GET /analysis/runs/{id}`, `GET /analysis/runs/{id}/findings`, `GET /analysis/runs/{id}/findings.csv` read stored runs and Property Findings.
   Every run (also in `GET /analysis/status`) carries `langfuse_session_url` and every Finding in
   `findings` carries `langfuse_trace_url`, `null` without a link (see
@@ -891,7 +892,8 @@ more targets overall and 1 or 2 fewer for Economic Viability.
 
 Each Property has one Prompt Set, written as YAML and stored in Neo4j as a history of
 immutable **Prompt Set Versions** (see [Neo4j schema](#neo4j-schema)). The latest version is
-the live one: runs and Prompt Trials use it. A Prompt Set looks like this:
+the live one: runs and Prompt Trials use it unless an older one is chosen. A Prompt Set looks
+like this:
 
 ```yaml
 property: stability
@@ -936,6 +938,15 @@ Findings instead of reusing stored ones (a comment-only edit makes a new number 
 the fingerprint). A save carries the `base_version` it was loaded from and gets 409 when a
 newer version exists. Restoring (`POST /prompt-sets/{prop}/versions/{number}/restore`) copies
 an old version's text into a new version; versions are never deleted.
+
+**Choosing a version for a run.** `POST /analysis/runs` and `POST /pipeline` take an optional
+`prompt_numbers`, for example `{"stability": 2}`, the CLI's `run` and `pipeline`
+`--prompt-versions stability=2,overpotential=3`. A Property that is left out uses its latest
+version. The pipeline passes the choice to every run it starts. A number that does not exist (404)
+and a Property that is not part of the request (400) are refused before any work starts, for the
+pipeline before Text Extraction; the CLI exits with code 2. The version is part of a Finding's
+key, so going back to an older one reuses the Findings stored for it. To compare versions, start
+one run per version.
 
 **Seeding.** The first time the Prompt Sets are used, every Property without a version gets its
 whole history from `config/prompts/prompt-sets.zip`, a History Zip (see below). This never
@@ -1040,6 +1051,10 @@ python src/analyze_cli.py index --rendition ocr --chunking <name> --embed-base-u
 python src/analyze_cli.py run --method retrieval --rendition ocr --keyword-search \
   --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
 
+# run and pipeline can use older Prompt Set Versions (default: the latest of each Property)
+python src/analyze_cli.py run --prompt-versions stability=2,overpotential=3 \
+  --llm-base-url http://localhost:1235
+
 # score the newest completed run per method x Rendition x model x Model Parameters
 # (temperature, max_tokens, top_p, reasoning_effort, seed, presence_penalty, top_k, use_json_schema)
 # x settings (e.g. the Chunk version's values)
@@ -1143,6 +1158,9 @@ curl localhost:8000/pipeline/status        # stage, progress, run ids, finally t
 
 curl -X POST localhost:8000/analysis/runs -H 'Content-Type: application/json' \
   -d '{"method": "retrieval", "rendition": "ocr", "properties": ["overpotential"]}'
+# with version 2 of the Overpotential Prompt Set
+curl -X POST localhost:8000/analysis/runs -H 'Content-Type: application/json' \
+  -d '{"properties": ["overpotential"], "prompt_numbers": {"overpotential": 2}}'
 curl localhost:8000/analysis/status
 curl localhost:8000/analysis/runs/<id>/findings.csv
 

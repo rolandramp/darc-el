@@ -408,12 +408,16 @@ async def upload_prompt_set(
         "`request_timeout` are set only in the registry. `chunking` names the Chunk version the "
         "Retrieval Method searches, indexing Documents that have no Chunks of it yet. "
         "`keyword_search` makes it rank the Chunks by keyword as well. "
+        "`prompt_numbers` picks an older Prompt Set Version per Property. "
         "Poll GET /analysis/status for progress."
     ),
     response_description="The planned run.",
     responses={
-        400: {"description": "No Documents, invalid Prompt Set or unknown Chunk version."},
-        404: {"description": "A Property has no Prompt Set."},
+        400: {
+            "description": "No Documents, invalid Prompt Set, unknown Chunk version, or a "
+            "`prompt_numbers` Property that is not in the request."
+        },
+        404: {"description": "A Property has no Prompt Set, or not the version asked for."},
         409: {"description": "An Analysis Run or another job is running."},
         502: {
             "description": "Neo4j or the chat model could not be set up, or the retrieval "

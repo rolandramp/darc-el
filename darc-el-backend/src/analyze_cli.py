@@ -14,6 +14,7 @@ Examples (from darc-el-backend/, with the gpu compose profile up):
         --embed-base-url http://localhost:8201
     python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \\
         --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
+    python src/analyze_cli.py run --prompt-versions stability=2 --llm-base-url http://localhost:1235
     python src/analyze_cli.py prompts-export --file ../backup/prompts.zip
     python src/analyze_cli.py prompts-import --file ../backup/prompts.zip
 """
@@ -23,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -100,6 +102,56 @@ def _add_keyword_search_option(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _prompt_versions(value: str) -> dict[str, int]:
+    """The numbers of --prompt-versions by Property name; an empty value chooses none."""
+    from vocabulary import Property
+
+    numbers: dict[str, int] = {}
+    for item in _split(value):
+        name, _, number = (part.strip() for part in item.partition("="))
+        if name not in {p.value for p in Property}:
+            problem = f"{name!r} is not a Property ({', '.join(p.value for p in Property)})"
+        # At most 100 digits: int() refuses thousands of them.
+        elif not re.fullmatch("0*[1-9][0-9]{0,99}", number):
+            problem = f"{item!r} has no valid version number"
+        elif name in numbers:
+            problem = f"{name} is given twice"
+        else:
+            numbers[name] = int(number)
+            continue
+        raise argparse.ArgumentTypeError(
+            f"{problem}; expected for example {PROMPT_VERSIONS_EXAMPLE}"
+        )
+    return numbers
+
+
+PROMPT_VERSIONS_EXAMPLE = "stability=2,overpotential=3"
+
+
+class _AddPromptVersions(argparse.Action):
+    """Merge a repeated --prompt-versions, instead of keeping only the last one."""
+
+    def __call__(self, parser, namespace, values, option_string=None) -> None:
+        chosen = getattr(namespace, self.dest)
+        if twice := ", ".join(name for name in values if name in chosen):
+            raise argparse.ArgumentError(
+                self, f"{twice} is given twice; expected for example {PROMPT_VERSIONS_EXAMPLE}"
+            )
+        setattr(namespace, self.dest, {**chosen, **values})
+
+
+def _add_prompt_versions_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--prompt-versions",
+        type=_prompt_versions,
+        action=_AddPromptVersions,
+        default={},
+        metavar="PROPERTY=NUMBER,...",
+        help=f"Prompt Set Version number per Property, e.g. {PROMPT_VERSIONS_EXAMPLE} "
+        "(default: the latest of each)",
+    )
+
+
 def _add_storage_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--neo4j-uri",
@@ -160,6 +212,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_storage_options(run)
     _add_chunking_option(run, PROMPTED_IGNORES_IT)
     _add_keyword_search_option(run)
+    _add_prompt_versions_option(run)
     run.add_argument(
         "--properties",
         default=",".join(p.value for p in Property),
@@ -271,6 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_storage_options(pipeline)
     _add_chunking_option(pipeline, PROMPTED_IGNORES_IT)
     _add_keyword_search_option(pipeline)
+    _add_prompt_versions_option(pipeline)
     pipeline.add_argument("--source", default=str(REPO_ROOT / "data"), help="Folder with the PDFs")
     pipeline.add_argument(
         "--renditions",
@@ -483,6 +537,7 @@ def cmd_run(args: argparse.Namespace, workspace) -> int:
     import analysis
     from analysis import AnalysisRunRequest
     from infra.background_operations import PrintingOperation
+    from infra.errors import NotFound
     from vocabulary import AnalysisMethod, Property, Rendition
 
     try:
@@ -495,11 +550,12 @@ def cmd_run(args: argparse.Namespace, workspace) -> int:
             overwrite=args.overwrite,
             chunking=args.chunking,
             keyword_search=args.keyword_search,
+            prompt_numbers=args.prompt_versions,
         )
         launch = analysis.start(request, retrieval=request.method is AnalysisMethod.RETRIEVAL)(
             workspace
         )
-    except (ValueError, FileNotFoundError) as exc:
+    except (ValueError, FileNotFoundError, NotFound) as exc:
         print(exc, file=sys.stderr)
         return 2
 
@@ -653,6 +709,7 @@ def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
     from analysis import findings_to_csv
     from benchmark import documents_to_csv, format_report, rows_to_csv
     from infra.background_operations import PrintingOperation
+    from infra.errors import NotFound
     from vocabulary import AnalysisMethod, Property, Rendition
 
     report = pipeline.new_report()
@@ -665,6 +722,7 @@ def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
             model=args.model,
             chunking=args.chunking,
             keyword_search=args.keyword_search,
+            prompt_numbers=args.prompt_versions,
             overwrite_extraction=args.overwrite_extraction,
             overwrite_index=args.overwrite_index,
             overwrite_findings=args.overwrite_findings,
@@ -673,7 +731,7 @@ def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
         launch = pipeline.start(
             request, retrieval=AnalysisMethod.RETRIEVAL in request.methods, report=report
         )(workspace)
-    except (ValueError, FileNotFoundError) as exc:
+    except (ValueError, FileNotFoundError, NotFound) as exc:
         print(exc, file=sys.stderr)
         return 2
     store = workspace.analysis_store()

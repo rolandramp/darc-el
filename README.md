@@ -195,7 +195,7 @@ all commands and endpoints, the Prompt Set format and the metrics are described 
 
 Prompt Sets live in Neo4j. Every save, upload or restore on the UI's Prompts page (or the
 `/prompt-sets` endpoints) adds a new, numbered version, and the latest version is the one
-runs use. `config/prompts/prompt-sets.zip` only seeds a fresh database: on first use, every
+runs use unless they are started with an older one. `config/prompts/prompt-sets.zip` only seeds a fresh database: on first use, every
 Property without a version gets its whole history from it. **Replacing that file does not change
 a running install.** Import it instead.
 
