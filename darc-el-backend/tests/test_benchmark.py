@@ -681,15 +681,15 @@ class FewShotSourcesTest(unittest.TestCase):
         self.save_run("unknown", None, "v1+abc")
         self.assertEqual(self.scored("unknown"), {"unknown": {A, B, C, X}})
 
-    def test_the_shipped_versions_keep_the_fingerprints_that_runs_recorded(self):
+    def test_the_shipped_versions_keep_the_tags_that_runs_recorded(self):
         prompt_sets = config_prompt_sets()
         self.assertEqual(
-            {prop: prompt_sets.get(prop, 2).prompt_set.fingerprint() for prop in Property},
+            {prop: prompt_sets.get(prop, 2).tag for prop in Property},
             {
-                Property.OVERPOTENTIAL: "260c01df3a09",
-                Property.ACTIVATION_ENERGY: "8e719df57b73",
-                Property.STABILITY: "aab21dbde766",
-                Property.ECONOMIC_VIABILITY: "8d279023c29c",
+                Property.OVERPOTENTIAL: "v2+260c01df3a09",
+                Property.ACTIVATION_ENERGY: "v2+8e719df57b73",
+                Property.STABILITY: "v2+aab21dbde766",
+                Property.ECONOMIC_VIABILITY: "v2+8d279023c29c",
             },
         )
 

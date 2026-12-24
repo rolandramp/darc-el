@@ -314,7 +314,6 @@ def _check_versions(
             # Not utf-8-sig: a byte order mark is part of the stored text.
             text = _decode(contents[name], "utf-8")
             prompt_set = parse_prompt_set(text, prop)
-            fingerprint = prompt_set.fingerprint()
         except ValueError as exc:
             problems[name].append(str(exc))
             refused_bytes += len(contents[name])
@@ -325,7 +324,6 @@ def _check_versions(
                     property=prop,
                     number=number,
                     text=text,
-                    fingerprint=fingerprint,
                     created_at=listed["created_at"],
                     note=listed["note"],
                     prompt_set=prompt_set,

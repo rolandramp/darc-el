@@ -38,7 +38,6 @@ def version(
         property=prop,
         number=number,
         text=text,
-        fingerprint=prompt_set.fingerprint(),
         created_at=created_at,
         note=note,
         prompt_set=prompt_set,

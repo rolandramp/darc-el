@@ -187,6 +187,9 @@ def parse_prompt_set(text: str, prop: Property | None = None, source: str = "") 
         prompt_set = PromptSet.model_validate(data)
     except ValidationError as exc:
         raise ValueError(f"{prefix}{_first_errors(exc)}") from exc
+    # Not every field refuses an escape that is not Unicode. This does (UnicodeEncodeError is a
+    # ValueError); a version stored with one would have no tag.
+    prompt_set.fingerprint()
     if prop is not None and prompt_set.property is not prop:
         raise ValueError(f"{prefix}declares property {prompt_set.property.value}")
     return prompt_set
@@ -220,10 +223,15 @@ class PromptSetVersion(BaseModel):
     property: Property
     number: int = Field(ge=1)
     text: str = Field(description="The YAML as stored: comments kept, final newline.")
-    fingerprint: str
     created_at: str
     note: str | None = None
     prompt_set: PromptSet
+
+    @property
+    def fingerprint(self) -> str:
+        """Calculated on every read, never taken from the stored node, so that it follows
+        today's ANSWER_FORMAT."""
+        return self.prompt_set.fingerprint()
 
     @property
     def tag(self) -> str:
@@ -353,7 +361,6 @@ def new_version(
         property=prop,
         number=number,
         text=text,
-        fingerprint=prompt_set.fingerprint(),
         created_at=datetime.now(timezone.utc).isoformat(),
         note=note,
         prompt_set=prompt_set,

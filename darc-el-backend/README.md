@@ -365,7 +365,7 @@ erDiagram
         string property "unique with number"
         int number "unique with property"
         string text
-        string fingerprint
+        string fingerprint "written, not read"
         string created_at
         string note
     }
@@ -509,7 +509,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | --- | --- | --- |
 | `property`, `number` | string, int | The Property and the version number. Unique together. |
 | `text` | string | The YAML exactly as saved, comments kept, newlines as `\n`, ending in a newline. |
-| `fingerprint` | string | Hash of the parsed Prompt Set and `ANSWER_FORMAT`. The tag is `v{number}+{fingerprint}`. |
+| `fingerprint` | string | *Written, not read.* The fingerprint on the day the version was stored, kept so that a backend up to 0.8.5 can still read it after a rollback. The one in the tag is calculated on every read ([Versions](#prompt-sets)). |
 | `created_at` | string (ISO time) | When the version was stored. |
 | `note` | string | Optional free text given on save, upload or restore. An imported or seeded version keeps the note it had in the zip. |
 
@@ -933,6 +933,8 @@ automatically per Property; identical text is a no-op (`created: false`). There 
 `version` key to raise: one in an older file is accepted and ignored. The tag is
 `v{number}+{fingerprint}`, where the fingerprint hashes the parsed content and
 `ANSWER_FORMAT` (`analysis/models.py`, the version of how prompts are put to the model).
+It is calculated whenever a version is read, so raising `ANSWER_FORMAT` changes the tag of every
+stored version, and the next run asks again; the tags recorded on runs and Findings stay.
 A run records the tag of every Property, so **any** change to the content gives new
 Findings instead of reusing stored ones (a comment-only edit makes a new number but keeps
 the fingerprint). A save carries the `base_version` it was loaded from and gets 409 when a

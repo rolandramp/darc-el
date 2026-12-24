@@ -9,8 +9,10 @@ import unittest
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 import yaml
+from analysis import ANSWER_FORMAT
 from analysis.prompt_archive import read_history_zip, write_history_zip
 from analysis.prompt_sets import (
     PromptSetConflict,
@@ -46,7 +48,6 @@ def version(prop: Property, number: int, instructions: str | None = None) -> Pro
         property=prop,
         number=number,
         text=content,
-        fingerprint=prompt_set.fingerprint(),
         created_at=f"2026-01-{number:02d}T08:00:00+00:00",
         note=f"note {number}",
         prompt_set=prompt_set,
@@ -181,6 +182,27 @@ class RepositoryContract:
         self.assertEqual(version.fingerprint, version.prompt_set.fingerprint())
         self.assertTrue(version.created_at)
 
+    def test_raising_the_answer_format_changes_the_tag_of_every_stored_version(self):
+        self.repository.import_versions([version(OVERPOTENTIAL, 1)])
+        self.repository.save(OVERPOTENTIAL, text())
+        reads = {
+            "all_versions": lambda: self.repository.all_versions(),
+            "history": lambda: self.repository.history(OVERPOTENTIAL)[::-1],
+            "get": lambda: [self.repository.get(OVERPOTENTIAL, n) for n in (1, 2)],
+            "latest": lambda: [self.repository.latest(OVERPOTENTIAL)],
+            "list_latest": lambda: self.repository.list_latest(),
+            "save of the same text": lambda: [self.repository.save(OVERPOTENTIAL, text()).version],
+        }
+        for name, read in reads.items():
+            with self.subTest(name):
+                before = [v.tag for v in read()]
+                with patch("analysis.prompt_sets.ANSWER_FORMAT", ANSWER_FORMAT + 1):
+                    raised = [v.tag for v in read()]
+                for old, new in zip(before, raised, strict=True):
+                    self.assertNotEqual(new, old)
+                    self.assertEqual(new.split("+")[0], old.split("+")[0])
+                self.assertEqual([v.tag for v in read()], before)
+
     def test_a_stale_base_version_is_a_conflict_and_writes_nothing(self):
         self.repository.save(OVERPOTENTIAL, text())
         self.repository.save(OVERPOTENTIAL, text(instructions="Second."), base_version=1)
@@ -196,6 +218,7 @@ class RepositoryContract:
             "- a list",
             text(instructions=""),
             text(property="stability", examples=[]),
+            text(retrieval_queries=["XX"]).replace("XX", '"\\ud800"'),
         )
         for invalid in invalid_texts:
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
@@ -362,6 +385,13 @@ class InMemoryRepositoryTest(RepositoryContract, unittest.TestCase):
 
     def seeded_repository(self, seed_zip):
         return self.repository.restarted(seed_zip=seed_zip)
+
+
+class StoredNodeTest(unittest.TestCase):
+    @patch("analysis.prompt_sets.ANSWER_FORMAT", 2)  # the format of the fingerprint below
+    def test_a_node_has_the_fingerprint_that_backends_up_to_0_8_5_need(self):
+        [seeded] = [v for v in read_history_zip(SEED_ZIP.read_bytes()) if v.tag.endswith("dbde766")]
+        self.assertEqual(version_to_node(seeded).get("fingerprint"), "aab21dbde766")
 
 
 class UnreachableNeo4jTest(unittest.TestCase):
@@ -545,6 +575,11 @@ class Neo4jRepositoryTest(RepositoryContract, unittest.TestCase):
         self.assertIn("constraint", str(caught.exception).lower())
         with self.assertRaises(Exception):
             self.cypher("CREATE (:PromptSet {property: $p})", p=OVERPOTENTIAL.value)
+
+    def test_a_fingerprint_stored_by_an_older_backend_is_not_read(self):
+        saved = self.repository.save(OVERPOTENTIAL, text()).version
+        self.cypher("MATCH (v:PromptSetVersion) SET v.fingerprint = 'outdated'")
+        self.assertEqual(self.repository.latest(OVERPOTENTIAL).tag, saved.tag)
 
     def test_versions_are_linked_from_one_prompt_set(self):
         self.repository.save(OVERPOTENTIAL, text())

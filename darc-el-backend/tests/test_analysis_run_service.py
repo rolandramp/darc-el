@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import yaml
 from analysis import (
+    ANSWER_FORMAT,
     CSV_COLUMNS,
     AnalysisRun,
     AnalysisRunRequest,
@@ -266,6 +267,24 @@ class AnalysisRunServiceTest(RunFixture):
         statuses = {(o.doi, o.property): o.status for o in run.outcomes}
         self.assertEqual(statuses[(A, Property.OVERPOTENTIAL)], "reused")
         self.assertEqual(statuses[(A, Property.STABILITY)], "analysed")
+
+    def test_raising_the_answer_format_asks_again_and_keeps_the_recorded_tags(self):
+        request = AnalysisRunRequest(properties=[Property.STABILITY])
+        first = self.service().run(request)
+        recorded = first.prompt_versions[Property.STABILITY]
+
+        with patch("analysis.prompt_sets.ANSWER_FORMAT", ANSWER_FORMAT + 1):
+            second = self.service().run(request)
+            self.assertEqual(self.service().run(request).summary()["reused"], 2)
+
+        self.assertEqual(second.summary()["analysed"], 2)
+        self.assertEqual(second.prompt_numbers, first.prompt_numbers)
+        self.assertNotEqual(second.prompt_versions[Property.STABILITY], recorded)
+        self.assertEqual(
+            self.store.get_run(first.id).prompt_versions, {Property.STABILITY: recorded}
+        )
+        self.assertEqual({f.prompt_version for f in self.store.run_findings(first.id)}, {recorded})
+        self.assertEqual(self.service().run(request).summary()["reused"], 2)
 
     def test_a_run_records_the_latest_version_of_every_property(self):
         before = self.prompt_sets.latest(Property.STABILITY).number

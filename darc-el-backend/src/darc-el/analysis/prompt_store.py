@@ -52,12 +52,14 @@ def reset_seeded() -> None:
     _seeded.clear()
 
 
-_STORED = ("property", "number", "text", "fingerprint", "created_at", "note")
+_STORED = ("property", "number", "text", "created_at", "note")
 
 
 def version_to_node(version: PromptSetVersion) -> dict[str, Any]:
     data = version.model_dump(mode="json", include=set(_STORED))
-    return {name: data[name] for name in _STORED}
+    # Backends up to 0.8.5 cannot read a node without a fingerprint. Never read it here: it keeps
+    # the ANSWER_FORMAT of the day it was written.
+    return {name: data[name] for name in _STORED} | {"fingerprint": version.fingerprint}
 
 
 def node_to_version(node: dict[str, Any]) -> PromptSetVersion:
@@ -68,7 +70,6 @@ def node_to_version(node: dict[str, Any]) -> PromptSetVersion:
         property=prop,
         number=node["number"],
         text=node["text"],
-        fingerprint=node["fingerprint"],
         created_at=node["created_at"],
         note=node.get("note"),
         prompt_set=parse_prompt_set(node["text"], prop, source=source),
