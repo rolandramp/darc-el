@@ -22,6 +22,10 @@ from .models import ANSWER_FORMAT, PropertyAnswer
 
 logger = logging.getLogger(__name__)
 
+# The highest version number a seed file or a History Zip may bring: far more than any history
+# has, and Neo4j can count on from it.
+MAX_NUMBER = 2**31 - 1
+
 
 def _squash(text: str) -> str:
     return " ".join(text.split())
@@ -92,7 +96,9 @@ def parse_prompt_set(text: str, prop: Property | None = None, source: str = "") 
     prefix = f"{source}: " if source else ""
     try:
         data = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
+    # Besides YAMLError, PyYAML lets through what its constructors raise for a value that does
+    # not fit its tag (KeyError, AttributeError, ...), and RecursionError for deep nesting.
+    except Exception as exc:
         raise ValueError(f"{prefix}not valid YAML: {exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"{prefix}expected a mapping at the top level")
@@ -257,4 +263,5 @@ def read_seed(directory: str | Path, prop: Property) -> PromptSetVersion | None:
 def _seed_number(text: str) -> int:
     """The hand-set `version` key of a seed file, so numbering visibly carries on; default 1."""
     raw = yaml.safe_load(text).get("version")
-    return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1 else 1
+    valid = isinstance(raw, int) and not isinstance(raw, bool) and 1 <= raw <= MAX_NUMBER
+    return raw if valid else 1

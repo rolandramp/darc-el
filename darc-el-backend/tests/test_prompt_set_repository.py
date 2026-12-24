@@ -60,6 +60,10 @@ class RepositoryContract:
         folder = self.seed_folder(overpotential=text())
         self.assertEqual(self.seeded_repository(folder).latest(OVERPOTENTIAL).number, 1)
 
+    def test_a_seed_file_with_a_version_key_no_history_may_have_starts_at_one(self):
+        folder = self.seed_folder(overpotential=text(version=202612201727))
+        self.assertEqual(self.seeded_repository(folder).latest(OVERPOTENTIAL).number, 1)
+
     def test_seeding_again_or_after_a_restart_creates_no_duplicates(self):
         folder = self.seed_folder(overpotential=text(version=3))
         repository = self.seeded_repository(folder)
