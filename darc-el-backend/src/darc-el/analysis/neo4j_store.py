@@ -14,7 +14,7 @@ from typing import Any
 
 from infra.neo4j import Neo4jConnection
 
-from .models import AnalysisRun, StoredFinding
+from .models import RECORDED_PARAMETERS, AnalysisRun, StoredFinding
 
 # PropertyFinding fields stored as plain node properties; the rest go in as JSON.
 _FINDING_SCALARS = (
@@ -27,14 +27,7 @@ _FINDING_SCALARS = (
     "model",
     "prompt_version",
     "settings",
-    "temperature",
-    "max_tokens",
-    "top_p",
-    "reasoning_effort",
-    "seed",
-    "presence_penalty",
-    "top_k",
-    "use_json_schema",  # absent on Findings stored before it: reads as None, "not recorded"
+    *RECORDED_PARAMETERS,  # one absent on older Findings reads as None
     "text_hash",  # absent on Findings stored before it: reads as None, "no hash"
     "reported",
     "verified",
@@ -72,14 +65,7 @@ def run_to_node(run: AnalysisRun) -> dict[str, Any]:
         "settings": data["settings"],
         "chunk_version": data["chunk_version"],
         "keyword_search": data["keyword_search"],
-        "temperature": data["temperature"],
-        "max_tokens": data["max_tokens"],
-        "top_p": data["top_p"],
-        "reasoning_effort": data["reasoning_effort"],
-        "seed": data["seed"],
-        "presence_penalty": data["presence_penalty"],
-        "top_k": data["top_k"],
-        "use_json_schema": data["use_json_schema"],
+        **{name: data[name] for name in RECORDED_PARAMETERS},
         "properties": data["properties"],
         "dois": data["dois"],
         "scope": data["scope"],
@@ -104,14 +90,7 @@ def node_to_run(node: dict[str, Any]) -> AnalysisRun:
             "model",
             "settings",
             "chunk_version",
-            "temperature",
-            "max_tokens",
-            "top_p",
-            "reasoning_effort",
-            "seed",
-            "presence_penalty",
-            "top_k",
-            "use_json_schema",
+            *RECORDED_PARAMETERS,
             "properties",
             "dois",
             "scope",

@@ -2,7 +2,7 @@
 
 import unittest
 
-from analysis.prompt_archive import ArchiveInvalid, UploadTooLarge
+from analysis.history_zip import HistoryZipInvalid, UploadTooLarge
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from infra.errors import install_error_handlers
@@ -27,7 +27,7 @@ class ErrorTableTest(unittest.TestCase):
         self.assertEqual(response.json(), {"detail": "the file is over 1024 KiB"})
 
     def test_a_bad_archive_answers_400_with_every_bad_entry_next_to_the_detail(self):
-        error = ArchiveInvalid({"README.md": "not a Prompt Set file name", "a.yaml": "bad"})
+        error = HistoryZipInvalid({"README.md": "not a Prompt Set file name", "a.yaml": "bad"})
 
         response = app_raising(error).get("/")
 

@@ -6,6 +6,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+from tests.fakes import answer_timeout, connect_timeout, unreachable
+
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
@@ -190,6 +192,30 @@ class MarkdownExtractionServiceTests(unittest.TestCase):
         self.assertEqual(ocr.ocr_document.call_count, 1)
         self.assertEqual(report.summary()["failed"], 2)
         self.assertIn("Connection refused", report.outcomes[1].error)
+
+    def test_a_slow_answer_fails_only_its_own_file(self):
+        ocr = fake_ocr_service(["text"])
+        answer = ocr.ocr_document.side_effect
+
+        def slow_once(**kwargs):
+            if ocr.ocr_document.call_count == 1:
+                raise answer_timeout()
+            return answer(**kwargs)
+
+        ocr.ocr_document.side_effect = slow_once
+        service = MarkdownExtractionService(ocr_service=ocr)
+
+        report = service.extract_directory(self.source, self.out, [ExtractionMethod.OCR])
+
+        self.assertEqual([o.status for o in report.outcomes], ["failed", "written"])
+
+    def test_a_server_that_cannot_be_connected_to_skips_the_other_files(self):
+        for error in (connect_timeout(), unreachable()):
+            ocr = MagicMock()
+            ocr.ocr_document.side_effect = error
+            service = MarkdownExtractionService(ocr_service=ocr)
+            service.extract_directory(self.source, self.out, [ExtractionMethod.OCR])
+            self.assertEqual(ocr.ocr_document.call_count, 1)
 
     def test_report_json_is_written(self):
         service = MarkdownExtractionService()

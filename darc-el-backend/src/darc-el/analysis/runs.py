@@ -16,7 +16,6 @@ from corpus import RenditionStore
 from ground_truth import GroundTruth
 from infra import tracing
 from infra.doi import normalize_doi
-from infra.llm import ReasoningEffort
 from vocabulary import AnalysisMethod, Property, Rendition
 
 from .asker import AskError, PropertyAsker
@@ -60,14 +59,7 @@ def trace_metadata(
     rendition: Rendition,
     model: str,
     *,
-    temperature: float | None,
-    max_tokens: int | None,
-    use_json_schema: bool | None,
-    top_p: float | None,
-    reasoning_effort: ReasoningEffort | None,
-    seed: int | None,
-    presence_penalty: float | None,
-    top_k: int | None,
+    parameters: dict[str, object],
     prompt_versions: dict[Property, str],
 ) -> dict[str, object]:
     """What a Trace of one Document's chat calls records: the Document, the Analysis Method,
@@ -78,14 +70,7 @@ def trace_metadata(
         "method": method.value,
         "rendition": rendition.value,
         "model": model,
-        "temperature": temperature,
-        "max_tokens": max_tokens,
-        "use_json_schema": use_json_schema,
-        "top_p": top_p,
-        "reasoning_effort": reasoning_effort,
-        "seed": seed,
-        "presence_penalty": presence_penalty,
-        "top_k": top_k,
+        **parameters,
         "prompt_versions": {prop.value: version for prop, version in prompt_versions.items()},
     }
 
@@ -165,14 +150,7 @@ class AnalysisRunService:
             ),
             chunk_version=chunk_version.name if chunk_version else None,
             keyword_search=self.methods.keyword_search(request.method, request.keyword_search),
-            temperature=asker.temperature,
-            max_tokens=asker.max_tokens,
-            top_p=asker.top_p,
-            reasoning_effort=asker.reasoning_effort,
-            seed=asker.seed,
-            presence_penalty=asker.presence_penalty,
-            top_k=asker.top_k,
-            use_json_schema=asker.use_json_schema,
+            **asker.recorded_parameters(),
             properties=properties,
             prompt_versions={prop: version.tag for prop, version in versions.items()},
             prompt_numbers={prop: version.number for prop, version in versions.items()},
@@ -260,14 +238,7 @@ class AnalysisRunService:
                 run.method,
                 run.rendition,
                 run.model,
-                temperature=run.temperature,
-                max_tokens=run.max_tokens,
-                use_json_schema=run.use_json_schema,
-                top_p=run.top_p,
-                reasoning_effort=run.reasoning_effort,
-                seed=run.seed,
-                presence_penalty=run.presence_penalty,
-                top_k=run.top_k,
+                parameters=run.recorded_parameters(),
                 prompt_versions=run.prompt_versions,
             ),
         }
@@ -285,8 +256,7 @@ class AnalysisRunService:
         made in; a reused one keeps the Trace that produced it. The key holds the hash of the text
         the method uses, so a changed text is asked about again."""
         prop = prompt_set.property
-        max_tokens = run.max_tokens
-        if not parameters_recorded(max_tokens):
+        if not parameters_recorded(run.max_tokens):
             raise RuntimeError("the run has no recorded Model Parameters")
         started = time.monotonic()
 
@@ -312,14 +282,7 @@ class AnalysisRunService:
             run.model,
             run.prompt_versions[prop],
             run.settings,
-            temperature=run.temperature,
-            max_tokens=max_tokens,
-            top_p=run.top_p,
-            reasoning_effort=run.reasoning_effort,
-            seed=run.seed,
-            presence_penalty=run.presence_penalty,
-            top_k=run.top_k,
-            use_json_schema=run.use_json_schema,
+            **run.recorded_parameters(),
             text_hash=text.text_hash,
         )
         stored = None if overwrite else self.store.get_finding(key)
@@ -349,14 +312,7 @@ class AnalysisRunService:
             model=run.model,
             prompt_version=run.prompt_versions[prop],
             settings=run.settings,
-            temperature=run.temperature,
-            max_tokens=run.max_tokens,
-            top_p=run.top_p,
-            reasoning_effort=run.reasoning_effort,
-            seed=run.seed,
-            presence_penalty=run.presence_penalty,
-            top_k=run.top_k,
-            use_json_schema=run.use_json_schema,
+            **run.recorded_parameters(),
             text_hash=text.text_hash,
             pages_asked=result.calls,
             pages_failed=result.failed_calls,

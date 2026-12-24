@@ -179,7 +179,7 @@ def prompts_with_few_shot(dest: Any, doi: str) -> Any:
     few-shot example comes from `doi`."""
     import re
 
-    from analysis.prompt_archive import read_history_file, write_history_zip
+    from analysis.history_zip import read_history_file, write_history_zip
     from vocabulary import Property
 
     from tests.paths import SEED_ZIP
@@ -388,7 +388,7 @@ class InMemoryPromptSetRepository:
         return InMemoryPromptSetRepository(seed_zip=seed_zip, versions=self.versions)
 
     def ensure_seeded(self) -> None:
-        from analysis.prompt_archive import read_seed
+        from analysis.history_zip import read_seed
         from vocabulary import Property
 
         with self._lock:

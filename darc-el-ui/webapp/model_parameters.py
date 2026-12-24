@@ -46,18 +46,11 @@ CHAT_OVERRIDES = (
 )
 OCR_OVERRIDES = ("temperature", "max_tokens", "request_timeout")
 # The chat overrides that may be "not sent"; OCR's temperature stays a required number.
-CHAT_NOT_SENT = (
-    "temperature",
-    "top_p",
-    "reasoning_effort",
-    "seed",
-    "presence_penalty",
-    "top_k",
-)
+CHAT_NOT_SENT = tuple(key for key in CHAT_OVERRIDES if key != "max_tokens")
 PREFILLED = "prefilled_"
 NOT_SENT = "_not_sent"
 # A blank field: no override, unlike None, which is "not sent".
-_BLANK = object()
+BLANK = object()
 
 
 def parse_number(post, key: str) -> float | int | None:
@@ -145,15 +138,15 @@ def override_fields(
     ]
 
 
-def _form_value(post, key: str, not_sent: tuple[str, ...], prefix: str = "") -> Any:
-    """One parameter as the form gives it: a value, None for "not sent", or _BLANK.
+def form_value(post, key: str, not_sent: tuple[str, ...], prefix: str = "") -> Any:
+    """One parameter as the form gives it: a value, None for "not sent", or BLANK.
 
     ValueError when it is not a number, out of bounds, not a known effort, or a number that is
     also ticked as not sent.
     """
     name = prefix + key
     if "choices" in FIELDS[key]:
-        return parse_effort(post, name) if name in post else _BLANK
+        return parse_effort(post, name) if name in post else BLANK
     # Bounds matter for what the user entered; overrides() ignores a prefilled twin that is refused.
     value = parse_number(post, name)
     if _has_not_sent_box(key, not_sent) and post.get(name + NOT_SENT):
@@ -162,7 +155,7 @@ def _form_value(post, key: str, not_sent: tuple[str, ...], prefix: str = "") -> 
                 f"{key} is both set to {value} and ticked as not sent: clear one of them."
             )
         return None
-    return _BLANK if value is None else value
+    return BLANK if value is None else value
 
 
 def overrides(post, keys: tuple[str, ...], not_sent: tuple[str, ...] = ()) -> dict[str, Any]:
@@ -173,14 +166,14 @@ def overrides(post, keys: tuple[str, ...], not_sent: tuple[str, ...] = ()) -> di
     """
     changed: dict[str, Any] = {}
     for key in keys:
-        value = _form_value(post, key, not_sent)
-        if value is _BLANK:
+        value = form_value(post, key, not_sent)
+        if value is BLANK:
             continue
         try:
-            prefilled = _form_value(post, key, not_sent, PREFILLED)
+            prefilled = form_value(post, key, not_sent, PREFILLED)
         except ValueError:
-            prefilled = _BLANK
-        if prefilled is _BLANK or value != prefilled:
+            prefilled = BLANK
+        if prefilled is BLANK or value != prefilled:
             changed[key] = value
     return changed
 

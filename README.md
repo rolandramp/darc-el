@@ -269,10 +269,10 @@ If you want to rebuild before starting:
 docker compose up --build
 ```
 
-To start up everthing with Llama.cpp:
+To start up everything with Llama.cpp:
 
 ```bash
-docker compose --profile llamaccp up -d
+docker compose --profile llamacpp up -d
 ```
 
 To start the OCR service (OvisOCR3, separate profile so it does not compete with
@@ -301,7 +301,7 @@ docker compose --profile ollama up -d darc-el-ollama-backend
 ### Strata chat server
 
 [Strata](https://github.com/Niko1221/Strata) serves a local chat model from a prebuilt image
-(profile `strata`, port 1236). It **replaces** the `llamaccp` profile: it sizes its context to fill the
+(profile `strata`, port 1236). It **replaces** the `llamacpp` profile: it sizes its context to fill the
 card, so never run it next to `darc-el-llama-cpp-backend` (or OCR) on an 8 GB GPU.
 
 ```bash

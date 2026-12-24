@@ -19,6 +19,7 @@ RUN = {
     "rendition": "ocr",
     "model": "ministral",
     "settings": "pages;back_matter_cut",
+    "group": "g",
     "state": "completed",
     "message": "8 analysed.",
     "started_at": "2026-12-08T10:00:00+00:00",
@@ -2465,110 +2466,16 @@ class RunsTableTest(SimpleTestCase):
                 self.assertLessEqual(fixed | hidden, set(headers))
                 self.assertIn(f'data-columns-menu="{name}"', html)
 
-    def test_latest_is_per_temperature_and_max_tokens_too(self):
+    def test_latest_is_per_group_as_the_backend_gives_it(self):
+        # Which runs are repeats of each other is the backend's to say, whatever else they show.
         runs = [
-            scoped_run(
-                "g1", "ground_truth", "2026-12-08T10:00:00+00:00", temperature=0.0, max_tokens=2048
-            ),
-            scoped_run(
-                "g2", "ground_truth", "2026-12-09T10:00:00+00:00", temperature=0.7, max_tokens=2048
-            ),
-        ]
-        rows = self.page(runs).context["runs_shown"]
-        self.assertEqual([row["latest"] for row in rows], [True, True])
-
-    def test_latest_is_per_prompt_versions_too(self):
-        # As in the backend's tests of latest_run_ids.
-        full = {"overpotential": "v1+aaa", "stability": "v1+aaa"}
-        runs = [
-            scoped_run(run_id, "ground_truth", f"2026-12-{day}T10:00:00+00:00", prompt_versions=v)
-            for run_id, day, v in (
-                ("one-property", "12", {"stability": "v1+aaa"}),
-                ("changed", "11", {**full, "stability": "v2+bbb"}),
-                ("full", "10", dict(reversed(full.items()))),
-                ("full-older", "09", full),
-            )
+            scoped_run("b", "ground_truth", "2026-12-10T10:00:00+00:00", group="other"),
+            scoped_run("a-new", "ground_truth", "2026-12-09T10:00:00+00:00", temperature=0.7),
+            scoped_run("a-old", "ground_truth", "2026-12-08T10:00:00+00:00", temperature=0.0),
         ]
         rows = self.page(runs, "?select=latest").context["runs_shown"]
-        self.assertEqual(
-            [row["id"] for row in rows if row["ticked"]], ["one-property", "changed", "full"]
-        )
-
-    def test_latest_is_per_top_p_and_reasoning_effort_too(self):
-        runs = [
-            scoped_run("g1", "ground_truth", "2026-12-08T10:00:00+00:00", max_tokens=2048),
-            scoped_run(
-                "g2", "ground_truth", "2026-12-09T10:00:00+00:00", max_tokens=2048, top_p=0.9
-            ),
-            scoped_run(
-                "g3",
-                "ground_truth",
-                "2026-12-10T10:00:00+00:00",
-                max_tokens=2048,
-                reasoning_effort="high",
-            ),
-        ]
-        rows = self.page(runs).context["runs_shown"]
-        self.assertEqual([row["latest"] for row in rows], [True, True, True])
-
-    def test_runs_that_differ_only_in_seed_are_each_latest_and_all_ticked(self):
-        runs = [
-            scoped_run(f"s{seed}", "ground_truth", max_tokens=2048, seed=seed) for seed in (0, 1, 2)
-        ]
-        runs.append(scoped_run("none", "ground_truth", max_tokens=2048))
-        response = self.page(runs, "?select=latest")
-        rows = response.context["runs_shown"]
-        self.assertEqual([row["latest"] for row in rows], [True] * 4)
-        self.assertEqual([row["ticked"] for row in rows], [True] * 4)
-
-    def test_latest_is_per_presence_penalty_top_k_and_json_schema_too(self):
-        shared = {"max_tokens": 2048, "use_json_schema": True}
-        runs = [
-            scoped_run("plain", "ground_truth", **shared),
-            scoped_run("penalty", "ground_truth", **shared, presence_penalty=0.0),
-            scoped_run("top_k", "ground_truth", **shared, top_k=20),
-            scoped_run("off", "ground_truth", **{**shared, "use_json_schema": False}),
-        ]
-        rows = self.page(runs).context["runs_shown"]
-        self.assertEqual([row["latest"] for row in rows], [True] * 4)
-
-    def test_latest_is_per_rendition_and_settings_but_not_per_figure_documents(self):
-        # As in the backend's test of latest_run_ids: the Rendition says whether figures were read.
-        window = {"method": "retrieval", "settings": "top_k=8;chunks=1200/150;embedding=nomic"}
-        small = {"method": "retrieval", "settings": "top_k=8;chunks=600/150;embedding=nomic"}
-        figures = {**window, "rendition": "ocr_figures"}
-        runs = [
-            scoped_run("window-old", "corpus", "2026-12-08T09:00:00+00:00", **window),
-            scoped_run(
-                "window", "corpus", "2026-12-08T10:00:00+00:00", **window, figure_documents=0
-            ),
-            scoped_run("small", "corpus", "2026-12-08T11:00:00+00:00", **small, figure_documents=0),
-            scoped_run(
-                "figures-1", "corpus", "2026-12-08T12:00:00+00:00", **figures, figure_documents=1
-            ),
-            scoped_run(
-                "figures-2", "corpus", "2026-12-08T13:00:00+00:00", **figures, figure_documents=0
-            ),
-        ]
-        rows = self.page(runs, "?select=latest").context["runs_shown"]
-        self.assertEqual(
-            [row["id"] for row in rows if row["ticked"]], ["window", "small", "figures-2"]
-        )
-
-    def test_an_unrecorded_json_schema_groups_with_on_for_latest(self):
-        runs = [
-            scoped_run(
-                "new",
-                "ground_truth",
-                "2026-12-09T10:00:00+00:00",
-                max_tokens=2048,
-                seed=None,
-                use_json_schema=True,
-            ),
-            scoped_run("old", "ground_truth", "2026-12-08T10:00:00+00:00", max_tokens=2048),
-        ]
-        rows = self.page(runs).context["runs_shown"]
-        self.assertEqual([row["latest"] for row in rows], [True, False])
+        self.assertEqual([row["latest"] for row in rows], [True, True, False])
+        self.assertEqual([row["ticked"] for row in rows], [True, True, False])
 
     def test_the_scope_filter_shows_the_runs_of_one_scope(self):
         runs = [
@@ -2588,7 +2495,9 @@ class RunsTableTest(SimpleTestCase):
             scoped_run("g2", "ground_truth", "2026-12-09T10:00:00+00:00"),
             scoped_run("c1", "corpus", "2026-12-08T12:00:00+00:00"),
             scoped_run("g1", "ground_truth", "2026-12-08T10:00:00+00:00"),
-            scoped_run("g3", "ground_truth", "2026-12-07T10:00:00+00:00", model="other"),
+            scoped_run(
+                "g3", "ground_truth", "2026-12-07T10:00:00+00:00", model="other", group="g3"
+            ),
         ]
 
     def marked_latest(self, response):

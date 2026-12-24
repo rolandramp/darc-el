@@ -7,10 +7,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from analysis import (
+    RECORDED_PARAMETERS,
     AnalysisRun,
     Evidence,
     FindingOutcome,
     InMemoryAnalysisStore,
+    ParameterOverrides,
     PropertyValue,
     Statement,
     StoredFinding,
@@ -28,6 +30,7 @@ from benchmark import (
 )
 from fastapi.testclient import TestClient
 from ground_truth import parse_ground_truth_rows
+from infra.llm import ChatParameters
 from vocabulary import AnalysisMethod, Property, Quantity, Rendition
 from workspace import MemoryStorage, Workspace
 
@@ -284,6 +287,18 @@ class BenchmarkServiceTest(unittest.TestCase):
             store.save_run(run)
         service = BenchmarkService(store, GROUND_TRUTH)
         self.assertEqual(sorted(service.latest_run_ids()), ["new", "retrieval"])
+
+    def test_every_model_parameter_separates_runs(self):
+        # Every chat parameter but request_timeout, which has no part in the answer, is recorded,
+        # and can be overridden unless only the registry sets it.
+        chat = set(ChatParameters.model_fields) - {"request_timeout"}
+        self.assertEqual(set(RECORDED_PARAMETERS), chat)
+        self.assertEqual(set(ParameterOverrides.model_fields), chat - {"use_json_schema"})
+        plain = make_run("plain", "2026-12-08T09:00:00")
+        for name in RECORDED_PARAMETERS:
+            other = {"reasoning_effort": "high", "use_json_schema": False}.get(name, 1)
+            with self.subTest(name):
+                self.assertNotEqual(plain.model_copy(update={name: other}).group, plain.group)
 
     def test_latest_separates_runs_by_prompt_version(self):
         versions = {prop: "v1+aaa" for prop in Property}

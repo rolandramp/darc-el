@@ -13,11 +13,16 @@ from enum import Enum
 from typing import Any
 
 from infra.completion_text import extract_completion_text, extract_finish_reason
-from infra.llm import ReasoningEffort
+from infra.llm import ReasoningEffort, is_answer_timeout
 from pydantic import ValidationError
 from vocabulary import PROPERTY_QUANTITIES, Property
 
-from .models import ECONOMIC_ASSESSMENTS, NO_ASSESSMENT, PropertyAnswer
+from .models import (
+    ECONOMIC_ASSESSMENTS,
+    NO_ASSESSMENT,
+    RECORDED_PARAMETERS,
+    PropertyAnswer,
+)
 from .prompt_sets import PromptSet
 
 _FENCE = re.compile(r"^```(?:json)?\s*|\s*```$")
@@ -198,6 +203,10 @@ class PropertyAsker:
         self.retries = retries
         self._sleep = sleep
 
+    def recorded_parameters(self) -> dict[str, Any]:
+        """The effective Model Parameters, as an Analysis Run and its Findings record them."""
+        return {name: getattr(self, name) for name in RECORDED_PARAMETERS}
+
     def with_overrides(
         self,
         temperature: float | None | _NotGiven = NOT_GIVEN,
@@ -309,7 +318,7 @@ class PropertyAsker:
                 if "finish_reason=length" in str(exc):
                     return "", "length"
                 # Asking again would likely wait as long again: it fails the page.
-                if _is_answer_timeout(exc):
+                if is_answer_timeout(exc):
                     raise AskError(
                         f"the model did not answer within {self.request_timeout:g} s"
                     ) from exc
@@ -324,15 +333,6 @@ class PropertyAsker:
                     raise AskError(f"the provider rejected the request: {message}") from exc
                 raise
         return extract_completion_text(completion), extract_finish_reason(completion)
-
-
-def _is_answer_timeout(exc: Exception) -> bool:
-    """A timeout after the connection was made. The client raises the same error when connecting
-    times out; only its cause tells them apart (compared by name, because the client's HTTP
-    library is its own choice)."""
-    from openai import APITimeoutError  # type: ignore[import-not-found]
-
-    return isinstance(exc, APITimeoutError) and type(exc.__cause__).__name__ != "ConnectTimeout"
 
 
 def _is_transient(exc: Exception) -> bool:

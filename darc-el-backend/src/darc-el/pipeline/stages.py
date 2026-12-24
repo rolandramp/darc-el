@@ -16,12 +16,12 @@ from typing import Any, Literal
 
 from analysis import (
     KEYWORD_SEARCH_FIELD,
-    NULLABLE_PARAMETERS,
     PROMPT_NUMBERS_FIELD,
     AnalysisRun,
     AnalysisRunRequest,
     AnalysisRunService,
     FindingOutcome,
+    ParameterOverrides,
     PromptNumbers,
     RunScope,
 )
@@ -30,7 +30,6 @@ from corpus import CorpusService
 from ground_truth import GroundTruth
 from indexing import CHUNKING_FIELD, IndexOutcome, RenditionIndexService
 from infra.doi import normalize_doi
-from infra.llm import ReasoningEffort
 from pydantic import BaseModel, Field
 from text_extraction import (
     ExtractionMethod,
@@ -49,7 +48,7 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-class PipelineRequest(BaseModel):
+class PipelineRequest(ParameterOverrides):
     renditions: list[Rendition] = Field(default_factory=lambda: [Rendition.OCR], min_length=1)
     methods: list[AnalysisMethod] = Field(
         default_factory=lambda: [AnalysisMethod.PROMPTED, AnalysisMethod.RETRIEVAL], min_length=1
@@ -67,45 +66,6 @@ class PipelineRequest(BaseModel):
         ),
     )
     model: str | None = Field(default=None, description="Chat model; empty = the default model.")
-    temperature: float | None = Field(
-        default=None,
-        ge=0.0,
-        le=2.0,
-        description="Missing = the chat model's registry value; null = not sent.",
-    )
-    max_tokens: int | None = Field(
-        default=None, ge=1, description="Missing or null = the chat model's registry value."
-    )
-    top_p: float | None = Field(
-        default=None,
-        gt=0.0,
-        le=1.0,
-        description="Missing = the chat model's registry value; null = not sent.",
-    )
-    reasoning_effort: ReasoningEffort | None = Field(
-        default=None, description="Missing = the chat model's registry value; null = not sent."
-    )
-    seed: int | None = Field(
-        default=None,
-        ge=0,
-        description=(
-            "Tells repeated runs apart; identical output is not promised. "
-            "Missing = the chat model's registry value; null = not sent."
-        ),
-    )
-    presence_penalty: float | None = Field(
-        default=None,
-        ge=-2.0,
-        le=2.0,
-        description=(
-            "Missing = the chat model's registry value; null = not sent. 0 is a sent value."
-        ),
-    )
-    top_k: int | None = Field(
-        default=None,
-        ge=1,
-        description="Missing = the chat model's registry value; null = not sent.",
-    )
     chunking: str | None = Field(
         default=None,
         description=f"{CHUNKING_FIELD} Used by Indexing and the Retrieval Method only.",
@@ -367,13 +327,6 @@ class Pipeline:
                     )
                     state = "partial"
                     continue
-                # Passed on only when given, so a missing one stays no override and one given
-                # as null stays "not sent".
-                overrides = {
-                    name: getattr(request, name)
-                    for name in NULLABLE_PARAMETERS
-                    if name in request.model_fields_set
-                }
                 run_request = AnalysisRunRequest(
                     method=method,
                     rendition=rendition,
@@ -386,7 +339,9 @@ class Pipeline:
                     chunking=request.chunking,
                     keyword_search=request.keyword_search,
                     prompt_numbers=request.prompt_numbers,
-                    **overrides,
+                    # Passed on only when given, so a missing one stays no override and one
+                    # given as null stays "not sent".
+                    **request.nullable_overrides(),
                 )
                 run, prompt_sets, asker = self.analysis_runs.plan(run_request)
                 events.on_run_start(run)

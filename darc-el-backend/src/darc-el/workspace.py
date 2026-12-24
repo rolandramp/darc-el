@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from analysis import (
+    SEED_ZIP,
     AnalysisRun,
     AnalysisRunService,
     AnalysisStore,
@@ -29,7 +30,6 @@ from analysis import (
     read_seed,
     versions_used,
 )
-from analysis.prompt_store import SEED_ZIP
 from benchmark import BenchmarkService
 from corpus import (
     EXTRACTION_OUTPUT_ROOT_ENV,
@@ -197,7 +197,7 @@ class Neo4jStorage:
     """Neo4j. `connection` builds the connection (default: from the environment); it
     raises ValueError without a password. `prompt_seed_zip` is the History Zip the
     Prompt Set repository seeds a Property without a version from (default: the image's,
-    `analysis.prompt_store.SEED_ZIP`); None turns seeding off."""
+    `analysis.SEED_ZIP`); None turns seeding off."""
 
     def __init__(
         self,

@@ -17,34 +17,6 @@ from typing import Literal, NamedTuple
 from corpus import figure_block_spans
 
 
-def chunk_text(text: str, chunk_size: int, overlap: int) -> list[str]:
-    """Overlapping character windows, used to cut Rendition pages into Chunks."""
-    normalized = text.strip()
-    if not normalized:
-        return []
-    blocks = figure_block_spans(normalized)
-    pieces: list[str] = []
-    start = 0
-    length = len(normalized)
-    while start < length:
-        end = min(length, start + chunk_size)
-        block = next((block for block in blocks if block[0] < end < block[1]), None)
-        before_block = block is not None and block[0] > start
-        if block:
-            end = block[0] if before_block else block[1]
-        piece = normalized[start:end].strip()
-        if piece:
-            pieces.append(piece)
-        if end >= length:
-            break
-        if before_block:
-            start = end
-            continue
-        start = max(end - overlap, start + 1)
-        start = next((after for first, after in blocks if first < start < after), start)
-    return pieces
-
-
 class Piece(NamedTuple):
     """The text of one Chunk, and where on the page it starts."""
 
@@ -52,13 +24,38 @@ class Piece(NamedTuple):
     text: str
 
 
+def chunk_text(text: str, chunk_size: int, overlap: int) -> list[str]:
+    """Overlapping character windows, used to cut Rendition pages into Chunks."""
+    return [piece.text for piece in cut_window(text, chunk_size, overlap)]
+
+
 def cut_window(text: str, size: int, overlap: int) -> list[Piece]:
+    normalized = text.strip()
+    if not normalized:
+        return []
+    offset = len(text) - len(text.lstrip())
+    blocks = figure_block_spans(normalized)
     pieces: list[Piece] = []
-    position = 0
-    for piece in chunk_text(text, size, overlap):
-        position = text.index(piece, position)
-        pieces.append(Piece(position, piece))
-        position += 1
+    start = 0
+    length = len(normalized)
+    while start < length:
+        end = min(length, start + size)
+        block = next((block for block in blocks if block[0] < end < block[1]), None)
+        before_block = block is not None and block[0] > start
+        if block:
+            end = block[0] if before_block else block[1]
+        window = normalized[start:end]
+        piece = window.strip()
+        if piece:
+            stripped = len(window) - len(window.lstrip())
+            pieces.append(Piece(offset + start + stripped, piece))
+        if end >= length:
+            break
+        if before_block:
+            start = end
+            continue
+        start = max(end - overlap, start + 1)
+        start = next((after for first, after in blocks if first < start < after), start)
     return pieces
 
 

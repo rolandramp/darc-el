@@ -60,6 +60,19 @@ def rendition_file(root: Path, rendition: Rendition, file_stem: str) -> Path:
     return _directory(root, rendition) / f"{file_stem}.md"
 
 
+def misplaced_ocr(root: Path) -> str | None:
+    """What to do about OCR texts where versions up to 0.8.2 kept them; None when there are none."""
+    old = Path(root, "ocr")
+    count = sum(1 for _ in old.glob("*.md"))
+    if not count:
+        return None
+    return (
+        f"{count} OCR texts directly in {old} are not used: since 0.8.3 they belong in "
+        f"{_directory(root, Rendition.OCR)}. Move them there, or their OCR is repeated. See "
+        '"Upgrading from 0.8.2 or earlier" in darc-el-backend/README.md.'
+    )
+
+
 def fingerprint(path: Path) -> str:
     """Content hash of a Markdown Rendition; Chunks cut from another version are Stale."""
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
@@ -154,9 +167,10 @@ def _split_frontmatter(markdown: str) -> tuple[str, str]:
 
 
 def _read_frontmatter(path: Path) -> str:
-    """The frontmatter of the file, read without the rest of it."""
+    """The frontmatter of the file, read without the rest of it. As in `RenditionFile`, bytes that
+    are not UTF-8 are replaced."""
     lines: list[str] = []
-    with path.open(encoding="utf-8") as file:
+    with path.open(encoding="utf-8", errors="replace") as file:
         if file.readline().rstrip() != "---":
             return ""
         for line in file:

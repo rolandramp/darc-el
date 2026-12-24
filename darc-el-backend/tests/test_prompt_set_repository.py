@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import yaml
 from analysis import ANSWER_FORMAT
-from analysis.prompt_archive import read_history_zip, write_history_zip
+from analysis.history_zip import read_history_zip, write_history_zip
 from analysis.prompt_sets import (
     PromptSetConflict,
     PromptSetVersion,

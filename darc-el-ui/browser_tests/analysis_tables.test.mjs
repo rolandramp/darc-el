@@ -28,6 +28,7 @@ const analysisRun = (number, newest) => ({
     scope: number > newest - 5 ? "corpus" : "ground_truth",
     state: "completed",
     settings: "",
+    group: `g${number}`,
     chunk_version: "v1",
     prompt_versions: { stability: "v3+abc" },
     prompt_numbers: { stability: 3 },

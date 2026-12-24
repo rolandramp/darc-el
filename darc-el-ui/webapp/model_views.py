@@ -16,7 +16,13 @@ from django.contrib import messages
 from django.shortcuts import redirect, render
 
 from webapp.analysis_views import _call
-from webapp.model_parameters import NOT_SENT, REASONING_EFFORTS, parse_effort, parse_number
+from webapp.model_parameters import (
+    BLANK,
+    CHAT_NOT_SENT,
+    NOT_SENT,
+    REASONING_EFFORTS,
+    form_value,
+)
 
 ROLES = [("chat", "Chat"), ("embedding", "Embedding"), ("ocr", "OCR")]
 ROLE_KEYS = {key for key, _ in ROLES}
@@ -49,8 +55,6 @@ ROLE_PARAMETERS = {
 # nullable chat key but temperature. Only a value of theirs, or any of SETS_PARAMETERS (null
 # included), means the form sets the model's parameters.
 STARTS_NOT_SENT = ("top_p", "reasoning_effort", "seed", "presence_penalty", "top_k")
-# These may be null, "not sent" (spec decision 3).
-NULLABLE_PARAMETERS = ("temperature", *STARTS_NOT_SENT)
 # OCR's temperature stays a required number (spec decision 1).
 NOT_SENT_ROLES = ("chat", "")
 SETS_PARAMETERS = ("temperature", "max_tokens", "request_timeout")
@@ -214,14 +218,6 @@ def _form_provider(post) -> dict[str, Any]:
     return entry
 
 
-def _parsed(parse: Callable[..., Any], post, *key: str) -> Any:
-    """One Model Parameter read by `parse`, its ValueError refusing the change."""
-    try:
-        return parse(post, *key)
-    except ValueError as exc:
-        raise ChangeRefused(str(exc)) from None
-
-
 def _form_parameters(post, role: str) -> dict[str, Any] | None:
     """The Model Parameters of `role` from the form; fields of other roles are ignored.
 
@@ -232,23 +228,17 @@ def _form_parameters(post, role: str) -> dict[str, Any] | None:
     `parameters` at all, which a role-less model may have.
     """
     keys = ROLE_PARAMETERS.get(role, ())
+    not_sent = CHAT_NOT_SENT if role in NOT_SENT_ROLES else ()
     parameters: dict[str, Any] = {}
     for key in keys:
         if key == "use_json_schema":
             parameters[key] = bool(post.get(key))
             continue
-        if key == "reasoning_effort":
-            if key in post:
-                parameters[key] = _parsed(parse_effort, post)
-            continue
-        value = _parsed(parse_number, post, key)
-        if key in NULLABLE_PARAMETERS and role in NOT_SENT_ROLES and post.get(key + NOT_SENT):
-            if value is not None:
-                raise ChangeRefused(
-                    f"{key} is both set to {value} and ticked as not sent: clear one of them."
-                )
-            parameters[key] = None
-        elif value is not None:
+        try:
+            value = form_value(post, key, not_sent)
+        except ValueError as exc:
+            raise ChangeRefused(str(exc)) from None
+        if value is not BLANK:
             parameters[key] = value
     if not any(key in parameters for key in SETS_PARAMETERS) and not any(
         parameters.get(key) is not None for key in STARTS_NOT_SENT

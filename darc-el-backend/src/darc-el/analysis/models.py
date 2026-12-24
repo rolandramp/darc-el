@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from typing import Annotated, Any, Literal, TypeGuard
 
 from indexing import CHUNKING_FIELD
@@ -224,7 +225,56 @@ def json_schema_display(use_json_schema: bool | None, *, not_recorded: str) -> o
     return not_recorded if use_json_schema is None else use_json_schema
 
 
-class StoredFinding(PropertyFinding):
+class RecordedParameters(BaseModel):
+    """The requested Model Parameters, as Analysis Runs, Findings and Benchmark rows record them."""
+
+    temperature: float | None = Field(
+        default=None,
+        description=(
+            "None when not sent, or for records stored before temperature was recorded "
+            "(max_tokens None)."
+        ),
+    )
+    max_tokens: int | None = Field(
+        default=None,
+        description=(
+            "The requested token budget, not a raised retry budget; None for records stored "
+            "before max_tokens was recorded."
+        ),
+    )
+    top_p: float | None = Field(
+        default=None, description="None when not sent, or for records stored before top_p."
+    )
+    reasoning_effort: ReasoningEffort | None = Field(
+        default=None,
+        description="None when not sent, or for records stored before reasoning_effort.",
+    )
+    seed: int | None = Field(
+        default=None, description="None when not sent, or for records stored before seed."
+    )
+    presence_penalty: float | None = Field(
+        default=None,
+        description="None when not sent, or for records stored before presence_penalty.",
+    )
+    top_k: int | None = Field(
+        default=None, description="None when not sent, or for records stored before top_k."
+    )
+    use_json_schema: bool | None = Field(
+        default=None,
+        description=(
+            "Whether the answer's JSON schema was sent; None (not recorded) for records stored "
+            "before use_json_schema."
+        ),
+    )
+
+    def recorded_parameters(self) -> dict[str, Any]:
+        return {name: getattr(self, name) for name in RECORDED_PARAMETERS}
+
+
+RECORDED_PARAMETERS = tuple(RecordedParameters.model_fields)
+
+
+class StoredFinding(RecordedParameters, PropertyFinding):
     """A Property Finding with the inputs that produced it."""
 
     key: str
@@ -234,44 +284,6 @@ class StoredFinding(PropertyFinding):
     model: str
     prompt_version: str
     settings: str = ""
-    temperature: float | None = Field(
-        default=None,
-        description=(
-            "None when not sent, or for Findings stored before temperature was recorded "
-            "(max_tokens None)."
-        ),
-    )
-    max_tokens: int | None = Field(
-        default=None,
-        description=(
-            "The requested token budget, not a raised retry budget; None for Findings stored "
-            "before max_tokens was recorded."
-        ),
-    )
-    top_p: float | None = Field(
-        default=None, description="None when not sent, or for Findings stored before top_p."
-    )
-    reasoning_effort: ReasoningEffort | None = Field(
-        default=None,
-        description="None when not sent, or for Findings stored before reasoning_effort.",
-    )
-    seed: int | None = Field(
-        default=None, description="None when not sent, or for Findings stored before seed."
-    )
-    presence_penalty: float | None = Field(
-        default=None,
-        description="None when not sent, or for Findings stored before presence_penalty.",
-    )
-    top_k: int | None = Field(
-        default=None, description="None when not sent, or for Findings stored before top_k."
-    )
-    use_json_schema: bool | None = Field(
-        default=None,
-        description=(
-            "Whether the answer's JSON schema was sent; None (not recorded) for Findings stored "
-            "before use_json_schema."
-        ),
-    )
     text_hash: str | None = Field(
         default=None,
         description=(
@@ -297,29 +309,9 @@ class StoredFinding(PropertyFinding):
 RunScope = Literal["corpus", "ground_truth", "custom"]
 
 
-# The Model Parameters that may be None, "not sent".
-NULLABLE_PARAMETERS = (
-    "temperature",
-    "top_p",
-    "reasoning_effort",
-    "seed",
-    "presence_penalty",
-    "top_k",
-)
+class ParameterOverrides(BaseModel):
+    """The Model Parameters a request may override; every request that starts runs takes them."""
 
-
-# The Prompt Set Version numbers chosen in a run or pipeline request.
-PromptNumbers = dict[Property, Annotated[int, Field(ge=1)]]
-PROMPT_NUMBERS_FIELD = (
-    'Prompt Set Version number per Property, for example {"stability": 2}; a Property that is '
-    "left out uses its latest version."
-)
-
-
-class AnalysisRunRequest(BaseModel):
-    method: AnalysisMethod = AnalysisMethod.PROMPTED
-    rendition: Rendition = Rendition.OCR
-    model: str | None = Field(default=None, description="Chat model; empty = the default model.")
     temperature: float | None = Field(
         default=None,
         ge=0.0,
@@ -359,6 +351,35 @@ class AnalysisRunRequest(BaseModel):
         ge=1,
         description="Missing = the chat model's registry value; null = not sent.",
     )
+
+    def nullable_overrides(self) -> dict[str, Any]:
+        """The overrides of NULLABLE_PARAMETERS given: a field present as null is an override
+        to "not sent", a missing field is no override."""
+        return {
+            name: getattr(self, name)
+            for name in NULLABLE_PARAMETERS
+            if name in self.model_fields_set
+        }
+
+
+# The Model Parameters that may be None, "not sent".
+NULLABLE_PARAMETERS = tuple(
+    name for name in ParameterOverrides.model_fields if name != "max_tokens"
+)
+
+
+# The Prompt Set Version numbers chosen in a run or pipeline request.
+PromptNumbers = dict[Property, Annotated[int, Field(ge=1)]]
+PROMPT_NUMBERS_FIELD = (
+    'Prompt Set Version number per Property, for example {"stability": 2}; a Property that is '
+    "left out uses its latest version."
+)
+
+
+class AnalysisRunRequest(ParameterOverrides):
+    method: AnalysisMethod = AnalysisMethod.PROMPTED
+    rendition: Rendition = Rendition.OCR
+    model: str | None = Field(default=None, description="Chat model; empty = the default model.")
     properties: list[Property] = Field(default_factory=lambda: list(Property), min_length=1)
     dois: list[str] | None = Field(
         default=None,
@@ -386,15 +407,6 @@ class AnalysisRunRequest(BaseModel):
     keyword_search: bool = Field(default=False, description=KEYWORD_SEARCH_FIELD)
     prompt_numbers: PromptNumbers = Field(default_factory=dict, description=PROMPT_NUMBERS_FIELD)
 
-    def nullable_overrides(self) -> dict[str, Any]:
-        """The overrides of NULLABLE_PARAMETERS given: a field present as null is an override
-        to "not sent", a missing field is no override."""
-        return {
-            name: getattr(self, name)
-            for name in NULLABLE_PARAMETERS
-            if name in self.model_fields_set
-        }
-
 
 FindingStatus = Literal["analysed", "reused", "failed"]
 RunState = Literal["running", "completed", "failed", "cancelled"]
@@ -414,7 +426,7 @@ class FindingOutcome(BaseModel):
     )
 
 
-class AnalysisRun(BaseModel):
+class AnalysisRun(RecordedParameters):
     id: str
     method: AnalysisMethod
     rendition: Rendition
@@ -430,39 +442,6 @@ class AnalysisRun(BaseModel):
     keyword_search: bool = Field(
         default=False,
         description="Retrieval Method: whether the Chunks were also ranked by keyword.",
-    )
-    temperature: float | None = Field(
-        default=None,
-        description=(
-            "None when not sent, or for runs stored before temperature was recorded "
-            "(max_tokens None)."
-        ),
-    )
-    max_tokens: int | None = Field(
-        default=None, description="None for runs stored before max_tokens was recorded."
-    )
-    top_p: float | None = Field(
-        default=None, description="None when not sent, or for runs stored before top_p."
-    )
-    reasoning_effort: ReasoningEffort | None = Field(
-        default=None, description="None when not sent, or for runs stored before reasoning_effort."
-    )
-    seed: int | None = Field(
-        default=None, description="None when not sent, or for runs stored before seed."
-    )
-    presence_penalty: float | None = Field(
-        default=None,
-        description="None when not sent, or for runs stored before presence_penalty.",
-    )
-    top_k: int | None = Field(
-        default=None, description="None when not sent, or for runs stored before top_k."
-    )
-    use_json_schema: bool | None = Field(
-        default=None,
-        description=(
-            "Whether the answer's JSON schema was sent; None (not recorded) for runs stored "
-            "before use_json_schema."
-        ),
     )
     properties: list[Property]
     prompt_versions: dict[Property, str]
@@ -495,6 +474,30 @@ class AnalysisRun(BaseModel):
     def figure_documents(self) -> int:
         """In how many Documents the text used held values read from figures; 0 for older runs."""
         return len({outcome.doi for outcome in self.outcomes if outcome.figure_values})
+
+    @property
+    def group(self) -> str:
+        """The same for runs that are repeats of each other, of which only the newest counts as
+        the latest: same method, Rendition, model, Model Parameters, settings (for the Retrieval
+        Method: Chunk version values, number of Chunks, embedding model and keyword search) and
+        Prompt Set Version tags of all their Properties (the tags, not the numbers, which old
+        runs lack), so a run over fewer Properties is in a group of its own.
+
+        Runs stored before the Model Parameters were recorded (max_tokens None) form their own
+        group; a None in a later nullable parameter is "not sent", whether the run predates it or
+        not. A None use_json_schema (not recorded) counts as on, as in `finding_key`.
+        """
+        parameters = self.recorded_parameters()
+        parameters["use_json_schema"] = self.use_json_schema is not False
+        parts = [
+            self.method.value,
+            self.rendition.value,
+            self.model,
+            parameters,
+            self.settings,
+            sorted((prop.value, tag) for prop, tag in self.prompt_versions.items()),
+        ]
+        return hashlib.sha256(json.dumps(parts).encode("utf-8")).hexdigest()[:24]
 
     @property
     def total(self) -> int:

@@ -119,6 +119,15 @@ def validation_message(exc: ValidationError, prefix: str = "") -> str:
 ReasoningEffort = Literal["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 
 
+def is_answer_timeout(error: Exception) -> bool:
+    """A timeout after the connection was made. The client raises the same error when connecting
+    times out; only its cause tells them apart (compared by name, because the client's HTTP
+    library is its own choice)."""
+    from openai import APITimeoutError
+
+    return isinstance(error, APITimeoutError) and type(error.__cause__).__name__ != "ConnectTimeout"
+
+
 class ChatParameters(BaseModel):
     """The Model Parameters of a chat model.
 

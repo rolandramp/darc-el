@@ -6,6 +6,7 @@ import unittest
 
 from corpus import Page, RenditionDocument
 from indexing import ChunkVersion, chunk_document, cut_page
+from indexing.chunks import cut_window
 from vocabulary import Rendition
 
 
@@ -37,6 +38,21 @@ class WindowCutterTest(unittest.TestCase):
             [(c[:4], c[-4:], len(c)) for c in chunks],
             [("w000", "w239", 1199), ("w210", "w449", 1199), ("w420", "w599", 899)],
         )
+
+    def test_windows_that_start_in_the_same_long_whitespace_are_cut(self):
+        text = "a" * 1040 + " " * 1200 + "b" * 500
+        for cutter in ("window", "structure"):
+            chunks = cut_page(text, version(cutter, 1200, 150))
+            self.assertEqual(squeezed("".join(dict.fromkeys(chunks)))[:1040], "a" * 1040)
+            self.assertTrue(chunks[-1].endswith("b"), cutter)
+
+    def test_each_window_knows_where_on_the_page_it_starts(self):
+        # The text repeats, so searching for a window would find an earlier copy of it.
+        text = "\n  " + "ab " * 100
+        pieces = cut_window(text, 40, 10)
+        self.assertEqual([p.start for p in pieces[:3]], [3, 33, 63])
+        for piece in pieces:
+            self.assertEqual(text[piece.start :][: len(piece.text)], piece.text)
 
     def test_an_empty_page_has_no_chunks(self):
         for cutter in ("window", "structure"):

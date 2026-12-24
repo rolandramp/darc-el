@@ -150,6 +150,23 @@ class IndexingTest(RetrievalFixture):
         self.assertIn("embed server down", outcomes[0].error)
         self.assertIn("no ocr Rendition", outcomes[1].error)
 
+    def test_a_document_that_cannot_be_read_or_cut_does_not_stop_the_others(self):
+        folder = self.root / "ocr" / "plain"
+        (folder / "10.1000_bytes.md").write_bytes(b"## Page 1\n\n\xff")
+        (folder / "10.1000_cut.md").write_text(markdown({1: "cut me"}), encoding="utf-8")
+
+        def failing_cut(document, version):
+            if document.doi == "10.1000/cut":
+                raise ValueError("cannot be cut")
+            return chunk_document(document, version)
+
+        indexer = RenditionIndexService(self.renditions, self.embedder, self.chunks, WINDOW)
+        with patch("indexing.indexer.chunk_document", failing_cut):
+            outcomes = {o.doi: o for o in indexer.index_many(Rendition.OCR)}
+        self.assertEqual(outcomes["10.1000/bytes"].status, "failed")
+        self.assertIn("cannot be cut", outcomes["10.1000/cut"].error)
+        self.assertEqual(outcomes[DOI].status, "indexed")
+
     def test_index_many_defaults_to_every_document(self):
         indexer = RenditionIndexService(self.renditions, self.embedder, self.chunks, WINDOW)
         self.assertEqual([o.doi for o in indexer.index_many(Rendition.OCR)], [DOI])

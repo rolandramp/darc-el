@@ -15,6 +15,14 @@ from __future__ import annotations
 from .asker import AskError, PropertyAsker, answer_schema, build_messages, parse_answer
 from .evidence import EvidenceChecker, comparable, quote_in_text
 from .export import CSV_COLUMNS, finding_rows, findings_to_csv
+from .history_zip import (
+    ExportRefused,
+    HistoryZipInvalid,
+    NothingToExport,
+    export_history,
+    read_history_file,
+    read_seed,
+)
 from .methods import PROMPTED_SETTINGS, MethodBuilder
 from .models import (
     ANSWER_FORMAT,
@@ -23,16 +31,19 @@ from .models import (
     NOT_SENT,
     NULLABLE_PARAMETERS,
     PROMPT_NUMBERS_FIELD,
+    RECORDED_PARAMETERS,
     AnalysisRun,
     AnalysisRunRequest,
     AnswerValue,
     Evidence,
     FindingOutcome,
     FindingStatus,
+    ParameterOverrides,
     PromptNumbers,
     PropertyAnswer,
     PropertyFinding,
     PropertyValue,
+    RecordedParameters,
     RunScope,
     RunState,
     Statement,
@@ -50,7 +61,6 @@ from .neo4j_store import (
     run_to_node,
 )
 from .operation import KIND, AnalysisWorkspace, run_payload, start
-from .prompt_archive import read_seed
 from .prompt_sets import (
     FewShotExample,
     ImportConflict,
@@ -65,7 +75,7 @@ from .prompt_sets import (
     parse_prompt_set,
     versions_used,
 )
-from .prompt_store import Neo4jPromptSetRepository
+from .prompt_store import SEED_ZIP, Neo4jPromptSetRepository
 from .prompted import (
     MethodResult,
     PageOutcome,
@@ -100,6 +110,8 @@ __all__ = [
     "NULLABLE_PARAMETERS",
     "PROMPTED_SETTINGS",
     "PROMPT_NUMBERS_FIELD",
+    "RECORDED_PARAMETERS",
+    "SEED_ZIP",
     "AnalysisRun",
     "AnalysisRunRequest",
     "AnalysisRunService",
@@ -109,9 +121,11 @@ __all__ = [
     "AskError",
     "Evidence",
     "EvidenceChecker",
+    "ExportRefused",
     "FewShotExample",
     "FindingOutcome",
     "FindingStatus",
+    "HistoryZipInvalid",
     "ImportConflict",
     "ImportResult",
     "InMemoryAnalysisStore",
@@ -119,7 +133,9 @@ __all__ = [
     "MethodResult",
     "Neo4jAnalysisStore",
     "Neo4jPromptSetRepository",
+    "NothingToExport",
     "PageOutcome",
+    "ParameterOverrides",
     "PromptNumbers",
     "PromptSet",
     "PromptSetConflict",
@@ -134,6 +150,7 @@ __all__ = [
     "PropertyAsker",
     "PropertyFinding",
     "PropertyValue",
+    "RecordedParameters",
     "RetrievalCheck",
     "RetrievalCheckReport",
     "RetrievalMethod",
@@ -150,6 +167,7 @@ __all__ = [
     "build_messages",
     "comparable",
     "excluded_dois",
+    "export_history",
     "finding_key",
     "finding_rows",
     "finding_to_node",
@@ -169,6 +187,7 @@ __all__ = [
     "passage",
     "prompted_findings",
     "quote_in_text",
+    "read_history_file",
     "read_seed",
     "retrieval_settings",
     "run_payload",

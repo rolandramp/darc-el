@@ -9,10 +9,10 @@ import zipfile
 from typing import Any
 from unittest import mock
 
-from analysis.prompt_archive import (
+from analysis.history_zip import (
     MAX_FILE_BYTES,
     MAX_HISTORY_ZIP_BYTES,
-    ArchiveInvalid,
+    HistoryZipInvalid,
     read_history_zip,
     write_history_zip,
 )
@@ -189,7 +189,7 @@ V2 = "stability/v0002.yaml"
 
 class InvalidZipTest(unittest.TestCase):
     def problems(self, content: bytes) -> dict[str, str]:
-        with self.assertRaises(ArchiveInvalid) as caught:
+        with self.assertRaises(HistoryZipInvalid) as caught:
             read_history_zip(content)
         return caught.exception.errors
 

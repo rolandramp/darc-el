@@ -646,7 +646,6 @@ def cmd_benchmark(args: argparse.Namespace, workspace) -> int:
 
 def cmd_retrieval_check(args: argparse.Namespace, workspace) -> int:
     from analysis import format_retrieval_check
-    from infra.errors import Unavailable
     from vocabulary import Rendition
 
     def on_progress(document, done: int, total: int) -> None:
@@ -665,9 +664,6 @@ def cmd_retrieval_check(args: argparse.Namespace, workspace) -> int:
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
-    except Unavailable as exc:
-        print(exc, file=sys.stderr)
-        return 1
 
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -773,7 +769,7 @@ def _print_problems(title: str, problems: list[str]) -> None:
 
 
 def cmd_prompts_export(args: argparse.Namespace, repository) -> int:
-    from analysis.prompt_archive import ExportRefused, NothingToExport, export_history
+    from analysis import ExportRefused, NothingToExport, export_history
     from vocabulary import Property
 
     try:
@@ -805,8 +801,7 @@ def _number_range(numbers: list[int]) -> str:
 
 
 def cmd_prompts_import(args: argparse.Namespace, repository) -> int:
-    from analysis import ImportConflict
-    from analysis.prompt_archive import ArchiveInvalid, read_history_file
+    from analysis import HistoryZipInvalid, ImportConflict, read_history_file
     from infra.errors import TooLarge
 
     title = f"Nothing was imported, {args.file} is not a valid History Zip:"
@@ -815,7 +810,7 @@ def cmd_prompts_import(args: argparse.Namespace, repository) -> int:
     except FileNotFoundError:
         print(f"Nothing was imported: there is no file {args.file}", file=sys.stderr)
         return 2
-    except ArchiveInvalid as exc:
+    except HistoryZipInvalid as exc:
         _print_problems(title, exc.problems)
         return 2
     except (ValueError, TooLarge) as exc:
@@ -877,11 +872,19 @@ def main(argv: list[str] | None = None) -> int:
         "pipeline": cmd_pipeline,
         "retrieval-check": cmd_retrieval_check,
     }
+    from corpus import misplaced_ocr
+    from infra.errors import ServiceUnavailable, Unavailable
     from infra.tracing import load_tracing_env, tracing_active
 
+    if message := misplaced_ocr(Path(args.extracted_root)):
+        print(message, file=sys.stderr)
     load_tracing_env(REPO_ROOT / ".env")
-    with tracing_active(), workspace_from_args(args) as workspace:
-        return commands[args.command](args, workspace)
+    try:
+        with tracing_active(), workspace_from_args(args) as workspace:
+            return commands[args.command](args, workspace)
+    except (ServiceUnavailable, Unavailable) as exc:  # Neo4j or a model server
+        print(exc, file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

@@ -182,7 +182,7 @@ show them as not recorded (`?`). On later ones, a `null` is "not sent" (`–`), 
 `use_json_schema: null` always means not recorded.
 A Text Extraction can override the OCR `temperature`, `max_tokens` and `request_timeout`
 (`POST /extract/batch`, same bounds, `request_timeout` > 0). The effective values are
-reported under `ocr`, next to `model`, in the job's status and result.
+reported under `ocr`, next to `model`, in the operation's status and result.
 
 **Repeating a run.** `seed` tells repeated runs apart: runs with different seeds don't share
 Findings and are separate Benchmark groups. It is best-effort and doesn't promise identical output.
@@ -247,7 +247,7 @@ says which Documents exist.
   Extraction of the stored Documents; without it none starts. Each file is stored as `<DOI with / as _>.pdf`.
   Non-PDFs, files without a DOI and DOIs that already exist are rejected per file
   (`status` `rejected` or `duplicate`). The response's `extraction` says whether
-  extraction started, or why not (another job running).
+  extraction started, or why not (another Background Operation running).
 - `GET /documents` lists every Document with, per Rendition, `extraction.state`
   (`exists`, `missing`, `failed`; from the files and the merged `extracted/_report.json`), for `ocr_figures`
   `extraction.figures` (figures `read`, `values` kept, `failed` ones; null when not read) and
@@ -382,7 +382,7 @@ The diagram shows the main properties; [Properties](#properties) lists all of th
 ```
 
 Each Property has one `PromptSet` and an append-only list of `PromptSetVersion`s, numbered
-from 1 without gaps; the highest number is the live version. A run links to the version it
+without gaps, though not necessarily from 1 (the shipped history starts at v2); the highest number is the live version. A run links to the version it
 used for every Property it asks about, if that version is stored. Findings do not link to versions (one Finding is
 shared by many runs); they carry the tag in `prompt_version`.
 
@@ -658,7 +658,20 @@ Each file starts with YAML frontmatter (`source`, `method`, `page_count`, `title
   an interrupted OCR run continues where it stopped.
 - **Files are written atomically**, so a crash never leaves a partial file behind.
 - **If the OCR server is unreachable**, the rest of the OCR files are marked failed
-  without being attempted.
+  without being attempted. A request that times out fails only its own file.
+
+### Upgrading from 0.8.2 or earlier
+
+Two things moved. Nothing is deleted, but neither is found until you act:
+
+- **OCR texts** were directly in `<output_dir>/ocr/`; since 0.8.3 only `ocr/plain/` and `ocr/figures/` are
+  read. Their Documents show as missing, and a Text Extraction or pipeline repeats their OCR. Move the
+  `.md` files to `ocr/plain/` before starting one. The backend and both CLIs warn while any are left.
+  Do not move a file with `figures_read` in its frontmatter (0.8.2 added Figure Values to the text itself): run
+  its OCR again, so that the `ocr` text stays free of them.
+- **Chunks** indexed before 0.8.2 belong to no [Chunk set](#neo4j-schema) and are ignored, so their
+  Documents show as not indexed. Index them again; a Retrieval run also does so by itself. The old Chunks stay in
+  Neo4j until their Document is deleted.
 
 ### Figure values
 
@@ -731,7 +744,7 @@ curl -X POST localhost:8000/extract/batch -H 'Content-Type: application/json' \
 curl localhost:8000/extract/status
 ```
 
-The job runs in the background, and only one job can run at a time (409 otherwise).
+It is a Background Operation, and only one can run at a time (409 otherwise).
 `GET /extract/status` reports `state`, `done`/`total`, the current file, the most recent
 outcomes and a final summary.
 
@@ -1167,7 +1180,7 @@ curl localhost:8000/analysis/runs/<id>/findings.csv
 curl -X POST 'localhost:8000/benchmark?format=csv' -H 'Content-Type: application/json' -d '{}'
 ```
 
-Pipelines, Analysis Runs and extraction jobs run in the background, one at a time: a
+Pipelines, Analysis Runs and Text Extractions run in the background, one at a time: a
 second request gets 409 while any of them is running. The retrieval method needs the
 embedding container and Neo4j. Without them, a request for it gets 400 and only
 `prompted` is available.

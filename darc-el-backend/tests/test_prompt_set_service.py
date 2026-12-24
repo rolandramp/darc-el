@@ -2,7 +2,7 @@ import unittest
 
 import yaml
 from analysis import PromptSet, excluded_dois, parse_prompt_set
-from analysis.prompt_archive import read_history_file
+from analysis.history_zip import read_history_file
 from pydantic import ValidationError
 from vocabulary import Property
 
