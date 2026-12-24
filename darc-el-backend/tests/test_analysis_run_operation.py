@@ -6,10 +6,11 @@ import io
 import json
 import re
 import unittest
+from unittest.mock import patch
 
 import analysis
 from analysis import AnalysisRunRequest
-from infra.errors import NotConfigured
+from infra.errors import NotConfigured, ServiceUnavailable
 from vocabulary import Property
 from workspace import MemoryStorage, Workspace
 
@@ -189,6 +190,31 @@ class AnalyzeRunCliOutputTest(RunFixture):
 
         self.assertEqual((code, lines), (2, []))
         self.assertIn("no Documents to analyse", err)
+
+    def test_a_run_without_neo4j_prints_why_and_exits_1(self):
+        with patch.object(self.prompt_sets, "latest", side_effect=ServiceUnavailable("Neo4j down")):
+            code, lines, err = self.run_cli()
+
+        self.assertEqual((code, lines), (1, []))
+        self.assertEqual(err.splitlines()[-1], "Neo4j down")
+
+    def test_neo4j_down_is_one_line_and_exits_1(self):
+        for command in ("run", "pipeline", "benchmark"):
+            stderr = io.StringIO()
+            with (
+                self.subTest(command),
+                patch.object(analyze_cli, f"cmd_{command}", side_effect=ServiceUnavailable("down")),
+                cli_workspace(
+                    models=FakeModels(self.client),
+                    ground_truth=GROUND_TRUTH,
+                    prompt_sets=self.prompt_sets,
+                ),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(stderr),
+            ):
+                args = ["--extracted-root", str(self.root / "extracted")]
+                self.assertEqual(analyze_cli.main([command, *args]), 1)
+                self.assertEqual(stderr.getvalue().splitlines()[-1], "down")
 
     def recorded_numbers(self):
         [report] = (self.root / "runs").glob("*.json")

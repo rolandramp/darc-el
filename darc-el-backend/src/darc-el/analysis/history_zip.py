@@ -58,7 +58,7 @@ class UploadTooLarge(TooLarge):
     """The upload is over its size cap."""
 
 
-class ArchiveInvalid(ValueError):
+class HistoryZipInvalid(ValueError):
     """A zip upload with bad entries; errors maps each entry name to what is wrong with it,
     and problems says the same as one line per entry."""
 
@@ -139,7 +139,7 @@ def _history_order(version: PromptSetVersion) -> tuple[int, int]:
 
 def read_history_zip(content: bytes) -> list[PromptSetVersion]:
     """The versions in a History Zip, by Property, then number, their texts byte for byte as
-    written. UploadTooLarge when it is too large, packed or unpacked; ArchiveInvalid naming
+    written. UploadTooLarge when it is too large, packed or unpacked; HistoryZipInvalid naming
     every problem when it is not a valid History Zip."""
     problems: dict[str, list[str]] = defaultdict(list)
     with _open_zip(content) as archive:
@@ -156,7 +156,7 @@ def read_history_zip(content: bytes) -> list[PromptSetVersion]:
             versions = _check_versions(entries, names, contents, problems)
     errors = {name: "; ".join(found) for name, found in problems.items() if found}
     if errors:
-        raise ArchiveInvalid(errors)
+        raise HistoryZipInvalid(errors)
     return sorted(versions, key=_history_order)
 
 
@@ -438,7 +438,7 @@ def _check_replaceable(path: Path, versions: list[PromptSetVersion]) -> None:
     has a different text there, or is not a valid History Zip."""
     try:
         in_file = read_history_file(path)
-    except ArchiveInvalid as exc:
+    except HistoryZipInvalid as exc:
         problems = ["it is not a valid History Zip", *exc.problems]
         raise ExportRefused(problems, importable=False) from exc
     except (ValueError, TooLarge) as exc:

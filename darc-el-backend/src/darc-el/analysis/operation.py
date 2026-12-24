@@ -31,9 +31,10 @@ class AnalysisWorkspace(Protocol):
 
 
 def run_payload(run: AnalysisRun, with_outcomes: bool = True) -> dict[str, Any]:
-    """A run as the HTTP interface shows it: its fields, its summary and, when it was traced
-    and the links are configured, its Langfuse Session link."""
+    """A run as the HTTP interface shows it: its fields, its group, its summary and, when it was
+    traced and the links are configured, its Langfuse Session link."""
     payload = run.model_dump(mode="json", exclude=None if with_outcomes else {"outcomes"})
+    payload["group"] = run.group
     payload["summary"] = run.summary()
     payload["langfuse_session_url"] = session_link(run)
     return payload

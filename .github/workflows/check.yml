@@ -18,4 +18,5 @@ jobs:
           python-version: "3.12"
       - run: uv run --no-project python scripts/check.py
         env:
-          CHECK_BASE: origin/main
+          # After a push to main, origin/main is HEAD itself: compare with what main was before it.
+          CHECK_BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}

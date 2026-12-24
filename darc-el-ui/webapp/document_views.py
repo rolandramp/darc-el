@@ -9,7 +9,7 @@ starts with it, and the Indexing states and counts are its. Every Chunk set kept
 It also counts, per Rendition, the Documents extracted and indexed, and lists the
 Documents not ready (failed Text Extraction, failed Indexing or Stale Chunks) with Delete.
 A Document that is possibly incomplete (a one-page PDF) has a badge; ?show=incomplete lists only those.
-Only one backend job runs at a time; the page reloads while one does.
+Only one Background Operation runs at a time; the page reloads while one does.
 
 The page also manages the Ground Truth workbook: upload or replace it, download it,
 restore the version the last upload replaced, or delete it.
@@ -36,8 +36,8 @@ RENDITION_LABELS = dict(RENDITIONS)
 # The Renditions whose Text Extraction calls the OCR model.
 OCR_RENDITIONS = {"ocr", "ocr_figures"}
 
-# Jobs that keep each other out: while one runs, the page offers no new work.
-JOBS = [
+# Background Operations that keep each other out: while one runs, the page offers no new work.
+OPERATIONS = [
     ("/extract/status", "Text Extraction"),
     ("/extract/figures/status", "Reading figures"),
     ("/renditions/index/status", "Indexing"),
@@ -45,7 +45,7 @@ JOBS = [
     ("/analysis/status", "An Analysis Run"),
 ]
 
-# Seconds between automatic reloads while a job is running.
+# Seconds between automatic reloads while one is running.
 REFRESH_SECONDS = 5
 
 # Indexing states that "Index all that need it" works on.
@@ -503,7 +503,7 @@ def document_page(request):
     listing, documents_error = _call("GET", "/documents")
     ground_truth, ground_truth_error = _call("GET", "/ground-truth")
     statuses = {}
-    for endpoint, name in JOBS:
+    for endpoint, name in OPERATIONS:
         status, _ = _call("GET", endpoint)
         statuses[name] = status or {}
     busy = next(

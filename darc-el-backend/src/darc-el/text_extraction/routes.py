@@ -28,7 +28,7 @@ def _workspace(request: Request) -> AbstractContextManager[Any]:
     status_code=202,
     summary="Extract PDFs to Markdown",
     description=(
-        "Starts a background job that turns every PDF in `source_dir` (or only the Documents in "
+        "Starts a Background Operation that turns every PDF in `source_dir` (or only the Documents in "
         "`dois`) into Markdown, one file per PDF and method, in a folder per method under `output_dir`. "
         "Paths are relative to the EXTRACTION_SOURCE_ROOT and EXTRACTION_OUTPUT_ROOT folders. "
         "Existing files are skipped unless `overwrite` is true. Outcomes are merged into "
@@ -37,7 +37,7 @@ def _workspace(request: Request) -> AbstractContextManager[Any]:
         "`ocr`, next to `model`. `ocr_figures` is the `ocr` text with the values printed in its "
         "figures added; a Document without an `ocr` file gets one first. Poll GET /extract/status for progress."
     ),
-    response_description="The started job.",
+    response_description="The started Background Operation.",
     responses={
         400: {"description": "A folder escapes its root, or a DOI has no PDF."},
         404: {"description": "The source folder does not exist."},
@@ -53,8 +53,8 @@ async def extract_batch(request: Request, payload: BatchExtractionRequest) -> di
 @router.get(
     "/extract/status",
     summary="Get extraction status",
-    description="Progress of the current or last PDF-to-Markdown extraction job.",
-    response_description="Extraction job status.",
+    description="Progress of the current or last Text Extraction.",
+    response_description="Text Extraction status.",
 )
 def extract_status(request: Request) -> dict[str, Any]:
     return dict(request.app.state.operations.status(KIND))
@@ -73,7 +73,7 @@ def extract_status(request: Request) -> dict[str, Any]:
         "that could not be read are tried again. Poll "
         "GET /extract/figures/status."
     ),
-    response_description="The started job.",
+    response_description="The started Background Operation.",
     responses={
         400: {"description": "A requested Document has no `ocr` Rendition or no PDF."},
         409: {"description": "A Background Operation is running."},
@@ -87,7 +87,7 @@ async def read_figures(request: Request, payload: FigureReadingRequest) -> dict[
 @router.get(
     "/extract/figures/status",
     summary="Get the status of reading figures",
-    description="Progress of the current or last job that read figures.",
+    description="Progress of the current or last Background Operation that read figures.",
 )
 def read_figures_status(request: Request) -> dict[str, Any]:
     return dict(request.app.state.operations.status(FIGURES_KIND))

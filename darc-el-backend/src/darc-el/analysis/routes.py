@@ -14,9 +14,7 @@ from starlette.concurrency import run_in_threadpool
 from vocabulary import Property
 
 from .export import findings_to_csv
-from .models import AnalysisRun, AnalysisRunRequest
-from .operation import KIND, finding_payload, run_payload, start
-from .prompt_archive import (
+from .history_zip import (
     MAX_FILE_BYTES,
     MAX_HISTORY_ZIP_BYTES,
     decode_upload,
@@ -24,6 +22,8 @@ from .prompt_archive import (
     read_history_zip,
     write_history_zip,
 )
+from .models import AnalysisRun, AnalysisRunRequest
+from .operation import KIND, finding_payload, run_payload, start
 from .prompt_sets import PromptSetRepository, PromptSetVersion, SaveResult
 from .store import AnalysisStore
 from .trial import PromptTrialRequest
@@ -418,7 +418,7 @@ async def upload_prompt_set(
             "`prompt_numbers` Property that is not in the request."
         },
         404: {"description": "A Property has no Prompt Set, or not the version asked for."},
-        409: {"description": "An Analysis Run or another job is running."},
+        409: {"description": "An Analysis Run or another Background Operation is running."},
         502: {
             "description": "Neo4j or the chat model could not be set up, or the retrieval "
             "method is not configured."

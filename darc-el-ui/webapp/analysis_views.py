@@ -309,31 +309,16 @@ def runs_table(
 ) -> list[dict[str, Any]]:
     """The rows the runs table shows for the scope filter, in the backend's order.
 
-    Among the shown runs, the newest completed one of each group is marked latest; the groups
-    are those of the backend's `BenchmarkService.latest_run_ids`. The ticked runs (those just
+    Among the shown runs, the newest completed one of each group is marked latest; the backend
+    gives each run its `group`, the same for repeats of one setup. The ticked runs (those just
     posted) stay ticked; with select_latest the latest runs are ticked instead.
     """
     ticked = set(ticked)
     shown = [run for run in runs if scope == "all" or run.get("scope") == scope]
-    latest: dict[tuple[Any, ...], str] = {}
+    latest: dict[str, str] = {}
     for run in sorted(shown, key=lambda run: run.get("started_at") or "", reverse=True):
-        group = (
-            run.get("method"),
-            run.get("rendition"),
-            run.get("model"),
-            run.get("temperature"),
-            run.get("max_tokens"),
-            run.get("top_p"),
-            run.get("reasoning_effort"),
-            run.get("seed"),
-            run.get("presence_penalty"),
-            run.get("top_k"),
-            run.get("use_json_schema") is not False,
-            run.get("settings") or "",
-            frozenset((run.get("prompt_versions") or {}).items()),
-        )
-        if run.get("state") == "completed" and group not in latest:
-            latest[group] = run["id"]
+        if run.get("state") == "completed":
+            latest.setdefault(run["group"], run["id"])
     latest_ids = set(latest.values())
     return [
         {

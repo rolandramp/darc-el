@@ -25,6 +25,7 @@ from corpus import (
     page_starts,
     with_frontmatter,
 )
+from infra.llm import is_answer_timeout
 
 from .models import FigureCounts
 
@@ -167,13 +168,11 @@ def _figures(markdown: str) -> list[_Figure]:
 
 
 def server_unreachable(error: Exception) -> bool:
-    """True when the OCR server can't be reached, so every later figure would fail too. A slow
-    answer is a problem of the one figure."""
-    from openai import APIConnectionError, APITimeoutError
+    """True when the OCR server can't be reached, so every later file or figure would fail too. A
+    slow answer is a problem of the one file or figure."""
+    from openai import APIConnectionError
 
-    if isinstance(error, APITimeoutError):
-        return type(error.__cause__).__name__ == "ConnectTimeout"
-    return isinstance(error, (ConnectionError, APIConnectionError))
+    return isinstance(error, (ConnectionError, APIConnectionError)) and not is_answer_timeout(error)
 
 
 def add_figure_values(

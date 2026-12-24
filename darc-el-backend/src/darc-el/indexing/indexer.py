@@ -99,20 +99,22 @@ class RenditionIndexService:
                 )
         try:
             document = self.renditions.read(doi, rendition)
-        except FileNotFoundError as exc:
+        except (FileNotFoundError, UnicodeDecodeError) as exc:
             return IndexOutcome(doi=doi, rendition=rendition, status="failed", error=str(exc))
         file_name = Path(document.path).stem + ".pdf"
-        # Fingerprint before cutting: a Rendition rewritten meanwhile then shows as Stale.
-        source_hash = fingerprint(Path(document.path))
-        chunks, embedded = chunk_document(document, self.version)
         try:
+            # Fingerprint before cutting: a Rendition rewritten meanwhile then shows as Stale.
+            source_hash = fingerprint(Path(document.path))
+            chunks, embedded = chunk_document(document, self.version)
             vectors = self.embedder.embed_documents(embedded) if chunks else []
             for chunk, vector in zip(chunks, vectors, strict=True):
                 chunk.embedding = vector
             self.chunks.replace(
                 doi, file_name, rendition, self.chunk_set, chunks, document.source_text
             )
-        except Exception as exc:  # embedding server or Neo4j unavailable
+        except (
+            Exception
+        ) as exc:  # embedding server or Neo4j unavailable, or a text that cannot be cut
             error = f"indexing failed: {exc}"
             self._record(doi, file_name, rendition, "failed", error=error)
             return IndexOutcome(

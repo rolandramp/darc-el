@@ -1,6 +1,6 @@
 """Benchmark: score the Property Findings of Analysis Runs against the Ground Truth.
 
-`BenchmarkService.latest_run_ids` says which runs form a group.
+`AnalysisRun.group` says which runs are repeats of each other.
 
 Per run x Property, over the scored Documents (in the run and in the Ground Truth,
 minus the sources of the few-shot examples in the latest Prompt Set Versions and in every version
@@ -22,9 +22,8 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import datetime, timezone
 
-from analysis import AnalysisRun, AnalysisStore, StoredFinding
+from analysis import AnalysisRun, AnalysisStore, RecordedParameters, StoredFinding
 from ground_truth import ExpectedFinding, GroundTruth
-from infra.llm import ReasoningEffort
 from pydantic import BaseModel, Field
 from vocabulary import Property, Quantity
 
@@ -50,39 +49,19 @@ def _ratio(numerator: int, denominator: int) -> float | None:
     return round(numerator / denominator, 4) if denominator else None
 
 
-class DocumentScore(BaseModel):
-    """One Document x Property of one run: the raw material for every metric."""
+class _ScoredRun(BaseModel):
+    """The run a row is about. The CSV columns follow the field order: these come first, then the
+    Model Parameters."""
 
     run_id: str
     method: str
     rendition: str
     model: str
-    temperature: float | None = Field(
-        default=None,
-        description="None when not sent, or for runs stored before it was recorded.",
-    )
-    max_tokens: int | None = Field(
-        default=None, description="None for runs stored before max_tokens was recorded."
-    )
-    top_p: float | None = Field(
-        default=None, description="None when not sent, or for runs stored before top_p."
-    )
-    reasoning_effort: ReasoningEffort | None = Field(
-        default=None, description="None when not sent, or for runs stored before reasoning_effort."
-    )
-    seed: int | None = Field(
-        default=None, description="None when not sent, or for runs stored before seed."
-    )
-    presence_penalty: float | None = Field(
-        default=None,
-        description="None when not sent, or for runs stored before presence_penalty.",
-    )
-    top_k: int | None = Field(
-        default=None, description="None when not sent, or for runs stored before top_k."
-    )
-    use_json_schema: bool | None = Field(
-        default=None, description="None (not recorded) for runs stored before use_json_schema."
-    )
+
+
+class DocumentScore(RecordedParameters, _ScoredRun):
+    """One Document x Property of one run: the raw material for every metric."""
+
     property: Property
     doi: str
     chunk_version: str | None = Field(
@@ -105,39 +84,9 @@ class DocumentScore(BaseModel):
     evidence_unverified: int = 0
 
 
-class BenchmarkRow(BaseModel):
+class BenchmarkRow(RecordedParameters, _ScoredRun):
     """Metrics for one run x Property."""
 
-    run_id: str
-    method: str
-    rendition: str
-    model: str
-    temperature: float | None = Field(
-        default=None,
-        description="None when not sent, or for runs stored before it was recorded.",
-    )
-    max_tokens: int | None = Field(
-        default=None, description="None for runs stored before max_tokens was recorded."
-    )
-    top_p: float | None = Field(
-        default=None, description="None when not sent, or for runs stored before top_p."
-    )
-    reasoning_effort: ReasoningEffort | None = Field(
-        default=None, description="None when not sent, or for runs stored before reasoning_effort."
-    )
-    seed: int | None = Field(
-        default=None, description="None when not sent, or for runs stored before seed."
-    )
-    presence_penalty: float | None = Field(
-        default=None,
-        description="None when not sent, or for runs stored before presence_penalty.",
-    )
-    top_k: int | None = Field(
-        default=None, description="None when not sent, or for runs stored before top_k."
-    )
-    use_json_schema: bool | None = Field(
-        default=None, description="None (not recorded) for runs stored before use_json_schema."
-    )
     settings: str
     chunk_version: str | None = Field(
         default=None,
@@ -199,14 +148,7 @@ def score_document(
         model=run.model,
         chunk_version=run.chunk_version,
         figure_documents=run.figure_documents,
-        temperature=run.temperature,
-        max_tokens=run.max_tokens,
-        top_p=run.top_p,
-        reasoning_effort=run.reasoning_effort,
-        seed=run.seed,
-        presence_penalty=run.presence_penalty,
-        top_k=run.top_k,
-        use_json_schema=run.use_json_schema,
+        **run.recorded_parameters(),
         settings=run.settings,
         property=prop,
         doi=doi,
@@ -255,14 +197,7 @@ def summarize(
         model=run.model,
         chunk_version=run.chunk_version,
         figure_documents=run.figure_documents,
-        temperature=run.temperature,
-        max_tokens=run.max_tokens,
-        top_p=run.top_p,
-        reasoning_effort=run.reasoning_effort,
-        seed=run.seed,
-        presence_penalty=run.presence_penalty,
-        top_k=run.top_k,
-        use_json_schema=run.use_json_schema,
+        **run.recorded_parameters(),
         settings=run.settings,
         prompt_version=run.prompt_versions.get(prop, ""),
         property=prop,
@@ -314,35 +249,11 @@ class BenchmarkService:
         self.possibly_incomplete = possibly_incomplete or set()
 
     def latest_run_ids(self) -> list[str]:
-        """The newest completed run per method x Rendition x model x temperature x max_tokens
-        x top_p x reasoning_effort x seed x presence_penalty x top_k x use_json_schema x settings
-        (for the Retrieval Method: Chunk version values, number of Chunks, embedding model and
-        keyword search) x the Prompt Set Version tags of all the run's Properties (the tags, not
-        the numbers, which old runs lack), so a run over fewer Properties is a group of its own.
-
-        Runs stored before the Model Parameters were recorded (max_tokens None) form their own
-        group; a None in a later nullable parameter is "not sent", whether the run predates it or
-        not. A None use_json_schema (not recorded) counts as on, as in `finding_key`.
-        """
-        chosen: dict[tuple[object, ...], str] = {}
+        """The newest completed run of each group of repeated runs (`AnalysisRun.group`)."""
+        chosen: dict[str, str] = {}
         for run in self.store.list_runs():  # newest first
-            group = (
-                run.method.value,
-                run.rendition.value,
-                run.model,
-                run.temperature,
-                run.max_tokens,
-                run.top_p,
-                run.reasoning_effort,
-                run.seed,
-                run.presence_penalty,
-                run.top_k,
-                run.use_json_schema is not False,
-                run.settings,
-                frozenset(run.prompt_versions.items()),
-            )
-            if run.state == "completed" and group not in chosen:
-                chosen[group] = run.id
+            if run.state == "completed":
+                chosen.setdefault(run.group, run.id)
         return list(chosen.values())
 
     def benchmark(self, run_ids: list[str]) -> BenchmarkReport:

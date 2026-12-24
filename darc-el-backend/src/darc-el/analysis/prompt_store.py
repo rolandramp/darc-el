@@ -23,7 +23,7 @@ from infra.errors import ServiceUnavailable, Unavailable
 from infra.neo4j import Neo4jConnection
 from vocabulary import Property
 
-from .prompt_archive import read_seed
+from .history_zip import read_seed
 from .prompt_sets import (
     ImportResult,
     PromptSet,

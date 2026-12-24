@@ -47,15 +47,6 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _is_connection_error(error: Exception) -> bool:
-    """True when the OCR server itself is unreachable, so every later file would fail too."""
-    try:
-        from openai import APIConnectionError
-    except ImportError:  # pragma: no cover - openai is a hard dependency
-        APIConnectionError = ()  # type: ignore[assignment]
-    return isinstance(error, (ConnectionError, APIConnectionError))
-
-
 def _clean_text(text: str) -> str:
     normalized = text.replace("\r\n", "\n").replace("\r", "\n")
     return _BLANK_RUNS.sub("\n\n", normalized).strip()
@@ -415,9 +406,7 @@ class MarkdownExtractionService(BaseModel):
             )
             # An unreachable server would fail every later file too: the caller
             # then skips the rest of this method instead of retrying each one.
-            if method == ExtractionMethod.OCR_FIGURES:
-                return outcome, server_unreachable(exc)
-            return outcome, _is_connection_error(exc)
+            return outcome, server_unreachable(exc)
 
         outcome = FileOutcome(
             status="written",

@@ -56,6 +56,9 @@ BELOW: dict[str, frozenset[str]] = {
 assert set(BELOW) == SLICES
 
 
+# What uses the slices: the Workspace and the entry points.
+ABOVE = frozenset({"workspace"} | {path.stem for path in SRC_ROOT.glob("*.py")})
+
 KNOWN = SLICES | {"infra", "vocabulary", "workspace"}
 
 
@@ -107,6 +110,17 @@ def project_imports() -> dict[str, set[str]]:
     }
 
 
+def entry_point_imports() -> dict[str, set[str]]:
+    """The entry points next to src/darc-el and what they import, inside functions too."""
+    modules = project_imports().keys()
+    return {
+        path.stem: imports_in(
+            path.read_text(encoding="utf-8"), path.stem, is_package=False, modules=modules
+        )
+        for path in SRC_ROOT.glob("*.py")
+    }
+
+
 def violations(modules: dict[str, set[str]]) -> list[str]:
     """Every broken rule, given each module's dotted name and the modules it imports."""
     found: list[str] = []
@@ -126,6 +140,10 @@ def violations(modules: dict[str, set[str]]) -> list[str]:
                 allowed = " and ".join(sorted(BELOW[own]))
                 rule = f"may import only {allowed}" if allowed else "may import no slice"
                 found.append(f"{module} imports {name}; {own} {rule}")
+            # The server also reaches each slice's routes, which are not part of its __init__.
+            routes = own == "main" and name == f"{other}.routes"
+            if own in ABOVE and other in SLICES and name != other and not routes:
+                found.append(f"{module} imports {name}; import slice {other} through its __init__")
             if own in SLICES and other == "workspace":
                 found.append(f"{module} imports workspace; no slice may import the Workspace")
     return found
@@ -150,6 +168,18 @@ class ImportRuleTests(unittest.TestCase):
         )
         self.assertEqual(len(found), 1)
         self.assertIn("indexing.store imports corpus.renditions", found[0])
+
+    def test_the_workspace_and_entry_points_import_slices_through_their_init(self) -> None:
+        found = violations(
+            {
+                "analyze_cli": {"analysis", "analysis.history_zip"},
+                "main": {"analysis.routes"},
+                "workspace": {"analysis.prompt_store", "corpus"},
+            }
+        )
+        self.assertEqual(len(found), 2)
+        self.assertIn("analyze_cli imports analysis.history_zip", found[0])
+        self.assertIn("workspace imports analysis.prompt_store", found[1])
 
     def test_a_slice_imports_only_the_slices_below_it(self) -> None:
         found = violations(
@@ -193,7 +223,7 @@ class ImportRuleTests(unittest.TestCase):
         )
 
     def test_the_backend_keeps_the_import_rules(self) -> None:
-        self.assertEqual(violations(project_imports()), [])
+        self.assertEqual(violations(project_imports() | entry_point_imports()), [])
 
     def test_the_slices_that_exist_are_walked(self) -> None:
         walked = {_top(module) for module in project_imports()} & SLICES

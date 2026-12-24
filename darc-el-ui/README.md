@@ -85,7 +85,7 @@ It also counts, per Rendition, the Documents extracted and indexed, and lists th
 not ready (failed Text Extraction, failed Indexing or Stale Chunks), each with Delete.
 A Document whose PDF has only one page (`possibly_incomplete`) has a **possibly incomplete** badge; the page
 counts them and `?show=incomplete` lists only those.
-Actions are disabled while a job runs (the page then reloads every 5 s) and when the OCR server,
+Actions are disabled while a Background Operation runs (the page then reloads every 5 s) and when the OCR server,
 embedding server or Neo4j they need is not up.
 
 ## Analysis Page

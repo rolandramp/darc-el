@@ -17,7 +17,7 @@ from analysis import (
     RetrievalMethod,
     StoredFinding,
 )
-from analysis.prompt_archive import write_history_zip
+from analysis.history_zip import write_history_zip
 from corpus import RenditionStore, rendition_file
 from ground_truth import parse_ground_truth_rows
 from indexing import InMemoryChunkStore, RenditionIndexService
@@ -35,8 +35,8 @@ from tests.fakes import (
     config_prompt_sets,
     markdown,
 )
-from tests.test_prompt_archive import version as prompt_version
-from tests.test_prompt_archive import yaml_text
+from tests.test_history_zip import version as prompt_version
+from tests.test_history_zip import yaml_text
 from tests.test_retrieval import PROMPT_SETS, FakeEmbedder
 
 DOI, OTHER, NO_RENDITION = "10.1039/d3mh02090h", "10.1002/adfm.202204086", "10.1000/none"

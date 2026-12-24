@@ -77,6 +77,8 @@ class AnalysisRouteTest(RunFixture):
         listed = runs["runs"][0]
         self.assertEqual((listed["temperature"], listed["max_tokens"]), (0.3, 2048))
 
+        self.assertEqual(listed["group"], self.http.get(f"/analysis/runs/{run_id}").json()["group"])
+
         run = self.http.get(f"/analysis/runs/{run_id}").json()
         self.assertEqual(len(run["outcomes"]), 2)
 

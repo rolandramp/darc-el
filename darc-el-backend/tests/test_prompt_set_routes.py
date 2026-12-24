@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import yaml
-from analysis.prompt_archive import write_history_zip
+from analysis.history_zip import write_history_zip
 from analysis.prompt_store import Neo4jPromptSetRepository
 from analysis.routes import prompt_set_repository
 from fastapi.testclient import TestClient

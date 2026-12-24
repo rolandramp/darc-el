@@ -10,7 +10,7 @@ import zipfile
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from analysis.prompt_archive import read_history_zip, write_history_zip
+from analysis.history_zip import read_history_zip, write_history_zip
 from analysis.prompt_sets import PromptSetVersion
 from analysis.prompt_store import Neo4jPromptSetRepository, reset_seeded
 from infra.neo4j import Neo4jConnection
@@ -20,7 +20,7 @@ from workspace import MemoryStorage
 import analyze_cli
 from tests.fakes import InMemoryPromptSetRepository
 from tests.paths import SEED_ZIP
-from tests.test_prompt_archive import version, yaml_text
+from tests.test_history_zip import version, yaml_text
 
 NEO4J_TEST_URI = os.getenv("NEO4J_TEST_URI")
 

@@ -1,5 +1,7 @@
 import importlib
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -42,6 +44,19 @@ class MainOrchestrationTests(unittest.TestCase):
         services = response.json()["services"]
         self.assertEqual(len(services), 8)
         self.assertEqual(services[0]["name"], "Backend API")
+
+    @patch("main.load_dotenv")
+    def test_ocr_texts_in_the_old_place_are_warned_about_at_startup(self, load_dotenv_mock):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "ocr").mkdir()
+            (Path(folder) / "ocr" / "10.1000_x.md").write_text("old", encoding="utf-8")
+            with (
+                patch.dict(os.environ, {"EXTRACTION_OUTPUT_ROOT": folder}),
+                self.assertLogs("main", "WARNING") as logs,
+                TestClient(main.app),
+            ):
+                pass
+        self.assertIn("1 OCR texts", logs.output[0])
 
     @patch("main.load_dotenv")
     def test_health_endpoint_returns_ok(self, load_dotenv_mock):
