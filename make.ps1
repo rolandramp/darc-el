@@ -12,6 +12,7 @@
         -Service / $env:SERVICE       (default: darc-el-backend)
         -UiService / $env:UI_SERVICE  (default: darc-el-ui)
         -Python / $env:PYTHON         (default: python)
+        -Version / $env:VERSION       (release version, e.g. -Version 0.8.5)
 
 .EXAMPLE
     .\make.ps1 up
@@ -19,6 +20,8 @@
     .\make.ps1 lint -Service darc-el-backend
 .EXAMPLE
     .\make.ps1 langfuse-env langfuse-up
+.EXAMPLE
+    .\make.ps1 release -Version 0.8.5
 #>
 [CmdletBinding()]
 param(
@@ -27,7 +30,8 @@ param(
     [string]$Compose,
     [string]$Service,
     [string]$UiService,
-    [string]$Python
+    [string]$Python,
+    [string]$Version
 )
 
 $ErrorActionPreference = 'Stop'
@@ -43,6 +47,7 @@ $Compose   = Get-Setting $Compose   'COMPOSE'    'docker compose'
 $Service   = Get-Setting $Service   'SERVICE'    'darc-el-backend'
 $UiService = Get-Setting $UiService 'UI_SERVICE' 'darc-el-ui'
 $Python    = Get-Setting $Python    'PYTHON'     'python'
+$Version   = Get-Setting $Version   'VERSION'    ''
 
 $LangfuseServices = @('langfuse-web', 'langfuse-worker', 'langfuse-postgres',
     'langfuse-clickhouse', 'langfuse-redis', 'langfuse-minio')
@@ -115,6 +120,7 @@ Available targets:
   .\make.ps1 test-stack-up - Throwaway Neo4j + backend + UI (:18000, :18081) for checks by hand
   .\make.ps1 test-stack-down - Stop the throwaway stack and delete its data
   .\make.ps1 clean         - Remove build artifacts and caches (dist, egg-info, __pycache__, ruff/pytest/mypy caches)
+  .\make.ps1 release       - Set version (-Version x.y.z), commit, tag and push the release
 "@
 }
 
@@ -200,6 +206,10 @@ $targets = [ordered]@{
     'test-stack-up' = { Invoke-Native $Python @('scripts/test_stack.py', 'up') }
     'test-stack-down' = { Invoke-Native $Python @('scripts/test_stack.py', 'down') }
     'clean'         = { Invoke-Clean }
+    'release'       = {
+        if (-not $Version) { throw 'Missing version: .\make.ps1 release -Version x.y.z' }
+        Invoke-Native 'bash' @('perform_release.sh', $Version)
+    }
 }
 
 try {

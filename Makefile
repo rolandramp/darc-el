@@ -2,9 +2,10 @@ COMPOSE ?= docker compose
 SERVICE ?= darc-el-backend
 UI_SERVICE ?= darc-el-ui
 PYTHON ?= python
+VERSION ?=
 LANGFUSE_SERVICES = langfuse-web langfuse-worker langfuse-postgres langfuse-clickhouse langfuse-redis langfuse-minio
 
-.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix format-check test test-ui-browser check hooks neo4j-test-up test-neo4j test-stack-up test-stack-down clean
+.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix format-check test test-ui-browser check hooks neo4j-test-up test-neo4j test-stack-up test-stack-down clean release
 
 help:
 	@echo "Available targets:"
@@ -51,6 +52,7 @@ help:
 	@echo "  make test-stack-up - Throwaway Neo4j + backend + UI (:18000, :18081) for checks by hand"
 	@echo "  make test-stack-down - Stop the throwaway stack and delete its data"
 	@echo "  make clean         - Remove build artifacts and caches (dist, egg-info, __pycache__, ruff/pytest/mypy caches)"
+	@echo "  make release       - Set version (VERSION=x.y.z), commit, tag and push the release"
 
 build:
 	cd darc-el-backend && hatch build
@@ -174,6 +176,13 @@ test-stack-up:
 
 test-stack-down:
 	$(PYTHON) scripts/test_stack.py down
+
+release:
+	@if [ -z "$(VERSION)" ]; then \
+		echo "Usage: make release VERSION=x.y.z" >&2; \
+		exit 2; \
+	fi
+	bash perform_release.sh "$(VERSION)"
 
 docker-build: compose-build
 
