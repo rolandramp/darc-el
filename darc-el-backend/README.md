@@ -1266,7 +1266,7 @@ ahead of the editable install, which points at the main checkout:
 `"<main checkout>/darc-el-backend/.venv/Scripts/python" -m pytest -q`. The repo path contains a
 space: quote every path.
 
-**Neo4j tests.** The Analysis store, chunk store and Prompt Set repository tests also run against Neo4j when
+**Neo4j tests.** The Analysis store, chunk store, Prompt Set repository and prompts CLI tests also run against Neo4j when
 `NEO4J_TEST_URI` (with `NEO4J_TEST_USER`, `NEO4J_TEST_PASS`) names a **throwaway** database; they
 wipe it. Otherwise they are skipped. Never point them at the live `darc-el-neo4j-kg`. The
 throwaway one comes from `compose.test.yml` (compose project `darc-el-test`, own volumes, host

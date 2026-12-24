@@ -19,13 +19,14 @@ from analysis.prompt_sets import (
     PromptSetVersion,
     parse_prompt_set,
 )
+from analysis.prompt_store import SEED_ZIP as IMAGE_SEED_ZIP
 from analysis.prompt_store import Neo4jPromptSetRepository, reset_seeded, version_to_node
 from infra.errors import Conflict, NotFound, ServiceUnavailable
 from infra.neo4j import Neo4jConnection
 from vocabulary import Property
 
 from tests.fakes import InMemoryPromptSetRepository
-from tests.paths import SEED_ZIP
+from tests.paths import REPO_ROOT, SEED_ZIP
 from tests.test_prompt_set_service import prompt_set_data
 
 NEO4J_TEST_URI = os.getenv("NEO4J_TEST_URI")
@@ -392,6 +393,12 @@ class StoredNodeTest(unittest.TestCase):
     def test_a_node_has_the_fingerprint_that_backends_up_to_0_8_5_need(self):
         [seeded] = [v for v in read_history_zip(SEED_ZIP.read_bytes()) if v.tag.endswith("dbde766")]
         self.assertEqual(version_to_node(seeded).get("fingerprint"), "aab21dbde766")
+
+
+class ImageSeedPathTest(unittest.TestCase):
+    def test_the_image_seeds_from_the_place_the_shipped_zip_is_copied_to(self):
+        """A wrong path is only logged, and leaves a fresh database without Prompt Sets."""
+        self.assertEqual(IMAGE_SEED_ZIP, Path("/app") / SEED_ZIP.relative_to(REPO_ROOT))
 
 
 class UnreachableNeo4jTest(unittest.TestCase):
