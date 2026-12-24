@@ -87,6 +87,19 @@ class ParsePromptSetTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "declares property overpotential"):
             parse_prompt_set(text, Property.STABILITY)
 
+    def test_a_text_that_only_one_yaml_parser_accepts_is_valid(self):
+        # libyaml refuses the first two, PyYAML's own parser the last: a stored text must stay
+        # readable whichever is used.
+        texts = {
+            "a block starting with a tab": "instructions: |\n  \tReport it.\n",
+            "an unknown directive": "%FOO bar\n---\ninstructions: Report it.\n",
+            "a trailing tab": "instructions: Report it.\t\n",
+        }
+        for name, text in texts.items():
+            with self.subTest(name):
+                prompt_set = parse_prompt_set(text + "property: stability\n")
+                self.assertEqual(prompt_set.instructions.strip(), "Report it.")
+
     def test_invalid_text_names_its_source(self):
         for text in ("property: [", "- a list", "property: overpotential\n"):
             with self.subTest(text=text), self.assertRaisesRegex(ValueError, "^upload: "):

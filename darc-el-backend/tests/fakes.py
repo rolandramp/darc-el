@@ -440,17 +440,6 @@ class InMemoryPromptSetRepository:
         with self._lock:
             return self._write(prop, text, prompt_set, note, base_version)
 
-    def save_many(self, texts: Any, *, note: str | None = None) -> list[Any]:
-        from analysis.prompt_sets import prepare_save
-
-        prepared = {prop: prepare_save(prop, text) for prop, text in texts.items()}
-        self.ensure_seeded()
-        with self._lock:
-            return [
-                self._write(prop, text, prompt_set, note, None)
-                for prop, (text, prompt_set) in prepared.items()
-            ]
-
     def import_versions(self, versions: Any) -> list[Any]:
         from analysis.prompt_sets import plan_import
 

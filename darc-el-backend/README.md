@@ -96,8 +96,9 @@ Property Analysis (see [Property Analysis](#property-analysis)):
   `base_version` is no longer the latest; unchanged text creates nothing, `created: false`).
 - `POST /prompt-sets/{prop}/versions/{number}/restore` copies an old version's text into a new version.
 - `GET /prompt-sets/{prop}/download[?version=N]` and `POST /prompt-sets/{prop}/upload` download
-  and upload one `<property>.yaml`; `GET /prompt-sets/download.zip` and
-  `POST /prompt-sets/upload.zip` do the same for every Property at once (see [Prompt Sets](#prompt-sets)).
+  and upload one `<property>.yaml`.
+- `GET /prompt-sets/download.zip` and `POST /prompt-sets/upload.zip` export and import the whole
+  prompt history, every version of every Property (see [Prompt Sets](#prompt-sets)).
 - `POST /analysis/trial` runs a Prompt Set Version on one Document (Prompt Trial; nothing
   stored): the one numbered `version`, or the latest when `version` is left out.
 - `POST /analysis/runs`, `GET /analysis/status`, `POST /analysis/runs/cancel` run an Analysis Run in the background.
@@ -528,7 +529,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 - **Saving a Prompt Set** (save, upload, restore) locks the Property's `PromptSet`, reads the
   latest number and creates the next `PromptSetVersion` in one transaction. Text equal to the
   latest version creates nothing. Versions are never changed or deleted.
-- **Importing Prompt Set Versions** (`import_versions`; no endpoint or command calls it yet)
+- **Importing Prompt Set Versions** (`POST /prompt-sets/upload.zip`)
   takes the same lock, for each Property in Property order, and adds the versions that are
   missing with the number, date and note they bring, in one transaction. One stored with the
   same text is skipped, and keeps its date and note. One stored with a different text, or a gap
@@ -918,8 +919,8 @@ carry an `assessment` (`cost or price figure`, `cost comparison`,
 and `none` always means not reported.
 
 Every save checks every example: its answer must fit the Property, and each `evidence`
-must be a quote from its `text`; an invalid Prompt Set is refused (400) and nothing is
-stored. Take examples from papers that are *not* in the Ground Truth, or that paper is
+must be a quote from its `text`; an invalid Prompt Set, or one with more than about 100,000
+values, is refused (400) and nothing is stored. Take examples from papers that are *not* in the Ground Truth, or that paper is
 dropped from the Benchmark.
 
 **Versions.** Every save (`PUT /prompt-sets/{prop}`, the UI's Prompts page), upload or
@@ -941,20 +942,28 @@ The first number is the file's `version` (default 1). After that, **editing
 `config/prompts/*.yaml` does not change a running install**: change the Prompt Set on the
 Prompts page or upload it.
 
-**Download and upload.** YAML is the exchange format:
+**Download and upload.** One version moves as YAML, the whole history as a zip:
 
 - `GET /prompt-sets/{prop}/download[?version=N]` returns `<property>.yaml`, byte for byte the
   stored text (the latest, or version N). `POST /prompt-sets/{prop}/upload` takes one YAML
   file (multipart `file`, optional `note` and `base_version`; without `base_version` it
   overwrites).
-- `GET /prompt-sets/download.zip` holds the latest `<property>.yaml` of every Property, with
-  no manifest. `POST /prompt-sets/upload.zip` (multipart `file`, optional `note`) takes any
-  subset of them and returns, per Property, whether a version was created. The whole zip is
-  rejected, with nothing written, if it holds an unknown file name, a file whose `property`
-  does not match its name, or an invalid Prompt Set.
+- `GET /prompt-sets/download.zip` returns the History Zip: every stored version of every
+  Property. `manifest.json` lists each with its Property, number, file, date and note, and
+  `<property>/v<number>.yaml` holds its text byte for byte. An unchanged history gives the
+  same bytes.
+- `POST /prompt-sets/upload.zip` (multipart `file`) imports a History Zip, which may hold any
+  subset of the Properties. It answers, per Property, the numbers `added`, how many versions
+  were `skipped` because they are stored with the same text, and the `latest` number. Refused
+  as a whole, with nothing written: 400 when the zip is not valid (`errors: [{file, error}]`),
+  409 when a version is stored with a different text or a number would be missing
+  (`errors: [{error}]`), 413 when it is over 20 MiB, packed or unpacked. 400 and 409 name
+  every problem, with three limits: a YAML file names only its first 20 errors, YAML files
+  after more than 1 MiB of invalid ones are named but not checked, and a manifest listing over
+  1000 more versions than the zip has files is refused without checking them.
 
-To back up Prompt Sets or move them to another install, download the zip and upload it
-there. The full history stays in Neo4j only.
+To back up the prompt history or move it to another install, download the zip and upload it
+there.
 
 ### Tailoring a prompt (the trial loop)
 

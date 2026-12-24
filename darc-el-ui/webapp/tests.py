@@ -1964,69 +1964,90 @@ class PromptsPageTest(SimpleTestCase):
         self.assertContains(response, "No file")
         self.assertNotIn("POST", [method for method, _, _ in self.calls])
 
-    def test_zip_upload_forwards_and_shows_results_per_property(self):
-        self.backend(
-            {
-                ("POST", "/prompt-sets/upload.zip"): (
-                    200,
-                    {
-                        "results": [
-                            {
-                                "property": "stability",
-                                "number": 4,
-                                "tag": "v4+eee",
-                                "created": True,
-                            },
-                            {
-                                "property": "overpotential",
-                                "number": 2,
-                                "tag": "v2+fff",
-                                "created": False,
-                            },
-                        ]
-                    },
-                )
-            }
-        )
+    def upload_zip(self, answer, **form):
+        """The Prompts page after an upload that the backend answers with `answer`."""
+        self.backend({("POST", "/prompt-sets/upload.zip"): answer})
         upload = SimpleUploadedFile("sets.zip", b"PK\x03\x04", "application/zip")
-        response = self.client.post(reverse("prompt_sets_upload"), {"file": upload, "note": "bulk"})
+        return self.client.post(reverse("prompt_sets_upload"), {"file": upload, **form})
+
+    def test_zip_upload_forwards_the_file_and_shows_what_was_added_and_skipped(self):
+        response = self.upload_zip(
+            (
+                200,
+                {
+                    "results": [
+                        {"property": "stability", "added": [17, 18], "skipped": 0, "latest": 18},
+                        {"property": "overpotential", "added": [], "skipped": 25, "latest": 26},
+                    ]
+                },
+            ),
+            note="bulk",
+        )
         method, path, kwargs = next(r for r in self.requests if r[0] == "POST")
         self.assertEqual(path, "/prompt-sets/upload.zip")
         self.assertEqual(kwargs["files"]["file"][:2], ("sets.zip", b"PK\x03\x04"))
-        self.assertEqual(kwargs["data"], {"note": "bulk"})
-        self.assertContains(response, "v4+eee")
-        self.assertContains(response, "new version")
-        self.assertContains(response, "unchanged")
+        self.assertNotIn("data", kwargs)  # each version brings its own note
+        self.assertContains(response, "<td>v17, v18</td><td>0</td><td>v18</td>", html=True)
+        self.assertContains(response, "<td>none</td><td>25</td><td>v26</td>", html=True)
         # The list below shows the Prompt Sets as they are after the upload.
         self.assertContains(response, "v3+ccc")
 
-    def test_rejected_zip_lists_every_bad_file(self):
-        self.backend(
-            {
-                ("POST", "/prompt-sets/upload.zip"): (
-                    400,
-                    {
-                        "detail": "the zip has bad entries",
-                        "errors": [
-                            {"file": "colour.yaml", "error": "not a Property"},
-                            {"file": "stability.yaml", "error": "instructions: field required"},
-                        ],
-                    },
-                )
-            }
+    def test_an_uploaded_zip_without_versions_says_so(self):
+        response = self.upload_zip((200, {"results": []}))
+        self.assertContains(response, "The zip holds no versions")
+
+    def test_an_invalid_zip_lists_every_problem_once(self):
+        response = self.upload_zip(
+            (
+                400,
+                {
+                    "detail": "nothing was saved: colour.yaml: not listed; a.yaml: no text",
+                    "errors": [
+                        {"file": "colour.yaml", "error": "not listed"},
+                        {"file": "a.yaml", "error": "no text"},
+                    ],
+                },
+            )
         )
-        upload = SimpleUploadedFile("sets.zip", b"PK", "application/zip")
-        response = self.client.post(reverse("prompt_sets_upload"), {"file": upload})
-        self.assertContains(response, "nothing was written")
-        self.assertContains(response, "the zip has bad entries")
-        self.assertContains(response, "colour.yaml")
-        self.assertContains(response, "instructions: field required")
+        self.assertContains(response, "Nothing was imported")
+        self.assertContains(response, "<li><code>colour.yaml</code>: not listed</li>", html=True)
+        self.assertContains(response, "<li><code>a.yaml</code>: no text</li>", html=True)
+        self.assertContains(response, "no text", count=1)
+
+    def test_a_conflicting_zip_lists_every_conflict(self):
+        problems = ["stability: version 1 is stored with a different text", "stability: a gap"]
+        response = self.upload_zip(
+            (
+                409,
+                {"detail": "; ".join(problems), "errors": [{"error": text} for text in problems]},
+            )
+        )
+        self.assertContains(response, "Nothing was imported")
+        for problem in problems:
+            self.assertContains(response, f"<li>{problem}</li>", html=True)
+
+    def test_a_zip_refused_as_a_whole_says_why(self):
+        for status, detail in ((400, "the file is not a zip"), (413, "the zip is over 20 MiB")):
+            with self.subTest(status=status):
+                response = self.upload_zip((status, {"detail": detail}))
+                self.assertContains(response, "Nothing was imported")
+                self.assertContains(response, detail)
+                self.assertNotContains(response, "backend returned")
 
     def test_zip_upload_with_neo4j_down(self):
-        self.backend({("POST", "/prompt-sets/upload.zip"): NEO4J_DOWN})
-        upload = SimpleUploadedFile("sets.zip", b"PK", "application/zip")
-        response = self.client.post(reverse("prompt_sets_upload"), {"file": upload})
+        response = self.upload_zip(NEO4J_DOWN)
         self.assertContains(response, "Neo4j is unreachable")
+        # Neo4j may have gone away after the import: only a refusal promises that.
+        self.assertNotContains(response, "Nothing was imported")
+
+    def test_only_the_yaml_upload_takes_a_note(self):
+        self.backend()
+        self.assertNotContains(self.client.get(reverse("prompts")), 'name="note"')
+        page = self.client.get(reverse("prompt_set", args=["stability"]))
+        upload_form = page.content.decode().split(reverse("prompt_set_upload", args=["stability"]))[
+            1
+        ]
+        self.assertIn('name="note"', upload_form.split("</form>")[0])
 
     TRIAL_RESULT = {
         "doi": "10.1/a",

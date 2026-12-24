@@ -1,13 +1,17 @@
 """The Prompt Set routes, on the in-memory repository in place of Neo4j."""
 
 import io
+import json
 import os
+import threading
 import unittest
 import warnings
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import yaml
+from analysis.prompt_archive import write_history_zip
 from analysis.prompt_store import Neo4jPromptSetRepository
 from analysis.routes import prompt_set_repository
 from fastapi.testclient import TestClient
@@ -330,18 +334,33 @@ def zipped(*entries: tuple[str, bytes | str], method: int = zipfile.ZIP_DEFLATED
     return buffer.getvalue()
 
 
+def manifest(*versions: tuple[str, int]) -> str:
+    """The manifest of a History Zip listing these (Property, number) pairs."""
+    return json.dumps(
+        {
+            "format": 1,
+            "versions": [
+                {
+                    "property": prop,
+                    "number": number,
+                    "file": f"{prop}/v{number:04d}.yaml",
+                    "created_at": "2026-12-20T17:27:51+00:00",
+                    "note": None,
+                }
+                for prop, number in versions
+            ],
+        }
+    )
+
+
 class PromptSetZipRouteTest(OnTheFakeRepository):
-    def upload_zip(self, content: bytes, **form):
+    def upload_zip(self, content: bytes):
         return self.http.post(
             "/prompt-sets/upload.zip",
             files={"file": ("prompt-sets.zip", content, "application/zip")},
-            data=form,
         )
 
-    def history_sizes(self) -> dict[str, int]:
-        return {prop.value: len(self.repository.history(prop)) for prop in Property}
-
-    def test_the_zip_download_holds_the_latest_yaml_of_every_property_that_has_one(self):
+    def test_the_zip_download_holds_every_version_of_every_property(self):
         self.versions_of_stability(2)
         self.repository.save(Property.OVERPOTENTIAL, "# c\n" + text())
 
@@ -351,102 +370,131 @@ class PromptSetZipRouteTest(OnTheFakeRepository):
         self.assertEqual(response.headers["content-type"], "application/zip")
         self.assertIn("attachment", response.headers["content-disposition"])
         with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-            self.assertEqual(sorted(archive.namelist()), ["overpotential.yaml", "stability.yaml"])
-            self.assertEqual(archive.read("stability.yaml").decode(), stability("Version 2."))
-            self.assertEqual(archive.read("overpotential.yaml").decode(), "# c\n" + text())
+            self.assertEqual(
+                archive.namelist(),
+                [
+                    "manifest.json",
+                    "overpotential/v0001.yaml",
+                    "stability/v0001.yaml",
+                    "stability/v0002.yaml",
+                ],
+            )
+            self.assertEqual(archive.read("stability/v0001.yaml").decode(), stability("Version 1."))
+            self.assertEqual(archive.read("overpotential/v0001.yaml").decode(), "# c\n" + text())
 
-    def test_uploading_the_downloaded_zip_again_changes_nothing(self):
+    def test_uploading_a_download_elsewhere_adds_every_version_with_its_date_and_note(self):
         self.versions_of_stability(2)
         self.repository.save(Property.OVERPOTENTIAL, text())
-        before = self.history_sizes()
+        history = self.repository.all_versions()
         downloaded = self.http.get("/prompt-sets/download.zip").content
+        self.repository.versions.clear()
 
-        response = self.upload_zip(downloaded, note="round trip")
-
-        self.assertEqual(response.status_code, 200, response.text)
-        results = response.json()["results"]
-        self.assertEqual(
-            [(r["property"], r["number"], r["created"]) for r in results],
-            [("overpotential", 1, False), ("stability", 2, False)],
-        )
-        self.assertEqual(self.history_sizes(), before)
-
-    def test_a_zip_upload_saves_each_changed_file_as_the_next_version_with_the_note(self):
-        self.versions_of_stability(1)
-        archive = zipped(
-            ("stability.yaml", "version: 4\n" + stability("Zipped.")),
-            ("overpotential.yaml", "\ufeff" + text()),
-        )
-
-        response = self.upload_zip(archive, note="bulk edit")
+        response = self.upload_zip(downloaded)
 
         self.assertEqual(response.status_code, 200, response.text)
-        results = {r["property"]: r for r in response.json()["results"]}
-        self.assertEqual(set(results), {"stability", "overpotential"})
         self.assertEqual(
-            (results["stability"]["number"], results["stability"]["created"]), (2, True)
+            response.json(),
+            {
+                "results": [
+                    {"property": "overpotential", "added": [1], "skipped": 0, "latest": 1},
+                    {"property": "stability", "added": [1, 2], "skipped": 0, "latest": 2},
+                ]
+            },
         )
-        self.assertRegex(results["stability"]["tag"], r"^v2\+[0-9a-f]{12}$")
-        self.assertEqual(results["overpotential"]["number"], 1)
-        latest = self.repository.latest(Property.STABILITY)
-        self.assertEqual((latest.note, latest.prompt_set.instructions), ("bulk edit", "Zipped."))
-        self.assertEqual(self.repository.latest(Property.OVERPOTENTIAL).text, text())
+        self.assertEqual(self.repository.all_versions(), history)
 
-    def test_a_zip_with_one_invalid_file_writes_nothing_and_names_that_file(self):
-        archive = zipped(
-            ("stability.yaml", stability("Fine.")),
-            ("overpotential.yaml", text(instructions="")),
+    def test_an_upload_skips_the_versions_already_stored(self):
+        self.versions_of_stability(3)
+        downloaded = self.http.get("/prompt-sets/download.zip").content
+        del self.repository.versions[Property.STABILITY][2]
+
+        first = self.upload_zip(downloaded).json()["results"]
+        second = self.upload_zip(downloaded).json()["results"]
+
+        self.assertEqual(
+            first, [{"property": "stability", "added": [3], "skipped": 2, "latest": 3}]
+        )
+        self.assertEqual(
+            second, [{"property": "stability", "added": [], "skipped": 3, "latest": 3}]
         )
 
-        response = self.upload_zip(archive)
-
-        self.assertEqual(response.status_code, 400, response.text)
-        self.assertEqual([e["file"] for e in response.json()["errors"]], ["overpotential.yaml"])
-        self.assertIn("overpotential.yaml", response.json()["detail"])
-        self.assertEqual(self.repository.list_latest(), [])
-
-    def test_every_bad_entry_of_a_zip_is_listed(self):
+    def test_an_invalid_zip_is_400_names_every_problem_and_writes_nothing(self):
         archive = zipped(
-            ("stability.yaml", stability()),
-            ("stability.yaml", stability("Again.")),
-            ("prompts/overpotential.yaml", text()),
+            ("manifest.json", manifest(("stability", 1), ("overpotential", 1))),
+            ("stability/v0001.yaml", stability()),
+            ("overpotential/v0001.yaml", text(instructions="")),
             ("README.md", "hello"),
-            ("overpotential.yaml", stability()),
-            ("economic_viability.yaml", "property: ["),
         )
 
         response = self.upload_zip(archive)
 
         self.assertEqual(response.status_code, 400, response.text)
-        self.assertEqual(
-            sorted(e["file"] for e in response.json()["errors"]),
-            [
-                "README.md",
-                "economic_viability.yaml",
-                "overpotential.yaml",
-                "prompts/overpotential.yaml",
-                "stability.yaml",
-            ],
-        )
-        self.assertEqual(self.repository.list_latest(), [])
+        errors = {e["file"]: e["error"] for e in response.json()["errors"]}
+        self.assertEqual(set(errors), {"overpotential/v0001.yaml", "README.md"})
+        self.assertIn("instructions", errors["overpotential/v0001.yaml"])
+        self.assertEqual(self.repository.all_versions(), [])
 
-    def test_not_a_zip_or_an_empty_zip_is_400(self):
-        for content in (b"not a zip", zipped()):
-            with self.subTest(content=content):
-                self.assertEqual(self.upload_zip(content).status_code, 400)
-
-    def test_a_zip_over_five_mebibytes_unpacked_is_413_and_writes_nothing(self):
-        bomb = zipped(*((f"x{n}.yaml", b"#" * (1024 * 1024)) for n in range(6)))
-        self.assertLess(len(bomb), 100_000)
-
-        self.assertEqual(self.upload_zip(bomb).status_code, 413)
-        self.assertEqual(self.repository.list_latest(), [])
-
-    def test_an_entry_over_one_mebibyte_is_refused(self):
-        big = stability() + "#" * (1024 * 1024) + "\n"
-        response = self.upload_zip(zipped(("stability.yaml", big)))
+    def test_a_file_that_is_not_a_zip_is_400(self):
+        response = self.upload_zip(b"not a zip")
         self.assertEqual(response.status_code, 400, response.text)
-        self.assertEqual(response.json()["errors"][0]["file"], "stability.yaml")
+        self.assertIn("not a zip", response.json()["detail"])
+
+    def test_conflicts_and_gaps_are_409_all_listed_and_nothing_is_written(self):
+        self.versions_of_stability(2)
+        self.repository.save(Property.OVERPOTENTIAL, text())
+        before = self.repository.all_versions()
+        archive = zipped(
+            ("manifest.json", manifest(("stability", 1), ("stability", 2), ("overpotential", 3))),
+            ("stability/v0001.yaml", stability("Other.")),
+            ("stability/v0002.yaml", stability("Another.")),
+            ("overpotential/v0003.yaml", text()),
+        )
+
+        response = self.upload_zip(archive)
+
+        self.assertEqual(response.status_code, 409, response.text)
+        errors = response.json()["errors"]
+        self.assertEqual(len(errors), 3, errors)
+        for error, pattern in zip(
+            errors,
+            ("overpotential: version 2 is missing", "stability: version 1", "stability: version 2"),
+            strict=True,
+        ):
+            self.assertIn(pattern, error["error"])
+        self.assertEqual(self.repository.all_versions(), before)
+
+    def test_a_zip_over_twenty_mebibytes_packed_or_unpacked_is_413_and_writes_nothing(self):
+        packed = b"x" * (20 * 1024 * 1024 + 1)
+        unpacked = zipped(*((f"x{n}.yaml", b"#" * (7 * 1024 * 1024)) for n in range(3)))
+        for name, content in (("packed", packed), ("unpacked", unpacked)):
+            with self.subTest(name):
+                self.assertEqual(self.upload_zip(content).status_code, 413)
+        self.assertEqual(self.repository.all_versions(), [])
+
+    def test_the_server_still_answers_while_it_reads_an_uploaded_zip(self):
+        reading, answered = threading.Event(), threading.Event()
+
+        def read(content):
+            reading.set()
+            self.assertTrue(answered.wait(10), "the server was blocked")
+            return []
+
+        # One event loop for both requests, as in the server.
+        with (
+            patch("analysis.routes.read_history_zip", read),
+            TestClient(main.app) as http,
+            ThreadPoolExecutor() as pool,
+        ):
+            upload = pool.submit(
+                http.post, "/prompt-sets/upload.zip", files={"file": ("p.zip", b"")}
+            )
+            self.assertTrue(reading.wait(10))
+            health = pool.submit(http.get, "/health")
+            try:
+                self.assertEqual(health.result(5).status_code, 200)
+            finally:
+                answered.set()
+            self.assertEqual(upload.result(10).status_code, 200)
 
     def test_the_zip_routes_are_not_taken_for_a_property(self):
         self.assertNotEqual(self.http.get("/prompt-sets/download.zip").status_code, 422)
@@ -515,7 +563,7 @@ class Neo4jDownTest(unittest.TestCase):
             ("GET", "/prompt-sets/stability/download", None),
             ("GET", "/prompt-sets/download.zip", None),
             ("POST", "/prompt-sets/stability/upload", ("stability.yaml", stability())),
-            ("POST", "/prompt-sets/upload.zip", ("p.zip", zipped(("stability.yaml", stability())))),
+            ("POST", "/prompt-sets/upload.zip", ("p.zip", write_history_zip([]))),
         )
         for method, path, upload in requests:
             with self.subTest(method=method, path=path):

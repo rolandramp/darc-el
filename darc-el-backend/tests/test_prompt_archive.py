@@ -166,7 +166,7 @@ class SizeLimitTest(unittest.TestCase):
 
     def test_a_text_larger_than_an_uploaded_file_may_be_can_be_read_back(self):
         # A text saved through the API has no size cap, and must not make the export useless.
-        large = [version(text=yaml_text() + "#" * MAX_FILE_BYTES + "\n")]
+        large = [version(text=yaml_text(instructions="x" * MAX_FILE_BYTES))]
         self.assertEqual(read_history_zip(write_history_zip(large)), large)
 
 
@@ -231,6 +231,66 @@ class InvalidZipTest(unittest.TestCase):
         for name, (text, pattern) in cases.items():
             with self.subTest(name):
                 self.assert_refused(zipped({"manifest.json": text}), {"manifest.json": pattern})
+
+    def test_a_text_with_very_many_problems_gives_a_short_message(self):
+        text = "property: stability\ninstructions: Report it.\nexamples: [" + "{}," * 5000 + "]\n"
+        content = zipped({"manifest.json": manifest(listed()), V2: text})
+
+        [(name, problem)] = self.problems(content).items()
+
+        self.assertEqual(name, V2)
+        self.assertIn("examples.0.text: Field required", problem)
+        self.assertRegex(problem, r"and \d+ more")
+        self.assertLess(len(problem), 5000)
+
+    def test_a_text_with_far_too_many_values_is_refused_before_they_are_built(self):
+        many = yaml_text() + "examples: [" + "{}," * 400_000 + "]\n"
+        # 300 times 300 times 300 values, in a few KB.
+        repeated = yaml_text() + (
+            f"a: &a [{'{},' * 300}]\nb: &b [{'*a,' * 300}]\nexamples: [{'*b,' * 300}]\n"
+        )
+        # A string of 100 KB, 400 times: directly, and inside a list.
+        long = f"a: &a {'x' * 100_000}\n"
+        string = yaml_text() + long + f"b: [{'*a,' * 400}]\n"
+        nested = yaml_text() + long + f"b: &b [*a]\nc: [{'*b,' * 400}]\n"
+        cases = {
+            "many": many,
+            "repeated by aliases": repeated,
+            "a long string repeated": string,
+            "a long string repeated in a list": nested,
+        }
+        for name, text in cases.items():
+            with self.subTest(name):
+                content = zipped({"manifest.json": manifest(listed()), V2: text})
+                tracemalloc.start()
+                try:
+                    self.assert_refused(content, {V2: "too many values"})
+                    _, peak = tracemalloc.get_traced_memory()
+                finally:
+                    tracemalloc.stop()
+                self.assertLess(peak, 50 * 1024 * 1024)
+
+    def test_after_a_lot_of_invalid_text_the_other_files_are_named_but_not_checked(self):
+        # Refusing a text can take long, so a zip full of invalid ones would take minutes.
+        broken = "#" * 600_000 + "\nproperty: ["
+        names = [f"stability/v000{number}.yaml" for number in (1, 2, 3)]
+        content = zipped(
+            {"manifest.json": manifest(*(listed(number=number) for number in (1, 2, 3)))}
+            | dict.fromkeys(names, broken)
+        )
+        self.assert_refused(
+            content,
+            {names[0]: "not valid YAML", names[1]: "not valid YAML", names[2]: "^not checked"},
+        )
+
+    def test_a_manifest_listing_far_more_versions_than_files_gives_a_short_message(self):
+        content = zipped({"manifest.json": manifest(*[{}] * 5000), V2: yaml_text()})
+
+        [(name, problem)] = self.problems(content).items()
+
+        self.assertEqual(name, "manifest.json")
+        self.assertRegex(problem, "lists 5000 versions, but the zip holds 1 file")
+        self.assertLess(len(problem), 1000)
 
     def test_an_invalid_field_of_a_version(self):
         cases = {

@@ -87,6 +87,14 @@ class RepositoryContract:
         folder = self.seed_folder(overpotential=text(version=202612201727))
         self.assertEqual(self.seeded_repository(folder).latest(OVERPOTENTIAL).number, 1)
 
+    def test_the_version_key_of_a_seed_file_with_a_trailing_tab_is_read(self):
+        folder = self.seed_folder(overpotential=text() + "version: 3\t\n")
+        self.assertEqual(self.seeded_repository(folder).latest(OVERPOTENTIAL).number, 3)
+
+    def test_a_seed_file_that_cannot_be_stored_leaves_its_property_without_a_prompt_set(self):
+        folder = self.seed_folder(overpotential=text() + 'retrieval_queries: ["\\ud800"]\n')
+        self.assertEqual(self.seeded_repository(folder).list_latest(), [])
+
     def test_seeding_again_or_after_a_restart_creates_no_duplicates(self):
         folder = self.seed_folder(overpotential=text(version=3))
         repository = self.seeded_repository(folder)
@@ -201,26 +209,6 @@ class RepositoryContract:
 
         latest = {v.property: v.number for v in self.repository.list_latest()}
         self.assertEqual(latest, {OVERPOTENTIAL: 2, Property.STABILITY: 1})
-
-    def test_save_many_stores_each_changed_text_and_skips_the_unchanged(self):
-        self.repository.save(OVERPOTENTIAL, text())
-        stability = text(property="stability", examples=[])
-
-        results = self.repository.save_many(
-            {OVERPOTENTIAL: text(), STABILITY: stability}, note="import"
-        )
-
-        self.assertEqual([r.version.property for r in results], [OVERPOTENTIAL, STABILITY])
-        self.assertEqual([r.created for r in results], [False, True])
-        self.assertEqual(self.repository.latest(OVERPOTENTIAL).number, 1)
-        self.assertEqual(self.repository.latest(STABILITY).note, "import")
-        self.assertEqual(self.repository.latest(STABILITY).text, stability)
-
-    def test_save_many_with_one_invalid_text_writes_nothing(self):
-        texts = {OVERPOTENTIAL: text(), STABILITY: text(instructions="")}
-        with self.assertRaises(ValueError):
-            self.repository.save_many(texts)
-        self.assertEqual(self.repository.list_latest(), [])
 
     def test_all_versions_are_listed_by_property_then_number(self):
         self.repository.save(STABILITY, version(STABILITY, 1).text)
@@ -362,7 +350,6 @@ class UnreachableNeo4jTest(unittest.TestCase):
             lambda: repository.history(OVERPOTENTIAL),
             lambda: repository.get(OVERPOTENTIAL, 1),
             lambda: repository.save(OVERPOTENTIAL, text()),
-            lambda: repository.save_many({OVERPOTENTIAL: text()}),
             repository.all_versions,
             lambda: repository.import_versions([version(OVERPOTENTIAL, 1)]),
         )

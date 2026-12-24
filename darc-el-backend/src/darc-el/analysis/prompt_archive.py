@@ -1,13 +1,10 @@
-"""Prompt Sets as files: one `<property>.yaml`, or a zip of them, for download and upload, and
-the History Zip.
+"""Prompt Sets as files: one `<property>.yaml` for download and upload, and the History Zip.
 
-An uploaded file is decoded as UTF-8 (a byte order mark is dropped). A zip is checked whole
-before anything is saved: every entry must be `<property>.yaml` at its root, once, declaring
-that Property, and a valid Prompt Set; any bad entry rejects the zip, and every bad entry is
-named.
+An uploaded file is decoded as UTF-8 (a byte order mark is dropped).
 
 The History Zip holds Prompt Set Versions: `manifest.json` lists each with its Property, number,
-file, date and note, and `<property>/v<number>.yaml` holds its text. It is checked whole too.
+file, date and note, and `<property>/v<number>.yaml` holds its text. It is checked whole before
+anything is saved: any problem rejects the zip, and every problem is named.
 """
 
 from __future__ import annotations
@@ -28,11 +25,15 @@ from vocabulary import Property
 from .prompt_sets import MAX_NUMBER, PromptSetVersion, missing_versions, parse_prompt_set
 
 MAX_FILE_BYTES = 1024 * 1024
-MAX_ZIP_BYTES = 5 * 1024 * 1024
 
 MANIFEST = "manifest.json"
 HISTORY_FORMAT = 1
 MAX_HISTORY_ZIP_BYTES = 20 * 1024 * 1024
+# How many more versions than files a manifest may list and still have each problem named.
+MAX_WITHOUT_FILE = 1000
+# After how much invalid text the remaining texts are not checked: refusing one can take seconds
+# per MB. Real Prompt Sets are a few KB each.
+MAX_REFUSED_BYTES = 1024 * 1024
 
 # What zipfile raises for a damaged, cut off or encrypted entry.
 _UNREADABLE = (zipfile.BadZipFile, zlib.error, EOFError, OverflowError, RuntimeError, ValueError)
@@ -60,10 +61,11 @@ def file_name(prop: Property) -> str:
     return f"{prop.value}.yaml"
 
 
-def decode_upload(content: bytes, limit: int = MAX_FILE_BYTES) -> str:
-    """The text of an uploaded file; UploadTooLarge over limit, ValueError if not UTF-8."""
-    if len(content) > limit:
-        raise UploadTooLarge(f"the file is over {limit // 1024} KiB")
+def decode_upload(content: bytes) -> str:
+    """The text of an uploaded file; UploadTooLarge over MAX_FILE_BYTES, ValueError if not
+    UTF-8."""
+    if len(content) > MAX_FILE_BYTES:
+        raise UploadTooLarge(f"the file is over {MAX_FILE_BYTES // 1024} KiB")
     return _decode(content, "utf-8-sig")
 
 
@@ -72,73 +74,6 @@ def _decode(content: bytes, encoding: str) -> str:
         return content.decode(encoding)
     except UnicodeDecodeError as exc:
         raise ValueError(f"the file is not UTF-8 text: {exc}") from exc
-
-
-def write_zip(versions: Iterable[PromptSetVersion]) -> bytes:
-    """A zip holding `<property>.yaml`, the stored text, for every version given."""
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
-        for version in versions:
-            archive.writestr(file_name(version.property), version.text.encode("utf-8"))
-    return buffer.getvalue()
-
-
-_BY_NAME = {file_name(prop): prop for prop in Property}
-
-
-def read_zip(content: bytes) -> dict[Property, str]:
-    """The text of every Prompt Set in an uploaded zip, in Property order, all checked.
-    UploadTooLarge when the zip or an entry unpacked is too large; ArchiveInvalid naming
-    every bad entry otherwise."""
-    errors: dict[str, str] = {}
-    texts: dict[Property, str] = {}
-    with _open_zip(content, MAX_ZIP_BYTES) as archive:
-        for info in archive.infolist():
-            name = info.filename
-            prop = _BY_NAME.get(name)
-            if prop is None:
-                known = ", ".join(_BY_NAME)
-                errors[name] = f"not a Prompt Set file name (expected one of {known})"
-            elif prop in texts or name in errors:
-                errors[name] = "appears more than once"
-            else:
-                try:
-                    texts[prop] = _entry_text(archive, info)
-                    parse_prompt_set(texts[prop], prop)
-                except ValueError as exc:
-                    errors[name] = str(exc)
-    if not errors and not texts:
-        raise ValueError("the zip holds no Prompt Set")
-    if errors:
-        raise ArchiveInvalid(errors)
-    return {prop: texts[prop] for prop in Property if prop in texts}
-
-
-def _open_zip(content: bytes, limit: int) -> zipfile.ZipFile:
-    """The zip, its size and the sizes its entries declare checked against limit."""
-    if len(content) > limit:
-        raise UploadTooLarge(f"the zip is over {limit // (1024 * 1024)} MiB")
-    try:
-        archive = zipfile.ZipFile(io.BytesIO(content))
-    except (zipfile.BadZipFile, NotImplementedError) as exc:  # the latter: a later zip version
-        raise ValueError(f"the file is not a zip: {exc}") from exc
-    if sum(info.file_size for info in archive.infolist()) > limit:
-        raise UploadTooLarge(f"the zip unpacks to over {limit // (1024 * 1024)} MiB")
-    return archive
-
-
-def _read_capped(archive: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int) -> bytes:
-    """At most one byte over limit, which is enough to tell that the entry is too large: the
-    size in its header may lie."""
-    with archive.open(info) as entry:
-        return entry.read(limit + 1)
-
-
-def _entry_text(archive: zipfile.ZipFile, info: zipfile.ZipInfo) -> str:
-    try:
-        return decode_upload(_read_capped(archive, info, MAX_FILE_BYTES))
-    except UploadTooLarge as exc:
-        raise ValueError(str(exc)) from exc
 
 
 # -- the History Zip ------------------------------------------------------------------------------
@@ -190,7 +125,7 @@ def read_history_zip(content: bytes) -> list[PromptSetVersion]:
     written. UploadTooLarge when it is too large, packed or unpacked; ArchiveInvalid naming
     every problem when it is not a valid History Zip."""
     problems: dict[str, list[str]] = defaultdict(list)
-    with _open_zip(content, MAX_HISTORY_ZIP_BYTES) as archive:
+    with _open_zip(content) as archive:
         # Tools that zip a folder add empty entries for the folders themselves.
         infos = [i for i in archive.infolist() if not (i.is_dir() and i.file_size == 0)]
         names = {info.filename for info in infos}
@@ -199,7 +134,7 @@ def read_history_zip(content: bytes) -> list[PromptSetVersion]:
         problems[MANIFEST].append(_no_manifest(names))
     versions: list[PromptSetVersion] = []
     if MANIFEST in contents:
-        entries = _listed_versions(contents[MANIFEST], problems[MANIFEST])
+        entries = _listed_versions(contents[MANIFEST], len(names) - 1, problems[MANIFEST])
         if entries is not None:
             versions = _check_versions(entries, names, contents, problems)
     errors = {name: "; ".join(found) for name, found in problems.items() if found}
@@ -208,8 +143,30 @@ def read_history_zip(content: bytes) -> list[PromptSetVersion]:
     return sorted(versions, key=_history_order)
 
 
+def _open_zip(content: bytes) -> zipfile.ZipFile:
+    """The zip, its size and the sizes its entries declare checked against
+    MAX_HISTORY_ZIP_BYTES."""
+    limit = MAX_HISTORY_ZIP_BYTES
+    if len(content) > limit:
+        raise UploadTooLarge(f"the zip is over {limit // (1024 * 1024)} MiB")
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(content))
+    except (zipfile.BadZipFile, NotImplementedError) as exc:  # the latter: a later zip version
+        raise ValueError(f"the file is not a zip: {exc}") from exc
+    if sum(info.file_size for info in archive.infolist()) > limit:
+        raise UploadTooLarge(f"the zip unpacks to over {limit // (1024 * 1024)} MiB")
+    return archive
+
+
+def _read_capped(archive: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int) -> bytes:
+    """At most one byte over limit, which is enough to tell that the entry is too large: the
+    size in its header may lie."""
+    with archive.open(info) as entry:
+        return entry.read(limit + 1)
+
+
 def _no_manifest(names: set[str]) -> str:
-    if names & _BY_NAME.keys():
+    if names & {file_name(prop) for prop in Property}:
         return (
             "missing: this is an old zip of the latest Prompt Sets only; "
             "upload its YAML files one by one"
@@ -269,8 +226,9 @@ class _ListedVersion(BaseModel):
         return value
 
 
-def _listed_versions(content: bytes, problems: list[str]) -> list[Any] | None:
-    """The manifest's `versions`, themselves unchecked; None when the manifest is unusable."""
+def _listed_versions(content: bytes, file_count: int, problems: list[str]) -> list[Any] | None:
+    """The manifest's `versions`, themselves unchecked; None when the manifest is unusable.
+    file_count is how many other files the zip holds."""
     try:
         manifest = json.loads(content)
     except (ValueError, RecursionError) as exc:
@@ -286,7 +244,16 @@ def _listed_versions(content: bytes, problems: list[str]) -> list[Any] | None:
     if not isinstance(manifest.get("versions"), list):
         problems.append("`versions` is not a list")
         return None
-    return manifest["versions"]
+    versions = manifest["versions"]
+    # Every version has its own file. Far more versions than files are not checked one by one:
+    # a zip of a few KB can list millions, each with several problems to name.
+    if len(versions) > file_count + MAX_WITHOUT_FILE:
+        problems.append(
+            f"lists {len(versions)} versions, but the zip holds {file_count} "
+            f"{'file' if file_count == 1 else 'files'} for them"
+        )
+        return None
+    return versions
 
 
 def _check_versions(
@@ -302,6 +269,7 @@ def _check_versions(
     elsewhere: set[int] = set()  # numbers of entries whose Property is invalid
     unknown: Counter[Property | None] = Counter()  # entries whose number is invalid
     files: set[str] = set()
+    refused_bytes = 0
     for place, entry in enumerate(entries, start=1):
         listed, invalid = _valid_fields(entry)
         problems[MANIFEST].extend(f"entry {place}: {problem}" for problem in invalid)
@@ -322,6 +290,9 @@ def _check_versions(
             problems[name].append("listed in the manifest, but not in the zip")
         if name not in contents:
             continue
+        if refused_bytes > MAX_REFUSED_BYTES:
+            problems[name].append("not checked, because too much of the zip is invalid already")
+            continue
         try:
             # Not utf-8-sig: a byte order mark is part of the stored text.
             text = _decode(contents[name], "utf-8")
@@ -329,6 +300,7 @@ def _check_versions(
             fingerprint = prompt_set.fingerprint()
         except ValueError as exc:
             problems[name].append(str(exc))
+            refused_bytes += len(contents[name])
             continue
         if not invalid:
             versions.append(

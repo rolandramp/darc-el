@@ -14,7 +14,7 @@ again for a Property that has a version. An import does not count as such a call
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -250,22 +250,6 @@ class Neo4jPromptSetRepository:
 
         def write(tx: Any) -> SaveResult:
             return _write_version(tx, prop, text, prompt_set, note, base_version)
-
-        with self._reachable(), self._session() as session:
-            return session.execute_write(write)
-
-    def save_many(
-        self, texts: Mapping[Property, str], *, note: str | None = None
-    ) -> list[SaveResult]:
-        # Every text is checked before anything is written.
-        prepared = {prop: prepare_save(prop, text) for prop, text in texts.items()}
-        self.ensure_seeded()
-
-        def write(tx: Any) -> list[SaveResult]:
-            return [
-                _write_version(tx, prop, text, prompt_set, note, None)
-                for prop, (text, prompt_set) in prepared.items()
-            ]
 
         with self._reachable(), self._session() as session:
             return session.execute_write(write)

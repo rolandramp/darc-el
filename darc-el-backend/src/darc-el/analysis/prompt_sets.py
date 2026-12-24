@@ -15,7 +15,7 @@ from typing import Any, Protocol
 import yaml
 from infra.doi import normalize_doi
 from infra.errors import Conflict, NotFound
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
 from vocabulary import Property
 
 from .models import ANSWER_FORMAT, PropertyAnswer
@@ -25,6 +25,27 @@ logger = logging.getLogger(__name__)
 # The highest version number a seed file or a History Zip may bring: far more than any history
 # has, and Neo4j can count on from it.
 MAX_NUMBER = 2**31 - 1
+
+# libyaml's loader first, where PyYAML was built with it: several times faster on a large text.
+# Each accepts a few texts that the other refuses, mostly about tabs, and a stored text must
+# stay readable, so PyYAML's own loader is tried next.
+_YAML_LOADERS = tuple(
+    dict.fromkeys((getattr(yaml, "CSafeLoader", yaml.SafeLoader), yaml.SafeLoader))
+)
+
+# How many YAML events (roughly, values) a text may have, aliases counted in full. A Prompt Set
+# has a few hundred; a text of a few MB, or of a few KB with aliases, can fill the memory.
+MAX_YAML_EVENTS = 100_000
+
+# How many characters aliases may add to a text: a long string can be repeated many times too.
+MAX_REPEATED_CHARACTERS = 1_000_000
+
+# How deep a text may be nested: a Prompt Set is 6 levels deep. PyYAML's own parser gets very
+# slow far down.
+MAX_YAML_DEPTH = 100
+
+# How many errors of one invalid Prompt Set its message names: a short text can have thousands.
+MAX_NAMED_ERRORS = 20
 
 
 def _squash(text: str) -> str:
@@ -91,21 +112,78 @@ class PromptSet(BaseModel):
         return {example.source_doi for example in self.examples if example.source_doi}
 
 
+def _load_yaml(text: str) -> Any:
+    """The value of a YAML text; ValueError when it is not valid or has too many values."""
+    failure: Exception | None = None
+    for loader in _YAML_LOADERS:
+        try:
+            if _has_too_many_values(text, loader):
+                break
+            return yaml.load(text, Loader=loader)
+        # Besides YAMLError, PyYAML lets through what its constructors raise for a value that
+        # does not fit its tag (KeyError, AttributeError, ...), and RecursionError for deep
+        # nesting.
+        except Exception as exc:
+            failure = exc
+    else:
+        raise ValueError(f"not valid YAML: {failure}") from failure
+    raise ValueError("too many values for a Prompt Set")
+
+
+def _has_too_many_values(text: str, loader: Any) -> bool:
+    """Counted while parsing, before any value is built. An alias counts as what it repeats."""
+    events = characters = 0
+    sizes: dict[str, tuple[int, int]] = {}  # of every anchor: its events and characters
+    started: list[tuple[str | None, int, int]] = []  # open collections: anchor, counts before
+    for event in yaml.parse(text, Loader=loader):
+        if isinstance(event, yaml.CollectionStartEvent):
+            started.append((event.anchor, events, characters))
+            if len(started) > MAX_YAML_DEPTH:
+                raise ValueError("nested too deep")
+        size = (1, 0)
+        if isinstance(event, yaml.AliasEvent):
+            size = sizes.get(event.anchor, size)
+        elif isinstance(event, yaml.ScalarEvent):
+            size = (1, len(event.value))
+            if event.anchor is not None:
+                sizes[event.anchor] = size
+        events += size[0]
+        characters += size[1]
+        if isinstance(event, yaml.CollectionEndEvent):
+            anchor, events_before, characters_before = started.pop()
+            if anchor is not None:
+                sizes[anchor] = (events - events_before, characters - characters_before)
+        if events > MAX_YAML_EVENTS or characters > len(text) + MAX_REPEATED_CHARACTERS:
+            return True
+    return False
+
+
+def _first_errors(invalid: ValidationError) -> str:
+    """The first MAX_NAMED_ERRORS errors, each with its place, and how many more there are."""
+    # include_input would copy the text into every error.
+    errors = invalid.errors(include_url=False, include_context=False, include_input=False)
+    lines = []
+    for error in errors[:MAX_NAMED_ERRORS]:
+        place = ".".join(str(part) for part in error["loc"])
+        lines.append(f"{place}: {error['msg']}" if place else error["msg"])
+    if len(errors) > MAX_NAMED_ERRORS:
+        lines.append(f"and {len(errors) - MAX_NAMED_ERRORS} more")
+    return "; ".join(lines)
+
+
 def parse_prompt_set(text: str, prop: Property | None = None, source: str = "") -> PromptSet:
     """Validate the YAML text of a Prompt Set; with prop, it must declare that Property."""
     prefix = f"{source}: " if source else ""
     try:
-        data = yaml.safe_load(text)
-    # Besides YAMLError, PyYAML lets through what its constructors raise for a value that does
-    # not fit its tag (KeyError, AttributeError, ...), and RecursionError for deep nesting.
-    except Exception as exc:
-        raise ValueError(f"{prefix}not valid YAML: {exc}") from exc
+        data = _load_yaml(text)
+    except ValueError as exc:
+        raise ValueError(f"{prefix}{exc}") from exc
     if not isinstance(data, dict):
         raise ValueError(f"{prefix}expected a mapping at the top level")
     try:
         prompt_set = PromptSet.model_validate(data)
-    except ValueError as exc:
-        raise ValueError(f"{prefix}{exc}") from exc
+    except ValidationError as exc:
+        raise ValueError(f"{prefix}{_first_errors(exc)}") from exc
     if prop is not None and prompt_set.property is not prop:
         raise ValueError(f"{prefix}declares property {prompt_set.property.value}")
     return prompt_set
@@ -208,13 +286,6 @@ class PromptSetRepository(Protocol):
         nothing is written then. Text equal to the latest is a no-op (`created=False`)."""
         ...
 
-    def save_many(
-        self, texts: Mapping[Property, str], *, note: str | None = None
-    ) -> list[SaveResult]:
-        """Save each text as with save (without a base_version check), all or nothing: one
-        invalid text is a ValueError and nothing is written. Results in the order given."""
-        ...
-
     def import_versions(self, versions: Iterable[PromptSetVersion]) -> list[ImportResult]:
         """Add the versions that are not stored yet, each with its number, date and note, all
         or nothing; see plan_import for the rules and for what versions may hold. Does not
@@ -283,6 +354,11 @@ class ImportConflict(Conflict):
         self.problems = problems
         super().__init__(f"nothing was imported: {'; '.join(problems)}")
 
+    @property
+    def response_fields(self) -> dict[str, list[dict[str, str]]]:
+        """The 409 answer names every problem: `errors: [{error}]`."""
+        return {"errors": [{"error": problem} for problem in self.problems]}
+
 
 def plan_import(
     stored: Mapping[Property, Mapping[int, str]], versions: Iterable[PromptSetVersion]
@@ -337,17 +413,17 @@ def read_seed(directory: str | Path, prop: Property) -> PromptSetVersion | None:
     path = prompt_set_path(directory, prop)
     try:
         text, prompt_set = prepare_save(prop, path.read_text(encoding="utf-8"))
+        return new_version(prop, _seed_number(text), text, prompt_set, SEED_NOTE)
     except (OSError, UnicodeDecodeError) as exc:
         logger.warning("no seed for the %s Prompt Set: %s", prop.value, exc)
         return None
     except ValueError as exc:
         logger.warning("the %s seed file %s is invalid: %s", prop.value, path, exc)
         return None
-    return new_version(prop, _seed_number(text), text, prompt_set, SEED_NOTE)
 
 
 def _seed_number(text: str) -> int:
     """The hand-set `version` key of a seed file, so numbering visibly carries on; default 1."""
-    raw = yaml.safe_load(text).get("version")
+    raw = _load_yaml(text).get("version")
     valid = isinstance(raw, int) and not isinstance(raw, bool) and 1 <= raw <= MAX_NUMBER
     return raw if valid else 1

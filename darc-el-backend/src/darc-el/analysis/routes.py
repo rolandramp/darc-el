@@ -18,11 +18,11 @@ from .models import AnalysisRun, AnalysisRunRequest
 from .operation import KIND, finding_payload, run_payload, start
 from .prompt_archive import (
     MAX_FILE_BYTES,
-    MAX_ZIP_BYTES,
+    MAX_HISTORY_ZIP_BYTES,
     decode_upload,
     file_name,
-    read_zip,
-    write_zip,
+    read_history_zip,
+    write_history_zip,
 )
 from .prompt_sets import PromptSetRepository, PromptSetVersion, SaveResult
 from .store import AnalysisStore
@@ -139,20 +139,22 @@ def _version_detail(version: PromptSetVersion) -> dict[str, Any]:
 
 @router.get(
     "/prompt-sets/download.zip",
-    summary="Download every Prompt Set as a zip",
+    summary="Download the prompt history as a zip",
     description=(
-        "A zip holding `<property>.yaml`, the stored text of the latest version, for every "
-        "Property that has a Prompt Set; no manifest."
+        "The History Zip: every stored Prompt Set Version of every Property. `manifest.json` "
+        "lists each with its number, date and note, and `<property>/v<number>.yaml` holds its "
+        "text as stored. An unchanged history gives the same bytes."
     ),
     response_class=Response,
     responses={
         200: {"content": {"application/zip": {}}},
+        413: {"description": "The zip would be over 20 MiB, too large to be uploaded again."},
         503: {"description": "Neo4j cannot be reached."},
     },
 )
 def download_prompt_sets_zip(repository: Repository) -> Response:
     return Response(
-        content=write_zip(repository.list_latest()),
+        content=write_history_zip(repository.all_versions()),
         media_type="application/zip",
         headers={"Content-Disposition": 'attachment; filename="prompt-sets.zip"'},
     )
@@ -160,39 +162,39 @@ def download_prompt_sets_zip(repository: Repository) -> Response:
 
 @router.post(
     "/prompt-sets/upload.zip",
-    summary="Upload Prompt Sets as a zip",
+    summary="Import a zip of the prompt history",
     description=(
-        "Imports a zip of `<property>.yaml` files at its root, any subset of the Properties. "
-        "Every entry is checked first; an unknown or repeated name, a file whose `property` is "
-        "not its name, or an invalid Prompt Set rejects the whole zip and nothing is saved. "
-        "Then all are saved in one transaction: each changed file becomes the next version of "
-        "its Property, with the note; an unchanged one creates nothing (`created: false`). "
-        "A `version` key in a file is ignored."
+        "Imports a History Zip, as `download.zip` gives it, holding any of the Properties. It "
+        "is checked whole first. Then, in one transaction, every version that is not stored yet "
+        "is added with its number, date and note, and one stored with the same text is skipped. "
+        "A version stored with a different text, or a gap in a Property's numbers, refuses the "
+        "whole zip. The highest number of each Property is live afterwards."
     ),
-    response_description="`results`: per Property, in Property order, the version that is now "
-    "the latest and whether it was created.",
+    response_description="`results`: per Property in the zip, in Property order, the numbers "
+    "`added`, how many versions were `skipped`, and the `latest` number.",
     responses={
         400: {
-            "description": "Not a zip, an empty zip, or bad entries: `detail` says why and "
-            "`errors` lists every bad entry as `{file, error}`."
+            "description": "Not a zip, or not a valid History Zip: `detail` says why, and "
+            "`errors` lists every problem as `{file, error}`. Nothing is written."
         },
-        413: {"description": "The zip is over 5 MiB, packed or unpacked, or an entry over 1 MiB."},
+        409: {
+            "description": "Conflicts with the stored versions, or gaps: `errors` lists every "
+            "one as `{error}`. Nothing is written."
+        },
+        413: {"description": "The zip is over 20 MiB, packed or unpacked."},
         503: {"description": "Neo4j cannot be reached."},
     },
 )
 async def upload_prompt_sets_zip(
     repository: Repository,
-    file: Annotated[UploadFile, File(description="The zip.")],
-    note: Annotated[str | None, Form(description="Why; stored on every version created.")] = None,
+    file: Annotated[UploadFile, File(description="The History Zip.")],
 ) -> dict[str, Any]:
     # One byte over the cap is enough to know the upload is too large.
-    texts = read_zip(await file.read(MAX_ZIP_BYTES + 1))
-    results = await run_in_threadpool(repository.save_many, texts, note=note or None)
-    return {
-        "results": [
-            _version_metadata(result.version) | {"created": result.created} for result in results
-        ]
-    }
+    content = await file.read(MAX_HISTORY_ZIP_BYTES + 1)
+    # Reading a large zip takes seconds: not on the event loop, or no other request is answered.
+    versions = await run_in_threadpool(read_history_zip, content)
+    results = await run_in_threadpool(repository.import_versions, versions)
+    return {"results": [result.model_dump(mode="json") for result in results]}
 
 
 @router.get(
