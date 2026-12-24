@@ -16,24 +16,5 @@
     </article>
 </section>
 <noscript><p class="error">The states are loaded with JavaScript, which is turned off.</p></noscript>
-<script>
-    // Load each card by itself, so neither the page nor the other card waits for it: a service
-    // that is not running can take seconds to answer.
-    document.querySelectorAll("[data-card]").forEach(async (card) => {
-        try {
-            const response = await fetch(card.dataset.card, { cache: "no-store" });
-            if (!response.ok) throw new Error(`the UI returned ${response.status}`);
-            card.innerHTML = await response.text();
-        } catch (error) {
-            const pill = card.querySelector(".pill");
-            if (pill) pill.textContent = "Not loaded";
-            const message = document.createElement("p");
-            message.className = "error";
-            message.textContent = `Could not load this: ${error.message}. Reload the page to try again.`;
-            card.append(message);
-        } finally {
-            card.removeAttribute("aria-busy");
-        }
-    });
-</script>
+{% include "webapp/_load_cards.html" %}
 {% endblock %}

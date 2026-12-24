@@ -47,7 +47,7 @@ docker compose up -d --build --force-recreate darc-el-ui
 
 ## Pages and Navigation
 
-- Entry page: `/` (what the project assesses, a short manual from a PDF to a result, how to read the results, why a button is disabled, and what the other pages are for; static, it asks the backend for nothing)
+- Entry page: `/` (what the project assesses, a short manual from a PDF to a result, how to read the results, why a button is disabled, and what the other pages are for; the page itself asks the backend for nothing and loads its "At a glance" card from `/numbers/`: Documents and Ground Truth Documents from `GET /documents`, Completed Analysis Runs from `GET /analysis/runs`, as of page load. If one of the two requests fails, its numbers show "unavailable" with the reason and the others are still shown)
 - Monitor page: `/monitor` (health of every compose service, from the backend, plus the Provider Status of the Model Registry; the page opens at once and loads the two cards from `/monitor/services/` and `/monitor/models/`)
 - Models page: `/models` (add, edit and remove Providers, store their API keys, register models from what each endpoint lists or by name, edit each model's role and Model Parameters (a chat model's `temperature`, `top_p` and `reasoning_effort` can be "not sent", saved as `null`), and choose the default chat, embedding and OCR models; saved by the backend and live at once)
 - Document page: `/document`
@@ -162,9 +162,9 @@ python manage.py test webapp
 
 The tests replace the backend with a fake, so no backend needs to run.
 
-They do not run the pages' JavaScript. The paging and Columns menus of the Analysis page have
-browser tests in `browser_tests/`; run them from the repository root after changing those tables
-or their scripts:
+They do not run the pages' JavaScript. The paging and Columns menus of the Analysis page, and
+the cards that a page loads after it has opened, have browser tests in `browser_tests/`; run them
+from the repository root after changing those tables, those cards or their scripts:
 
 ```bash
 make test-ui-browser   # .\make.ps1 test-ui-browser on Windows

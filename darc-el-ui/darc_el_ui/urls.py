@@ -23,11 +23,12 @@ from webapp.prompt_views import (
     prompt_sets_zip,
     prompts_page,
 )
-from webapp.views import home, monitor, monitor_models, monitor_services
+from webapp.views import home, home_numbers, monitor, monitor_models, monitor_services
 
 urlpatterns = [
     path("admin/", admin.site.urls),
     path("", home, name="home"),
+    path("numbers/", home_numbers, name="home_numbers"),
     path("monitor/", monitor, name="monitor"),
     path("monitor/services/", monitor_services, name="monitor_services"),
     path("monitor/models/", monitor_models, name="monitor_models"),

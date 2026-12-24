@@ -108,6 +108,13 @@ p {
     color: var(--muted);
 }
 
+/* What only makes sense while a script works on it, such as "Loading…". */
+@media (scripting: none) {
+    .needs-script {
+        display: none;
+    }
+}
+
 /* Lists of sentences, as on the entry page. */
 .text-list {
     margin: 0;

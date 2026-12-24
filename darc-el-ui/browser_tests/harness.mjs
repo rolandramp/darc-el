@@ -15,7 +15,8 @@ for (const signal of ["SIGINT", "SIGTERM"]) process.once(signal, () => process.e
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function until(what, attempt) {
+/** The first truthy result of `attempt`, which is repeated until then. */
+export async function until(what, attempt) {
     const deadline = Date.now() + LOAD_TIMEOUT_MS;
     while (Date.now() < deadline) {
         try {

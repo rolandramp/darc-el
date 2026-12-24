@@ -1,5 +1,6 @@
 import json
 import re
+import threading
 from unittest.mock import patch
 
 import httpx
@@ -8,6 +9,7 @@ from django.core.files.uploadedfile import SimpleUploadedFile
 from django.http import QueryDict
 from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
+from django.utils.html import strip_tags
 
 from webapp import analysis_views, document_views, health
 
@@ -1296,8 +1298,112 @@ class EntryPageTest(SimpleTestCase):
                 )
 
     def test_the_page_opens_without_asking_the_backend(self):
-        self.assertEqual(self.entry_page().status_code, 200)
+        response = self.entry_page()
         self.assertEqual(self.asked, [])
+        self.assertContains(response, "At a glance")
+        self.assertContains(response, f'data-card="{reverse("home_numbers")}"')
+
+
+class EntryPageNumbersTest(SimpleTestCase):
+    """The "At a glance" card of the entry page, which is loaded after the page has opened."""
+
+    DOCUMENTS = {
+        "documents": [
+            {"doi": "10.1/a", "in_ground_truth": True},
+            {"doi": "10.1/b", "in_ground_truth": False},
+            {"doi": "10.1/c", "in_ground_truth": True},
+        ],
+        "count": 3,
+    }
+    RUNS = {
+        "runs": [
+            {"id": f"r{number}", "state": state}
+            for number, state in enumerate(
+                [
+                    "completed",
+                    "running",
+                    "failed",
+                    "completed",
+                    "cancelled",
+                    "completed",
+                    "completed",
+                ]
+            )
+        ],
+        "count": 7,
+    }
+
+    # What the card shows of DOCUMENTS and RUNS.
+    ALL_SHOWN = {
+        "Documents": "3",
+        "Ground Truth Documents": "2",
+        "Completed Analysis Runs": "4",
+    }
+
+    def numbers(self, documents=DOCUMENTS, runs=RUNS, before_answer=lambda request: None):
+        """{label: shown value} of the card. A payload that is an int is a failure with that
+        status; `before_answer` sees each request first. The backend paths asked for are in
+        `asked`."""
+        self.asked = []
+        answers = {"/documents": documents, "/analysis/runs": runs}
+
+        def handler(request):
+            self.asked.append(request.url.path)
+            before_answer(request)
+            answer = answers[request.url.path]
+            if isinstance(answer, int):
+                return httpx.Response(answer, json={"detail": f"{request.url.path} is broken"})
+            return httpx.Response(200, json=answer)
+
+        with fake_backend(handler):
+            response = self.client.get(reverse("home_numbers"))
+        self.assertEqual(response.status_code, 200)
+        shown = re.findall(
+            r'<span class="kv-key">(.*?)</span>\s*<span class="kv-value">(.*?)</span>\s*</div>',
+            response.content.decode(),
+            re.DOTALL,
+        )
+        return {label: " ".join(strip_tags(value).split()) for label, value in shown}
+
+    def test_counts_documents_ground_truth_documents_and_completed_runs(self):
+        self.assertEqual(self.numbers(), self.ALL_SHOWN)
+        self.assertCountEqual(self.asked, ["/documents", "/analysis/runs"])
+
+    def test_without_the_documents_the_run_count_is_still_shown(self):
+        numbers = self.numbers(documents=500)
+        for label in ("Documents", "Ground Truth Documents"):
+            with self.subTest(label):
+                self.assertRegex(numbers[label], "^unavailable: .*/documents is broken")
+        self.assertEqual(numbers["Completed Analysis Runs"], "4")
+
+    def test_without_the_runs_the_document_numbers_are_still_shown(self):
+        numbers = self.numbers(runs=502)
+        self.assertRegex(
+            numbers["Completed Analysis Runs"], "^unavailable: .*/analysis/runs is broken"
+        )
+        self.assertEqual((numbers["Documents"], numbers["Ground Truth Documents"]), ("3", "2"))
+
+    def test_neither_request_waits_for_the_other(self):
+        # The barrier breaks, so every number is unavailable, when only one request is under way.
+        both_asked = threading.Barrier(2, timeout=5)
+        numbers = self.numbers(before_answer=lambda request: both_asked.wait())
+        self.assertEqual(numbers, self.ALL_SHOWN)
+
+    def test_waits_until_the_backend_has_given_up_on_neo4j(self):
+        # Without Neo4j the backend still lists the Documents, once the driver's retries have
+        # ended: usually after about 40 s, at most about 70 s when each attempt fails at once.
+        def slow(request):
+            if request.extensions["timeout"]["read"] < 70:
+                raise httpx.ReadTimeout("timed out", request=request)
+
+        self.assertEqual(self.numbers(before_answer=slow), self.ALL_SHOWN)
+
+    def test_an_empty_corpus_and_no_completed_runs_are_zero(self):
+        runs = {"runs": [{"id": "r1", "state": "running"}], "count": 1}
+        self.assertEqual(
+            self.numbers(documents={"documents": [], "count": 0}, runs=runs),
+            {"Documents": "0", "Ground Truth Documents": "0", "Completed Analysis Runs": "0"},
+        )
 
 
 class MonitorPageTest(SimpleTestCase):

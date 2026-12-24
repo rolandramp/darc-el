@@ -23,6 +23,11 @@
     </p>
 </article>
 
+<article class="card spaced" data-card="{% url 'home_numbers' %}" aria-busy="true">
+    {% include "webapp/_home_numbers.html" %}
+    <noscript><p class="note">These numbers are loaded with JavaScript, which is turned off.</p></noscript>
+</article>
+
 <article class="card spaced">
     <div class="title-row">
         <span>From a PDF to a result</span>
@@ -132,4 +137,5 @@
         </ul>
     </article>
 </section>
+{% include "webapp/_load_cards.html" %}
 {% endblock %}

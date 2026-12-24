@@ -1,0 +1,15 @@
+{# The "At a glance" card; without `numbers`, as it is while they are being loaded. #}
+<div class="title-row">
+    <span>At a glance</span>
+    {% if not numbers %}<span class="pill needs-script">Loading…</span>{% endif %}
+</div>
+{% if numbers %}
+<div class="kv-list kv-inline">
+    {% for number in numbers %}
+        <div class="kv-item">
+            <span class="kv-key">{{ number.label }}</span>
+            <span class="kv-value">{% if number.error %}<span class="error">unavailable</span>: {{ number.error }}{% else %}{{ number.value }}{% endif %}</span>
+        </div>
+    {% endfor %}
+</div>
+{% endif %}

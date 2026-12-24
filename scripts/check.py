@@ -77,7 +77,11 @@ def test_scripts() -> int:
 
 def test_ui_browser() -> int:
     # Not `node --test`: it runs the file in a child process that Ctrl+C cuts off before it cleans up.
-    return run(["node", "darc-el-ui/browser_tests/analysis_tables.test.mjs"])
+    files = sorted((UI / "browser_tests").glob("*.test.mjs"))
+    failed = [
+        file for file in files if run(["node", file.relative_to(REPO_ROOT).as_posix()])
+    ]
+    return 1 if failed else 0
 
 
 STEPS = {
