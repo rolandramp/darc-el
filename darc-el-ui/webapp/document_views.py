@@ -21,7 +21,6 @@ from typing import Any
 from urllib.parse import quote, urlencode
 
 import httpx
-from django.conf import settings
 from django.contrib import messages
 from django.http import HttpResponse
 from django.shortcuts import redirect, render
@@ -548,7 +547,6 @@ def document_page(request):
 
     to_read_figures = [document for document in documents if _needs_figures(document)]
     context = {
-        "backend_base_url": settings.BACKEND_BASE_URL,
         "active_page": "document",
         "renditions": RENDITIONS,
         "chunk_versions": versions,
@@ -606,7 +604,6 @@ def ground_truth_download(request):
 
 def rendition_page(request, rendition: str, doi: str):
     context = {
-        "backend_base_url": settings.BACKEND_BASE_URL,
         "active_page": "document",
         "doi": doi,
         "rendition_label": RENDITION_LABELS.get(rendition, rendition),
