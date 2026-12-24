@@ -17,9 +17,11 @@ from analysis import (
     RetrievalMethod,
     StoredFinding,
 )
+from analysis.prompt_archive import write_history_zip
 from corpus import RenditionStore, rendition_file
 from ground_truth import parse_ground_truth_rows
 from indexing import InMemoryChunkStore, RenditionIndexService
+from infra.errors import ServiceUnavailable
 from pypdf import PdfWriter
 from vocabulary import AnalysisMethod, Property, Quantity, Rendition
 from workspace import MemoryStorage
@@ -33,6 +35,8 @@ from tests.fakes import (
     config_prompt_sets,
     markdown,
 )
+from tests.test_prompt_archive import version as prompt_version
+from tests.test_prompt_archive import yaml_text
 from tests.test_retrieval import PROMPT_SETS, FakeEmbedder
 
 DOI, OTHER, NO_RENDITION = "10.1039/d3mh02090h", "10.1002/adfm.202204086", "10.1000/none"
@@ -366,7 +370,33 @@ class RetrievalCheckTest(unittest.TestCase):
         self.assertIn("Ground Truth only", stdout)
         self.assertIn("Missing Neo4j password", report["without_neo4j"])
         self.assertIn("overpotential", report["seeded_prompt_sets"])
-        self.assertIn("config/prompts", stdout)
+        self.assertIn("config/prompts/prompt-sets.zip", stdout)
+
+    def test_a_property_that_is_not_stored_takes_its_latest_seed_version(self):
+        class NoNeo4j(BrokenStorage):
+            def prompt_set_repository(self):
+                raise ServiceUnavailable("neo4j down")
+
+        seed = self.root / "seed.zip"
+        history = [
+            prompt_version(
+                prop, number, f"{yaml_text(prop.value)}retrieval_queries: [take {number}]\n"
+            )
+            for prop, number in (
+                (Property.OVERPOTENTIAL, 2),
+                (Property.OVERPOTENTIAL, 3),
+                (Property.STABILITY, 1),
+            )
+        ]
+        seed.write_bytes(write_history_zip(history))
+
+        with patch.object(analyze_cli, "PROMPTS_ZIP", seed):
+            code, _, _, report = self.check("--renditions", "ocr", storage=NoNeo4j(), prompts=False)
+
+        self.assertEqual(code, 0)
+        tags = {"overpotential": history[1].tag, "stability": history[2].tag}
+        self.assertEqual(report["prompt_versions"], tags)
+        self.assertEqual(report["queries"]["overpotential"], ["take 3"])
 
     def test_records_what_the_result_depends_on(self):
         _, _, _, report = self.check("--renditions", "ocr")

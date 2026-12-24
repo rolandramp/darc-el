@@ -17,7 +17,7 @@ from infra.neo4j import Neo4jConnection
 from vocabulary import Property, Rendition
 
 from tests.fakes import WINDOW_SET
-from tests.paths import REPO_ROOT
+from tests.paths import SEED_ZIP
 from tests.test_analysis_run_service import A, B, RunFixture, save_stricter
 
 NEO4J_TEST_URI = os.getenv("NEO4J_TEST_URI")
@@ -97,9 +97,7 @@ class Neo4jStoreTest(StoreContract, RunFixture):
         self.addCleanup(self.store.close)
         self.cypher("MATCH (n) DETACH DELETE n")
         reset_seeded()  # the database was wiped
-        self.prompt_sets = Neo4jPromptSetRepository(
-            connection, seed_dir=REPO_ROOT / "config" / "prompts"
-        )
+        self.prompt_sets = Neo4jPromptSetRepository(connection, seed_zip=SEED_ZIP)
         self.addCleanup(self.prompt_sets.close)
 
     def used_prompts(self, run_id):

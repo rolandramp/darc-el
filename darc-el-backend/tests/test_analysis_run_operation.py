@@ -3,17 +3,19 @@ and `analyze run`, which runs the same operation."""
 
 import contextlib
 import io
+import json
 import re
 import unittest
 
 import analysis
 from analysis import AnalysisRunRequest
 from infra.errors import NotConfigured
+from vocabulary import Property
 from workspace import MemoryStorage, Workspace
 
 import analyze_cli
 from tests.fakes import CHUNK_VERSIONS, FakeModels, RecordingOperation, cli_workspace
-from tests.test_analysis_run_service import GROUND_TRUTH, A, B, RunFixture
+from tests.test_analysis_run_service import GROUND_TRUTH, A, B, RunFixture, save_stricter
 
 
 class AnalysisRunOperationTest(RunFixture):
@@ -187,6 +189,76 @@ class AnalyzeRunCliOutputTest(RunFixture):
 
         self.assertEqual((code, lines), (2, []))
         self.assertIn("no Documents to analyse", err)
+
+    def recorded_numbers(self):
+        [report] = (self.root / "runs").glob("*.json")
+        return json.loads(report.read_text(encoding="utf-8"))["prompt_numbers"]
+
+    def test_prompt_versions_choose_the_versions_of_the_run(self):
+        older = {p.value: self.prompt_sets.latest(p).number for p in Property}
+        for prop in Property:
+            save_stricter(self.prompt_sets, prop)
+        chosen = f"stability={older['stability']}, overpotential={older['overpotential']}"
+
+        code, _, err = self.run_cli("--prompt-versions", chosen)
+
+        self.assertEqual(code, 0, err)
+        self.assertEqual(
+            self.recorded_numbers(),
+            older | {name: older[name] + 1 for name in ("activation_energy", "economic_viability")},
+        )
+
+    def test_a_prompt_set_version_that_cannot_be_used_exits_2(self):
+        for chosen, message in (
+            ("stability=99", "no version 99 of the stability Prompt Set"),
+            ("overpotential=2", "prompt_numbers names overpotential"),
+        ):
+            with self.subTest(chosen):
+                code, lines, err = self.run_cli(
+                    "--properties", "stability", "--prompt-versions", chosen
+                )
+                self.assertEqual((code, lines), (2, []))
+                self.assertIn(message, err)
+
+    def test_repeated_prompt_versions_add_up(self):
+        repeated = ["--prompt-versions", "stability=2", "--prompt-versions", "overpotential=3"]
+        for command in ("run", "pipeline"):
+            with self.subTest(command):
+                args = analyze_cli.build_parser().parse_args([command, *repeated])
+                self.assertEqual(args.prompt_versions, {"stability": 2, "overpotential": 3})
+                args = analyze_cli.build_parser().parse_args([command])
+                self.assertEqual(args.prompt_versions, {})
+
+    def test_a_property_repeated_across_prompt_versions_is_refused(self):
+        repeated = ["--prompt-versions", "stability=2", "--prompt-versions", "stability=3"]
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as exit_:
+            analyze_cli.build_parser().parse_args(["run", *repeated])
+        self.assertEqual(exit_.exception.code, 2)
+        self.assertIn("stability is given twice", stderr.getvalue())
+        self.assertIn("stability=2,overpotential=3", stderr.getvalue().split("error:")[1])
+
+    def test_malformed_prompt_versions_are_refused_with_an_example(self):
+        for value in (
+            "stability",
+            "stability=",
+            "stability=v2",
+            "stability=0",
+            "stability=²",
+            "activity=2",
+            "stability=2,stability=3",
+            "stability=" + "9" * 5000,
+        ):
+            for command in ("run", "pipeline"):
+                stderr = io.StringIO()
+                with (
+                    self.subTest(value, command=command),
+                    contextlib.redirect_stderr(stderr),
+                    self.assertRaises(SystemExit) as exit_,
+                ):
+                    analyze_cli.build_parser().parse_args([command, "--prompt-versions", value])
+                self.assertEqual(exit_.exception.code, 2)
+                self.assertIn("stability=2,overpotential=3", stderr.getvalue().split("error:")[1])
 
     def test_retrieval_without_an_embedding_model_exits_2(self):
         code, lines, err = self.run_cli("--method", "retrieval")

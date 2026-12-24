@@ -2,16 +2,20 @@
 and `analyze pipeline`, which runs the same operation."""
 
 import contextlib
+import csv
 import io
 import re
 import unittest
 
 import pipeline
+from analysis import PromptSetNotFound
 from infra.errors import NotConfigured
+from vocabulary import Property
 from workspace import MemoryStorage
 
 import analyze_cli
 from tests.fakes import FakeModels, RecordingOperation, cli_workspace
+from tests.test_analysis_run_service import save_stricter
 from tests.test_pipeline import GROUND_TRUTH, NO_PDF, PROPERTIES, A, B, PipelineFixture, workspace
 
 STAGES = ["extraction", "indexing", "analysis", "benchmark"]
@@ -132,6 +136,14 @@ class PipelineOperationTest(PipelineFixture):
         with self.assertRaisesRegex(ValueError, "none of the requested Documents has a PDF"):
             self.launch(dois=[NO_PDF])
 
+    def test_a_chosen_prompt_set_version_that_cannot_be_used_is_refused_before_anything_runs(self):
+        for numbers, error, message in (
+            ({"stability": 99}, PromptSetNotFound, "no version 99 of the stability"),
+            ({"economic_viability": 2}, ValueError, "names economic_viability"),
+        ):
+            with self.subTest(numbers), self.assertRaisesRegex(error, message):
+                self.launch(prompt_numbers=numbers)
+
     def test_retrieval_without_an_embedding_model_is_refused(self):
         self.embedder = None
         with self.assertRaises(NotConfigured):
@@ -185,12 +197,36 @@ class PipelineCliOutputTest(PipelineFixture):
         self.assertRegex(rest, r"^\nmethod/rendition/model T max p effort +property")
         self.assertRegex(
             rest,
-            r"\nprompted/ocr/m T=0\.0 max=2048 p=– effort=– +overpotential          2    0  1\.00",
+            r"\nprompted/ocr/m T=0\.0 max=2048 p=– effort=– +overpotential +v\d+\+[0-9a-f]{12} +2    0  1\.00",
         )
         self.assertIn("\n\nNo PDF for: 10.1000/no-pdf\n", rest)
         self.assertRegex(
             rest, r"\n\npipeline [0-9a-f]{12}: completed\. Report: .*pipeline_[0-9a-f]{12}\.json\n$"
         )
+
+    def test_prompt_versions_choose_the_versions_of_every_run(self):
+        older = self.prompt_sets.latest(Property.STABILITY)
+        save_stricter(self.prompt_sets, Property.STABILITY)
+
+        code, output = self.run_cli(
+            "--properties", "stability", "--prompt-versions", f"stability={older.number}"
+        )
+
+        self.assertEqual(code, 0, output)
+        used = [
+            row["prompt_version"]
+            for path in (self.root / "out").glob("run_*.csv")
+            for row in csv.DictReader(io.StringIO(path.read_text(encoding="utf-8")))
+        ]
+        self.assertEqual(used, [older.tag] * 4)
+
+    def test_an_unknown_prompt_set_version_exits_2_before_anything_runs(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            code, output = self.run_cli("--prompt-versions", "stability=99")
+        self.assertEqual((code, output), (2, ""))
+        self.assertIn("no version 99 of the stability Prompt Set", stderr.getvalue())
+        self.assertEqual(self.ocr.calls, 0)
 
     def test_an_item_shows_its_time_from_one_second_up(self):
         for duration, suffix in ((None, ""), (0.0, ""), (0.001, ""), (0.4, ""), (12.3, " (12s)")):

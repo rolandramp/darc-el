@@ -22,12 +22,14 @@ from .models import (
     NO_ASSESSMENT,
     NOT_SENT,
     NULLABLE_PARAMETERS,
+    PROMPT_NUMBERS_FIELD,
     AnalysisRun,
     AnalysisRunRequest,
     AnswerValue,
     Evidence,
     FindingOutcome,
     FindingStatus,
+    PromptNumbers,
     PropertyAnswer,
     PropertyFinding,
     PropertyValue,
@@ -48,8 +50,11 @@ from .neo4j_store import (
     run_to_node,
 )
 from .operation import KIND, AnalysisWorkspace, run_payload, start
+from .prompt_archive import read_seed
 from .prompt_sets import (
     FewShotExample,
+    ImportConflict,
+    ImportResult,
     PromptSet,
     PromptSetConflict,
     PromptSetNotFound,
@@ -58,7 +63,7 @@ from .prompt_sets import (
     SaveResult,
     excluded_dois,
     parse_prompt_set,
-    read_seed,
+    versions_used,
 )
 from .prompt_store import Neo4jPromptSetRepository
 from .prompted import (
@@ -94,6 +99,7 @@ __all__ = [
     "NOT_SENT",
     "NULLABLE_PARAMETERS",
     "PROMPTED_SETTINGS",
+    "PROMPT_NUMBERS_FIELD",
     "AnalysisRun",
     "AnalysisRunRequest",
     "AnalysisRunService",
@@ -106,12 +112,15 @@ __all__ = [
     "FewShotExample",
     "FindingOutcome",
     "FindingStatus",
+    "ImportConflict",
+    "ImportResult",
     "InMemoryAnalysisStore",
     "MethodBuilder",
     "MethodResult",
     "Neo4jAnalysisStore",
     "Neo4jPromptSetRepository",
     "PageOutcome",
+    "PromptNumbers",
     "PromptSet",
     "PromptSetConflict",
     "PromptSetNotFound",
@@ -166,4 +175,5 @@ __all__ = [
     "run_to_node",
     "start",
     "value_in_text",
+    "versions_used",
 ]

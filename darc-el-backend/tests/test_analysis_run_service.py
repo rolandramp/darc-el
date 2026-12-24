@@ -5,6 +5,7 @@ from unittest.mock import patch
 
 import yaml
 from analysis import (
+    ANSWER_FORMAT,
     CSV_COLUMNS,
     AnalysisRun,
     AnalysisRunRequest,
@@ -34,7 +35,7 @@ from tests.fakes import (
     markdown,
     unreachable,
 )
-from tests.paths import REPO_ROOT
+from tests.paths import SEED_ZIP
 
 GROUND_TRUTH = parse_ground_truth_rows(
     [
@@ -102,7 +103,7 @@ class RunFixture(unittest.TestCase):
         (ocr / "10.1002_adfm.202204086.md").write_text(
             markdown({1: "nothing here"}), encoding="utf-8"
         )
-        self.prompt_sets = InMemoryPromptSetRepository(seed_dir=REPO_ROOT / "config" / "prompts")
+        self.prompt_sets = InMemoryPromptSetRepository(seed_zip=SEED_ZIP)
         self.client = FakeChatClient(reply)
         self.store = InMemoryAnalysisStore()
 
@@ -267,6 +268,24 @@ class AnalysisRunServiceTest(RunFixture):
         self.assertEqual(statuses[(A, Property.OVERPOTENTIAL)], "reused")
         self.assertEqual(statuses[(A, Property.STABILITY)], "analysed")
 
+    def test_raising_the_answer_format_asks_again_and_keeps_the_recorded_tags(self):
+        request = AnalysisRunRequest(properties=[Property.STABILITY])
+        first = self.service().run(request)
+        recorded = first.prompt_versions[Property.STABILITY]
+
+        with patch("analysis.prompt_sets.ANSWER_FORMAT", ANSWER_FORMAT + 1):
+            second = self.service().run(request)
+            self.assertEqual(self.service().run(request).summary()["reused"], 2)
+
+        self.assertEqual(second.summary()["analysed"], 2)
+        self.assertEqual(second.prompt_numbers, first.prompt_numbers)
+        self.assertNotEqual(second.prompt_versions[Property.STABILITY], recorded)
+        self.assertEqual(
+            self.store.get_run(first.id).prompt_versions, {Property.STABILITY: recorded}
+        )
+        self.assertEqual({f.prompt_version for f in self.store.run_findings(first.id)}, {recorded})
+        self.assertEqual(self.service().run(request).summary()["reused"], 2)
+
     def test_a_run_records_the_latest_version_of_every_property(self):
         before = self.prompt_sets.latest(Property.STABILITY).number
         saved = save_stricter(self.prompt_sets, Property.STABILITY)
@@ -287,6 +306,55 @@ class AnalysisRunServiceTest(RunFixture):
             {Property.OVERPOTENTIAL: overpotential.number, Property.STABILITY: before + 1},
         )
         self.assertEqual(self.store.get_run(run.id).prompt_numbers, run.prompt_numbers)
+
+    def test_a_run_uses_records_and_links_the_chosen_version_and_the_latest_of_the_others(self):
+        chosen = self.prompt_sets.latest(Property.STABILITY)
+        save_stricter(self.prompt_sets, Property.STABILITY)
+        overpotential = save_stricter(self.prompt_sets, Property.OVERPOTENTIAL)
+
+        run = self.service().run(
+            AnalysisRunRequest(
+                properties=[Property.OVERPOTENTIAL, Property.STABILITY],
+                dois=[B],
+                prompt_numbers={"stability": chosen.number},
+            )
+        )
+
+        self.assertEqual(
+            run.prompt_versions,
+            {Property.OVERPOTENTIAL: overpotential.tag, Property.STABILITY: chosen.tag},
+        )
+        self.assertEqual(
+            self.store.get_run(run.id).prompt_numbers,  # USED_PROMPT is made from it
+            {Property.OVERPOTENTIAL: overpotential.number, Property.STABILITY: chosen.number},
+        )
+        asked = [call["messages"][0]["content"] for call in self.client.calls]
+        self.assertEqual(["Be strict." in text for text in asked], [True, False])
+
+    def test_a_version_for_a_property_outside_the_run_is_refused(self):
+        request = AnalysisRunRequest(
+            properties=[Property.OVERPOTENTIAL],
+            prompt_numbers={"stability": self.prompt_sets.latest(Property.STABILITY).number},
+        )
+        with self.assertRaisesRegex(ValueError, "stability"):
+            self.service().plan(request)
+        self.assertEqual(self.store.list_runs(), [])
+
+    def test_an_unknown_version_is_refused(self):
+        request = AnalysisRunRequest(prompt_numbers={"stability": 99})
+        with self.assertRaisesRegex(PromptSetNotFound, "no version 99 of the stability"):
+            self.service().plan(request)
+        self.assertEqual(self.store.list_runs(), [])
+
+    def test_switching_back_to_an_older_version_reuses_its_findings(self):
+        older = self.prompt_sets.latest(Property.STABILITY).number
+        latest = AnalysisRunRequest(properties=[Property.STABILITY])
+        self.service().run(latest)
+        save_stricter(self.prompt_sets, Property.STABILITY)
+        self.assertEqual(self.service().run(latest).summary()["analysed"], 2)
+
+        back = latest.model_copy(update={"prompt_numbers": {Property.STABILITY: older}})
+        self.assertEqual(self.service().run(back).summary()["reused"], 2)
 
     def test_a_save_during_a_run_does_not_change_the_prompt_set_it_uses(self):
         service = self.service()

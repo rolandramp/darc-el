@@ -7,7 +7,7 @@
 <p>
     The instructions, few-shot examples and retrieval queries used to ask the chat model about
     each Property. The backend keeps every saved version in Neo4j; the latest version is the
-    one Analysis Runs use, and every run records the version tag of the Prompt Sets it used.
+    one Analysis Runs use unless an older one is chosen, and every run records the version tag of the Prompt Sets it used.
 </p>
 
 {% for message in messages %}
@@ -50,20 +50,22 @@
         </table>
     </div>
     <p class="form-actions">
-        <a class="btn btn-link" href="{% url 'prompt_sets_zip' %}">Download all (zip)</a>
+        <a class="btn btn-link" href="{% url 'prompt_sets_zip' %}">Download history (zip)</a>
+        <span class="note">Every version of every Property, with its number, date and note.</span>
     </p>
     {% endif %}
 </section>
 
 <section class="card spaced">
     <div class="title-row">
-        <span>Upload zip</span>
+        <span>Upload history (zip)</span>
         <span class="pill">POST /prompt-sets/upload.zip</span>
     </div>
     <p class="note">
-        A zip of <code>&lt;property&gt;.yaml</code> files, any of the Properties. If any file is
-        wrong, nothing is saved. Each changed file becomes the next version of its Property; an
-        unchanged one creates nothing.
+        A zip downloaded here or from another install. Versions that are missing here are added
+        with their number, date and note; those already stored are skipped. The highest number of
+        each Property is live afterwards. If a version is stored with a different text, a number
+        would be missing in between, or the zip is not valid, nothing is imported.
     </p>
     <form method="post" action="{% url 'prompt_sets_upload' %}" enctype="multipart/form-data">
         {% csrf_token %}
@@ -71,34 +73,34 @@
             <label for="zip_file">Zip file:</label>
             <input id="zip_file" class="input" type="file" name="file" accept=".zip,application/zip" required>
         </p>
-        <p>
-            <label for="zip_note">Note (optional, stored on every version created):</label>
-            <input id="zip_note" class="input" type="text" name="note">
-        </p>
         <p class="form-actions"><button class="btn" type="submit">Upload</button></p>
     </form>
     {% if upload_error %}
     <div class="notice">
-        <p class="error">Not saved: nothing was written. {{ upload_error }}</p>
         {% if upload_errors %}
+        <p class="error">Nothing was imported:</p>
         <ul>
-            {% for item in upload_errors %}<li><code>{{ item.file }}</code>: {{ item.error }}</li>{% endfor %}
+            {% for item in upload_errors %}<li>{% if item.file %}<code>{{ item.file }}</code>: {% endif %}{{ item.error }}</li>{% endfor %}
         </ul>
+        {% else %}
+        <p class="error">{% if upload_refused %}Nothing was imported: {% endif %}{{ upload_error }}</p>
         {% endif %}
     </div>
     {% endif %}
-    {% if upload_results %}
+    {% if upload_results is not None %}
     <div class="table-wrap">
         <table class="data-table">
-            <thead><tr><th>Property</th><th>Version</th><th>Tag</th><th>Result</th></tr></thead>
+            <thead><tr><th>Property</th><th>Added</th><th>Skipped</th><th>Latest</th></tr></thead>
             <tbody>
                 {% for result in upload_results %}
                 <tr>
-                    <td><a href="{% url 'prompt_set' result.property %}">{{ result.property }}</a></td>
-                    <td>{{ result.number }}</td>
-                    <td class="nowrap">{{ result.tag }}</td>
-                    <td>{% if result.created %}new version{% else %}unchanged{% endif %}</td>
+                    <td><a href="{% url 'prompt_set' result.property %}">{{ result.label }}</a></td>
+                    <td>{% for number in result.added %}v{{ number }}{% if not forloop.last %}, {% endif %}{% empty %}none{% endfor %}</td>
+                    <td>{{ result.skipped }}</td>
+                    <td>v{{ result.latest }}</td>
                 </tr>
+                {% empty %}
+                <tr><td colspan="4">The zip holds no versions.</td></tr>
                 {% endfor %}
             </tbody>
         </table>

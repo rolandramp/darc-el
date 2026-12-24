@@ -96,11 +96,13 @@ Property Analysis (see [Property Analysis](#property-analysis)):
   `base_version` is no longer the latest; unchanged text creates nothing, `created: false`).
 - `POST /prompt-sets/{prop}/versions/{number}/restore` copies an old version's text into a new version.
 - `GET /prompt-sets/{prop}/download[?version=N]` and `POST /prompt-sets/{prop}/upload` download
-  and upload one `<property>.yaml`; `GET /prompt-sets/download.zip` and
-  `POST /prompt-sets/upload.zip` do the same for every Property at once (see [Prompt Sets](#prompt-sets)).
+  and upload one `<property>.yaml`.
+- `GET /prompt-sets/download.zip` and `POST /prompt-sets/upload.zip` export and import the whole
+  prompt history, every version of every Property (see [Prompt Sets](#prompt-sets)).
 - `POST /analysis/trial` runs a Prompt Set Version on one Document (Prompt Trial; nothing
   stored): the one numbered `version`, or the latest when `version` is left out.
 - `POST /analysis/runs`, `GET /analysis/status`, `POST /analysis/runs/cancel` run an Analysis Run in the background.
+  `prompt_numbers` picks the Prompt Set Version per Property (see [Prompt Sets](#prompt-sets)).
 - `GET /analysis/runs`, `GET /analysis/runs/{id}`, `GET /analysis/runs/{id}/findings`, `GET /analysis/runs/{id}/findings.csv` read stored runs and Property Findings.
   Every run (also in `GET /analysis/status`) carries `langfuse_session_url` and every Finding in
   `findings` carries `langfuse_trace_url`, `null` without a link (see
@@ -363,7 +365,7 @@ erDiagram
         string property "unique with number"
         int number "unique with property"
         string text
-        string fingerprint
+        string fingerprint "written, not read"
         string created_at
         string note
     }
@@ -507,9 +509,9 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | --- | --- | --- |
 | `property`, `number` | string, int | The Property and the version number. Unique together. |
 | `text` | string | The YAML exactly as saved, comments kept, newlines as `\n`, ending in a newline. |
-| `fingerprint` | string | Hash of the parsed Prompt Set and `ANSWER_FORMAT`. The tag is `v{number}+{fingerprint}`. |
+| `fingerprint` | string | *Written, not read.* The fingerprint on the day the version was stored, kept so that a backend up to 0.8.5 can still read it after a rollback. The one in the tag is calculated on every read ([Versions](#prompt-sets)). |
 | `created_at` | string (ISO time) | When the version was stored. |
-| `note` | string | Optional free text given on save, upload or restore (`seeded from config/prompts` for a seeded one). |
+| `note` | string | Optional free text given on save, upload or restore. An imported or seeded version keeps the note it had in the zip. |
 
 ### Writes and deletes
 
@@ -528,9 +530,18 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 - **Saving a Prompt Set** (save, upload, restore) locks the Property's `PromptSet`, reads the
   latest number and creates the next `PromptSetVersion` in one transaction. Text equal to the
   latest version creates nothing. Versions are never changed or deleted.
-- **Seeding**: the first use of the Prompt Sets in a process imports every Property that has no
-  `PromptSet` yet from `config/prompts/<property>.yaml`, as version `version` of that file
-  (default 1). After that the file is not read again for that Property.
+- **Importing Prompt Set Versions** (`POST /prompt-sets/upload.zip`, the CLI's `prompts-import`)
+  takes the same lock, for each Property in Property order, and adds the versions that are
+  missing with the number, date and note they bring, in one transaction. One stored with the
+  same text is skipped, and keeps its date and note. One stored with a different text, or a gap
+  in a Property's numbers, refuses the whole import, and every such problem is named. The highest
+  number is live afterwards. An import does not seed first: a Property it lacks is seeded on the
+  next use.
+- **Seeding**: the first use of the Prompt Sets in a process gives every Property that has no
+  `PromptSetVersion` its whole history from `config/prompts/prompt-sets.zip`, each version with
+  its number, date and note, in one transaction per Property. It takes the same lock, so two
+  processes seeding at the same time create each version once. A Property with a version is left
+  alone.
 
 ### Example queries
 
@@ -778,7 +789,7 @@ quote is then searched in the text: a value whose quote is not found word for wo
 | PDFs | `data/*.pdf` | `/app/data` | `EXTRACTION_SOURCE_ROOT` |
 | Markdown Renditions | `extracted/{pypdf,ocr/plain,ocr/figures}/<stem>.md` | `/app/extracted` | `EXTRACTION_OUTPUT_ROOT` |
 | Ground Truth | `data/ground_truth/ground_truth.xlsx` | `/app/data/ground_truth/ground_truth.xlsx` | `GROUND_TRUTH_PATH` |
-| Prompt Sets | Neo4j; seeded once from `config/prompts/<property>.yaml` | `/app/config/prompts` (seed files only; editing them changes nothing once seeded) | — |
+| Prompt Sets | Neo4j; a fresh database is seeded from `config/prompts/prompt-sets.zip` | `/app/config/prompts/prompt-sets.zip` (seed only; replacing it changes nothing once seeded) | — |
 | DOI overrides | `config/doi_overrides.yaml` | `/app/config/doi_overrides.yaml` (mounted) | `DOI_OVERRIDES_PATH` |
 | Chunk versions | `config/chunking.yaml` | `/app/config/chunking.yaml` (mounted) | `CHUNKING_PATH` |
 
@@ -881,7 +892,8 @@ more targets overall and 1 or 2 fewer for Economic Viability.
 
 Each Property has one Prompt Set, written as YAML and stored in Neo4j as a history of
 immutable **Prompt Set Versions** (see [Neo4j schema](#neo4j-schema)). The latest version is
-the live one: runs and Prompt Trials use it. A Prompt Set looks like this:
+the live one: runs and Prompt Trials use it unless an older one is chosen. A Prompt Set looks
+like this:
 
 ```yaml
 property: stability
@@ -911,8 +923,8 @@ carry an `assessment` (`cost or price figure`, `cost comparison`,
 and `none` always means not reported.
 
 Every save checks every example: its answer must fit the Property, and each `evidence`
-must be a quote from its `text`; an invalid Prompt Set is refused (400) and nothing is
-stored. Take examples from papers that are *not* in the Ground Truth, or that paper is
+must be a quote from its `text`; an invalid Prompt Set, or one with more than about 100,000
+values, is refused (400) and nothing is stored. Take examples from papers that are *not* in the Ground Truth, or that paper is
 dropped from the Benchmark.
 
 **Versions.** Every save (`PUT /prompt-sets/{prop}`, the UI's Prompts page), upload or
@@ -921,33 +933,75 @@ automatically per Property; identical text is a no-op (`created: false`). There 
 `version` key to raise: one in an older file is accepted and ignored. The tag is
 `v{number}+{fingerprint}`, where the fingerprint hashes the parsed content and
 `ANSWER_FORMAT` (`analysis/models.py`, the version of how prompts are put to the model).
+It is calculated whenever a version is read, so raising `ANSWER_FORMAT` changes the tag of every
+stored version, and the next run asks again; the tags recorded on runs and Findings stay.
 A run records the tag of every Property, so **any** change to the content gives new
 Findings instead of reusing stored ones (a comment-only edit makes a new number but keeps
 the fingerprint). A save carries the `base_version` it was loaded from and gets 409 when a
 newer version exists. Restoring (`POST /prompt-sets/{prop}/versions/{number}/restore`) copies
 an old version's text into a new version; versions are never deleted.
 
-**Seeding.** A fresh database is seeded from `config/prompts/<property>.yaml`, once per
-Property, the first time the Prompt Sets are used (never at startup, so the backend starts
-with Neo4j down; Prompt Set endpoints, runs and trials answer 503 until it is reachable).
-The first number is the file's `version` (default 1). After that, **editing
-`config/prompts/*.yaml` does not change a running install**: change the Prompt Set on the
-Prompts page or upload it.
+**Choosing a version for a run.** `POST /analysis/runs` and `POST /pipeline` take an optional
+`prompt_numbers`, for example `{"stability": 2}`, the CLI's `run` and `pipeline`
+`--prompt-versions stability=2,overpotential=3`. A Property that is left out uses its latest
+version. The pipeline passes the choice to every run it starts. A number that does not exist (404)
+and a Property that is not part of the request (400) are refused before any work starts, for the
+pipeline before Text Extraction; the CLI exits with code 2. The version is part of a Finding's
+key, so going back to an older one reuses the Findings stored for it. To compare versions, start
+one run per version.
 
-**Download and upload.** YAML is the exchange format:
+**Seeding.** The first time the Prompt Sets are used, every Property without a version gets its
+whole history from `config/prompts/prompt-sets.zip`, a History Zip (see below). This never
+happens at startup, so the backend starts with Neo4j down; Prompt Set endpoints, runs and trials
+answer 503 until it is reachable. A missing or invalid zip, or one that lacks a Property, is
+logged, and those Properties then have no Prompt Set. The backend reads a corrected zip only
+after a restart. Importing it needs none, but is refused if it conflicts with stored versions.
+**Replacing the zip does not change a
+running install**: change the Prompt Set on the Prompts page, or import the zip. Opening the
+Prompts page or the Analysis page counts as first use. To fill a new install with another history, run
+`prompts-import` before that, or replace the zip before the first start.
+
+**Download and upload.** One version moves as YAML, the whole history as a zip:
 
 - `GET /prompt-sets/{prop}/download[?version=N]` returns `<property>.yaml`, byte for byte the
   stored text (the latest, or version N). `POST /prompt-sets/{prop}/upload` takes one YAML
   file (multipart `file`, optional `note` and `base_version`; without `base_version` it
   overwrites).
-- `GET /prompt-sets/download.zip` holds the latest `<property>.yaml` of every Property, with
-  no manifest. `POST /prompt-sets/upload.zip` (multipart `file`, optional `note`) takes any
-  subset of them and returns, per Property, whether a version was created. The whole zip is
-  rejected, with nothing written, if it holds an unknown file name, a file whose `property`
-  does not match its name, or an invalid Prompt Set.
+- `GET /prompt-sets/download.zip` returns the History Zip: every stored version of every
+  Property. `manifest.json` lists each with its Property, number, file, date and note, and
+  `<property>/v<number>.yaml` holds its text byte for byte. An unchanged history gives the
+  same bytes.
+- `POST /prompt-sets/upload.zip` (multipart `file`) imports a History Zip, which may hold any
+  subset of the Properties. It answers, per Property, the numbers `added`, how many versions
+  were `skipped` because they are stored with the same text, and the `latest` number. Refused
+  as a whole, with nothing written: 400 when the zip is not valid (`errors: [{file, error}]`),
+  409 when a version is stored with a different text or a number would be missing
+  (`errors: [{error}]`), 413 when it is over 20 MiB, packed or unpacked. 400 and 409 name
+  every problem, with three limits: a YAML file names only its first 20 errors, YAML files
+  after more than 1 MiB of invalid ones are named but not checked, and a manifest listing over
+  1000 more versions than the zip has files is refused without checking them.
 
-To back up Prompt Sets or move them to another install, download the zip and upload it
-there. The full history stays in Neo4j only.
+To back up the prompt history or move it to another install, download the zip and upload it
+there, or use the CLI, which needs only Neo4j:
+
+```bash
+python src/analyze_cli.py prompts-export [--file PATH] [--force] [--neo4j-uri URI]
+python src/analyze_cli.py prompts-import [--file PATH] [--neo4j-uri URI]
+```
+
+`PATH` is `config/prompts/prompt-sets.zip` in the repository unless given; `make prompts-export`
+and `make prompts-import` run the same commands. Both print what they did per Property.
+
+- **Export** seeds an empty database first, as every use of the Prompt Sets does, but not when
+  it is refused because of the file it would replace: that file can then still be imported. So
+  with an empty database, an export to the default path is refused: import that file first. It never
+  writes an empty history, and refuses to replace a file that holds versions the database lacks
+  or has with a different text, or that is not a valid History Zip. It names them, and `--force`
+  replaces the file anyway. A failed export leaves the file as it was.
+- **Import** follows the rules of the upload and does not seed first. A refused one lists every
+  problem and writes nothing.
+- The exit code is 0 when it worked, 1 when it was refused or failed (for example, Neo4j cannot be reached),
+  and 2 when the file to import is missing or invalid or the Neo4j password is not set.
 
 ### Tailoring a prompt (the trial loop)
 
@@ -999,9 +1053,11 @@ python src/analyze_cli.py index --rendition ocr --chunking <name> --embed-base-u
 python src/analyze_cli.py run --method retrieval --rendition ocr --keyword-search \
   --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
 
-# score the newest completed run per method x Rendition x model x Model Parameters
-# (temperature, max_tokens, top_p, reasoning_effort, seed, presence_penalty, top_k, use_json_schema)
-# x settings (e.g. the Chunk version's values)
+# run and pipeline can use older Prompt Set Versions (default: the latest of each Property)
+python src/analyze_cli.py run --prompt-versions stability=2,overpotential=3 \
+  --llm-base-url http://localhost:1235
+
+# score the newest completed run of each group (see "Benchmark metrics")
 python src/analyze_cli.py benchmark --latest
 
 # how often retrieval finds known values and quotes (embedding model only, no chat model)
@@ -1014,6 +1070,10 @@ python src/analyze_cli.py retrieval-check --option keyword --embed-base-url http
 # everything: PDFs -> Markdown -> Chunks -> 4 runs -> Benchmark
 python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \
   --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
+
+# the prompt history to and from a file (see Prompt Sets)
+python src/analyze_cli.py prompts-export
+python src/analyze_cli.py prompts-import
 ```
 
 Options that matter:
@@ -1080,8 +1140,8 @@ names the version and its effective values.
   so compare within the 9,600 characters too.
 
 It cuts and embeds in memory and only reads from Neo4j. Without Neo4j it uses the Ground Truth
-only and says so. A Property without a Prompt Set in Neo4j takes its queries from `config/prompts`,
-which is also named in the result. The JSON in `extracted/retrieval_checks/`
+only and says so. A Property without a Prompt Set in Neo4j takes its queries from its latest
+version in `config/prompts/prompt-sets.zip`, which is also named in the result. The JSON in `extracted/retrieval_checks/`
 holds every target with its rank, the queries, the embedding model and each Rendition's
 fingerprint, but no time, so two files can be compared directly. New Prompted Findings add quotes,
 so compare results made from the same Findings. Chunks are embedded one at a time, because the
@@ -1098,6 +1158,9 @@ curl localhost:8000/pipeline/status        # stage, progress, run ids, finally t
 
 curl -X POST localhost:8000/analysis/runs -H 'Content-Type: application/json' \
   -d '{"method": "retrieval", "rendition": "ocr", "properties": ["overpotential"]}'
+# with version 2 of the Overpotential Prompt Set
+curl -X POST localhost:8000/analysis/runs -H 'Content-Type: application/json' \
+  -d '{"properties": ["overpotential"], "prompt_numbers": {"overpotential": 2}}'
 curl localhost:8000/analysis/status
 curl localhost:8000/analysis/runs/<id>/findings.csv
 
@@ -1126,16 +1189,21 @@ is turned off.
 ### Benchmark metrics
 
 Runs are grouped by Analysis Method, Rendition, chat model, every recorded Model Parameter and the
-method's `settings` (number of Chunks, the Chunk version's effective values, embedding model, keyword search). Runs on `ocr` and
-`ocr_figures` are therefore separate groups. By default the newest completed run of
-each group is scored. Runs with different seeds are separate
+method's `settings` (number of Chunks, the Chunk version's effective values, embedding model, keyword search), and
+by the recorded Prompt Set Version tags of all the run's Properties. Runs on `ocr` and
+`ocr_figures` are therefore separate groups, and so are runs that differ in one Prompt Set Version
+or cover other Properties: a newer run over one Property does not hide an older one over all four.
+By default the newest completed run of each group is scored. Runs with different seeds are separate
 groups; nothing is averaged over them. An unrecorded `use_json_schema` groups with on. The CLI's
 table names `seed`, `presence_penalty` (as `presence`) and `top_k` only when sent, and the schema
 only when off (`schema=off`). It adds the `settings` for the Retrieval Method, and `figures=N` when N
-Documents had figure values, which is only information.
+Documents had figure values, which is only information. Every row names the Prompt Set Version tag of
+its Property: the CSV in `prompt_version`, the CLI's table under `prompt set version` (`?` when not recorded).
 
 Per run x Property, over the Documents that are in the run and in the Ground Truth,
-minus the `source_doi` of the few-shot examples. A run with none of these gets no rows; when
+minus the `source_doi` of the few-shot examples in the latest Prompt Set Versions and in every version
+that one of the compared runs used. The same Documents are left out for every run, so the scores stay
+comparable; a version that is no longer stored is ignored. A run with none of these gets no rows; when
 none of the chosen runs has any, `POST /benchmark` answers 400 "No Ground Truth Documents in
 scope" and the pipeline's Benchmark stage is `skipped` with that message. The report's
 `possibly_incomplete` (and a line under the CLI's table) names the scored Documents that are possibly
@@ -1156,7 +1224,7 @@ missing pages. The scores are the same either way.
 | Module (`src/darc-el/`) | Role |
 | --- | --- |
 | `vocabulary/` | The shared enums: Property, Analysis Method, Rendition, Quantity |
-| `infra/` | Technical modules: LLM registry, Background Operation runner, base errors, DOI, version, `/health` and `/llm/status` |
+| `infra/` | Technical modules: LLM registry, Background Operation runner, base errors, atomic file writes, DOI, version, `/health` and `/llm/status` |
 | `workspace.py` | Builds and wires everything for the server and both CLIs |
 | `corpus/` | Corpus: the Documents, upload, the Document list and delete, reading Markdown Renditions (pages, back matter, fingerprints), their folders, and the `/documents` and `/upload` routes |
 | `text_extraction/` | Text Extraction: pypdf, OCR and reading figures, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation, and the `/extract` and `/ocr` routes |
@@ -1181,7 +1249,7 @@ From the repository root (`.\make.ps1 <target>` on Windows takes the same target
 | `make lint` / `make lint-fix` | Ruff lint on the backend, the UI and `scripts/` |
 | `make format-check` | `ruff format --check` on the Python files changed since `main` (`CHECK_BASE` picks another ref) |
 | `make test` | The backend (`pytest`), UI (`manage.py test webapp`) and `scripts/tests` suites |
-| `make test-ui-browser` | The paging and Columns menus of the Analysis page, and the cards that the entry page and the Monitor page load after they have opened, in headless Chrome. Not part of `make check`: it needs Node 22+ and Chrome. Run it after changing those tables, those cards or their scripts. |
+| `make test-ui-browser` | The paging and Columns menus of the Analysis page, its start form at phone width, and the cards that the entry page and the Monitor page load after they have opened, in headless Chrome. Not part of `make check`: it needs Node 22+ and Chrome. Run it after changing those tables, that form, those cards or their scripts. |
 | `make hooks` | Once per clone: a pre-commit hook running Ruff lint and format on the staged files, and a commit-msg hook refusing Claude attribution lines |
 | `make test-neo4j` | The backend suite against a fresh throwaway Neo4j, deleted afterwards |
 

@@ -1,15 +1,10 @@
 """Benchmark: score the Property Findings of Analysis Runs against the Ground Truth.
 
-Runs are grouped by method x Rendition x model x temperature x max_tokens x top_p x
-reasoning_effort x seed x presence_penalty x top_k x use_json_schema x settings (for the
-Retrieval Method: Chunk version values, number of Chunks, embedding model and keyword search).
-Runs stored before the Model Parameters were recorded (max_tokens None) form their own group,
-with every parameter "not recorded". Otherwise a None in a nullable parameter was not sent, so
-runs stored before that parameter existed group with new runs that do not send it. A None
-use_json_schema is "not recorded" and groups with True.
+`BenchmarkService.latest_run_ids` says which runs form a group.
 
 Per run x Property, over the scored Documents (in the run and in the Ground Truth,
-minus few-shot example sources):
+minus the sources of the few-shot examples in the latest Prompt Set Versions and in every version
+that any of the runs used, the same for all runs so that their scores stay comparable):
 - Reported: confusion counts, precision, recall, F1, accuracy;
 - values (Overpotential, Stability only): a found value matches when it is within
   the tolerance of any Ground Truth value of the same quantity. Value precision is
@@ -24,6 +19,7 @@ to benchmark (`NoGroundTruthInScope`).
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 from analysis import AnalysisRun, AnalysisStore, StoredFinding
@@ -309,21 +305,24 @@ class BenchmarkService:
         self,
         store: AnalysisStore,
         ground_truth: GroundTruth,
-        excluded_dois: set[str] | None = None,
+        few_shot_dois: Callable[[list[AnalysisRun]], set[str]] = lambda runs: set(),
         possibly_incomplete: set[str] | None = None,
     ) -> None:
         self.store = store
         self.ground_truth = ground_truth
-        self.excluded_dois = excluded_dois or set()
+        self.few_shot_dois = few_shot_dois
         self.possibly_incomplete = possibly_incomplete or set()
 
     def latest_run_ids(self) -> list[str]:
         """The newest completed run per method x Rendition x model x temperature x max_tokens
-        x top_p x reasoning_effort x seed x presence_penalty x top_k x use_json_schema x settings.
+        x top_p x reasoning_effort x seed x presence_penalty x top_k x use_json_schema x settings
+        (for the Retrieval Method: Chunk version values, number of Chunks, embedding model and
+        keyword search) x the Prompt Set Version tags of all the run's Properties (the tags, not
+        the numbers, which old runs lack), so a run over fewer Properties is a group of its own.
 
-        Runs stored before the Model Parameters were recorded (None) form their own group; a
-        None in a later nullable parameter is "not sent", whether the run predates it or not.
-        A None use_json_schema (not recorded) counts as on, as in `finding_key`.
+        Runs stored before the Model Parameters were recorded (max_tokens None) form their own
+        group; a None in a later nullable parameter is "not sent", whether the run predates it or
+        not. A None use_json_schema (not recorded) counts as on, as in `finding_key`.
         """
         chosen: dict[tuple[object, ...], str] = {}
         for run in self.store.list_runs():  # newest first
@@ -340,6 +339,7 @@ class BenchmarkService:
                 run.top_k,
                 run.use_json_schema is not False,
                 run.settings,
+                frozenset(run.prompt_versions.items()),
             )
             if run.state == "completed" and group not in chosen:
                 chosen[group] = run.id
@@ -348,18 +348,20 @@ class BenchmarkService:
     def benchmark(self, run_ids: list[str]) -> BenchmarkReport:
         if not run_ids:
             raise ValueError("no Analysis Runs to benchmark")
-        rows: list[BenchmarkRow] = []
-        documents: list[DocumentScore] = []
-        in_scope = False
+        runs: list[AnalysisRun] = []
         for run_id in run_ids:
             run = self.store.get_run(run_id)
             if run is None:
                 raise ValueError(f"no Analysis Run with id {run_id}")
-            findings = {(f.doi, f.property): f for f in self.store.run_findings(run_id)}
+            runs.append(run)
+        excluded = self.few_shot_dois(runs)
+        rows: list[BenchmarkRow] = []
+        documents: list[DocumentScore] = []
+        in_scope = False
+        for run in runs:
+            findings = {(f.doi, f.property): f for f in self.store.run_findings(run.id)}
             scored = [
-                doi
-                for doi in run.dois
-                if doi in self.ground_truth.papers and doi not in self.excluded_dois
+                doi for doi in run.dois if doi in self.ground_truth.papers and doi not in excluded
             ]
             if not scored:
                 continue
@@ -384,7 +386,7 @@ class BenchmarkService:
             created_at=datetime.now(timezone.utc).isoformat(),
             ground_truth=self.ground_truth.source,
             tolerance=VALUE_TOLERANCE,
-            excluded_dois=sorted(self.excluded_dois),
+            excluded_dois=sorted(excluded),
             possibly_incomplete=sorted(self.possibly_incomplete & {d.doi for d in documents}),
             rows=rows,
             documents=documents,

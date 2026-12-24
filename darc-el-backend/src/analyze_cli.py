@@ -14,12 +14,17 @@ Examples (from darc-el-backend/, with the gpu compose profile up):
         --embed-base-url http://localhost:8201
     python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \\
         --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
+    python src/analyze_cli.py run --prompt-versions stability=2 --llm-base-url http://localhost:1235
+    python src/analyze_cli.py prompts-export --file ../backup/prompts.zip
+    python src/analyze_cli.py prompts-import --file ../backup/prompts.zip
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,7 +35,8 @@ if str(PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(PACKAGE_ROOT))
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PROMPT_SEED_DIR = REPO_ROOT / "config" / "prompts"
+# The History Zip that seeds a fresh database, and that prompts-export writes.
+PROMPTS_ZIP = REPO_ROOT / "config" / "prompts" / "prompt-sets.zip"
 
 
 def _add_common(parser: argparse.ArgumentParser) -> None:
@@ -96,6 +102,56 @@ def _add_keyword_search_option(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _prompt_versions(value: str) -> dict[str, int]:
+    """The numbers of --prompt-versions by Property name; an empty value chooses none."""
+    from vocabulary import Property
+
+    numbers: dict[str, int] = {}
+    for item in _split(value):
+        name, _, number = (part.strip() for part in item.partition("="))
+        if name not in {p.value for p in Property}:
+            problem = f"{name!r} is not a Property ({', '.join(p.value for p in Property)})"
+        # At most 100 digits: int() refuses thousands of them.
+        elif not re.fullmatch("0*[1-9][0-9]{0,99}", number):
+            problem = f"{item!r} has no valid version number"
+        elif name in numbers:
+            problem = f"{name} is given twice"
+        else:
+            numbers[name] = int(number)
+            continue
+        raise argparse.ArgumentTypeError(
+            f"{problem}; expected for example {PROMPT_VERSIONS_EXAMPLE}"
+        )
+    return numbers
+
+
+PROMPT_VERSIONS_EXAMPLE = "stability=2,overpotential=3"
+
+
+class _AddPromptVersions(argparse.Action):
+    """Merge a repeated --prompt-versions, instead of keeping only the last one."""
+
+    def __call__(self, parser, namespace, values, option_string=None) -> None:
+        chosen = getattr(namespace, self.dest)
+        if twice := ", ".join(name for name in values if name in chosen):
+            raise argparse.ArgumentError(
+                self, f"{twice} is given twice; expected for example {PROMPT_VERSIONS_EXAMPLE}"
+            )
+        setattr(namespace, self.dest, {**chosen, **values})
+
+
+def _add_prompt_versions_option(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--prompt-versions",
+        type=_prompt_versions,
+        action=_AddPromptVersions,
+        default={},
+        metavar="PROPERTY=NUMBER,...",
+        help=f"Prompt Set Version number per Property, e.g. {PROMPT_VERSIONS_EXAMPLE} "
+        "(default: the latest of each)",
+    )
+
+
 def _add_storage_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--neo4j-uri",
@@ -156,6 +212,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_storage_options(run)
     _add_chunking_option(run, PROMPTED_IGNORES_IT)
     _add_keyword_search_option(run)
+    _add_prompt_versions_option(run)
     run.add_argument(
         "--properties",
         default=",".join(p.value for p in Property),
@@ -197,7 +254,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=(
             "The newest completed run per method x Rendition x model x temperature x "
             "max_tokens x top_p x reasoning_effort x seed x presence_penalty x top_k x "
-            "use_json_schema"
+            "use_json_schema x settings x Prompt Set Versions of all its Properties"
         ),
     )
     benchmark.add_argument(
@@ -267,6 +324,7 @@ def build_parser() -> argparse.ArgumentParser:
     _add_storage_options(pipeline)
     _add_chunking_option(pipeline, PROMPTED_IGNORES_IT)
     _add_keyword_search_option(pipeline)
+    _add_prompt_versions_option(pipeline)
     pipeline.add_argument("--source", default=str(REPO_ROOT / "data"), help="Folder with the PDFs")
     pipeline.add_argument(
         "--renditions",
@@ -307,19 +365,73 @@ def build_parser() -> argparse.ArgumentParser:
         default=str(REPO_ROOT / "extracted" / "pipeline"),
         help="Folder for pipeline_<id>.json, the run CSVs and the benchmark CSVs",
     )
+
+    export = commands.add_parser(
+        "prompts-export",
+        help="Write every Prompt Set Version to a History Zip. Needs only Neo4j",
+    )
+    _add_prompts_options(export)
+    export.add_argument(
+        "--force",
+        action="store_true",
+        help="Replace the file even when it holds versions that the database lacks or has with "
+        "a different text, or is not a valid History Zip",
+    )
+
+    import_ = commands.add_parser(
+        "prompts-import",
+        help="Add the Prompt Set Versions of a History Zip that are not stored yet, all or "
+        "nothing. Needs only Neo4j",
+    )
+    _add_prompts_options(import_)
     return parser
+
+
+def _user_path(value: str) -> Path:
+    # PowerShell and make pass a leading ~/ on as it is. ~name is a file name here, not the
+    # home folder of another user.
+    from_home = value.startswith("~") and value[1:2] in (os.sep, os.altsep)
+    return Path(value).expanduser() if from_home else Path(value)
+
+
+def _add_prompts_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--file",
+        type=_user_path,
+        default=PROMPTS_ZIP,
+        help="The History Zip (default: config/prompts/prompt-sets.zip in the repository)",
+    )
+    parser.add_argument(
+        "--neo4j-uri",
+        default="bolt://localhost:7687",
+        help="Neo4j holding the Prompt Sets (user/password from NEO4J_USER/NEO4J_PASS or .env)",
+    )
+
+
+def neo4j_storage(args: argparse.Namespace, *, writes: bool = True):
+    """Neo4j at --neo4j-uri, with the credentials from the environment or .env. A fresh
+    database is seeded from PROMPTS_ZIP, unless the command writes nothing."""
+    from workspace import Neo4jStorage
+
+    def connection():
+        from dotenv import load_dotenv
+        from infra.neo4j import Neo4jConnection
+
+        load_dotenv(REPO_ROOT / ".env", override=False)
+        return Neo4jConnection(uri=args.neo4j_uri, apply_schema=writes)
+
+    return Neo4jStorage(connection, prompt_seed_zip=PROMPTS_ZIP if writes else None)
 
 
 def workspace_from_args(args: argparse.Namespace):
     """The CLI's Workspace: folders and files from the arguments, models from the registry file
     unless a URL is given, Findings and Chunks in Neo4j unless --no-store, Prompt Sets always
-    in Neo4j (a fresh database is seeded from config/prompts)."""
-    from workspace import LlmModels, MemoryStorage, Neo4jStorage, Workspace
+    in Neo4j (a fresh database is seeded from PROMPTS_ZIP)."""
+    from workspace import LlmModels, MemoryStorage, Workspace
 
     ground_truth = Path(args.ground_truth)
     if args.command != "index" and not ground_truth.exists():
         print(f"(no Ground Truth at {ground_truth}: results are not compared)", file=sys.stderr)
-    writes = args.command != "retrieval-check"
     config_path = getattr(args, "llm_config_path", str(REPO_ROOT / "config" / "llm_models.yaml"))
 
     def registry():
@@ -327,18 +439,11 @@ def workspace_from_args(args: argparse.Namespace):
 
         return LlmRegistryFile(config_path).client_service()
 
-    def neo4j():
-        from dotenv import load_dotenv
-        from infra.neo4j import Neo4jConnection
-
-        load_dotenv(REPO_ROOT / ".env", override=False)
-        return Neo4jConnection(uri=args.neo4j_uri, apply_schema=writes)
-
-    neo4j_storage = Neo4jStorage(neo4j, prompt_seed_dir=PROMPT_SEED_DIR if writes else None)
+    neo4j = neo4j_storage(args, writes=args.command != "retrieval-check")
     storage = (
-        MemoryStorage(prompt_sets=neo4j_storage.prompt_set_repository)
+        MemoryStorage(prompt_sets=neo4j.prompt_set_repository)
         if getattr(args, "no_store", False)
-        else neo4j_storage
+        else neo4j
     )
     return Workspace(
         source_root=Path(getattr(args, "source", REPO_ROOT / "data")),
@@ -432,6 +537,7 @@ def cmd_run(args: argparse.Namespace, workspace) -> int:
     import analysis
     from analysis import AnalysisRunRequest
     from infra.background_operations import PrintingOperation
+    from infra.errors import NotFound
     from vocabulary import AnalysisMethod, Property, Rendition
 
     try:
@@ -444,11 +550,12 @@ def cmd_run(args: argparse.Namespace, workspace) -> int:
             overwrite=args.overwrite,
             chunking=args.chunking,
             keyword_search=args.keyword_search,
+            prompt_numbers=args.prompt_versions,
         )
         launch = analysis.start(request, retrieval=request.method is AnalysisMethod.RETRIEVAL)(
             workspace
         )
-    except (ValueError, FileNotFoundError) as exc:
+    except (ValueError, FileNotFoundError, NotFound) as exc:
         print(exc, file=sys.stderr)
         return 2
 
@@ -550,7 +657,7 @@ def cmd_retrieval_check(args: argparse.Namespace, workspace) -> int:
         )
 
     try:
-        report = workspace.retrieval_check(PROMPT_SEED_DIR, args.chunking, args.option).run(
+        report = workspace.retrieval_check(PROMPTS_ZIP, args.chunking, args.option).run(
             [Rendition(name) for name in _split(args.renditions)],
             _split(args.dois) or None,
             on_progress,
@@ -602,6 +709,7 @@ def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
     from analysis import findings_to_csv
     from benchmark import documents_to_csv, format_report, rows_to_csv
     from infra.background_operations import PrintingOperation
+    from infra.errors import NotFound
     from vocabulary import AnalysisMethod, Property, Rendition
 
     report = pipeline.new_report()
@@ -614,6 +722,7 @@ def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
             model=args.model,
             chunking=args.chunking,
             keyword_search=args.keyword_search,
+            prompt_numbers=args.prompt_versions,
             overwrite_extraction=args.overwrite_extraction,
             overwrite_index=args.overwrite_index,
             overwrite_findings=args.overwrite_findings,
@@ -622,7 +731,7 @@ def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
         launch = pipeline.start(
             request, retrieval=AnalysisMethod.RETRIEVAL in request.methods, report=report
         )(workspace)
-    except (ValueError, FileNotFoundError) as exc:
+    except (ValueError, FileNotFoundError, NotFound) as exc:
         print(exc, file=sys.stderr)
         return 2
     store = workspace.analysis_store()
@@ -659,11 +768,106 @@ def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
     return {"completed": 0, "cancelled": 130}.get(report.state, 1)
 
 
+def _print_problems(title: str, problems: list[str]) -> None:
+    print("\n".join([title, *(f"  {problem}" for problem in problems)]), file=sys.stderr)
+
+
+def cmd_prompts_export(args: argparse.Namespace, repository) -> int:
+    from analysis.prompt_archive import ExportRefused, NothingToExport, export_history
+    from vocabulary import Property
+
+    try:
+        versions = export_history(repository, args.file, force=args.force)
+    except NothingToExport as exc:
+        print(f"Nothing was exported: {exc}", file=sys.stderr)
+        return 1
+    except ExportRefused as exc:
+        _print_problems(f"Nothing was exported, {args.file} was left as it is:", exc.problems)
+        ways = ["export to another path (--file)", "replace the file with --force"]
+        if exc.importable:
+            ways.insert(0, "import the file first (prompts-import)")
+        print(f"You can {', '.join(ways[:-1])} or {ways[-1]}.", file=sys.stderr)
+        return 1
+    print(f"Exported to {args.file}:")
+    for prop in Property:
+        numbers = [version.number for version in versions if version.property is prop]
+        print(f"  {prop.value}: {_number_range(numbers)}")
+    return 0
+
+
+def _number_range(numbers: list[int]) -> str:
+    """Version numbers without gaps, lowest first, in words."""
+    if not numbers:
+        return "no versions"
+    if len(numbers) == 1:
+        return f"v{numbers[0]}"
+    return f"v{numbers[0]} to v{numbers[-1]}"
+
+
+def cmd_prompts_import(args: argparse.Namespace, repository) -> int:
+    from analysis import ImportConflict
+    from analysis.prompt_archive import ArchiveInvalid, read_history_file
+    from infra.errors import TooLarge
+
+    title = f"Nothing was imported, {args.file} is not a valid History Zip:"
+    try:
+        versions = read_history_file(args.file)
+    except FileNotFoundError:
+        print(f"Nothing was imported: there is no file {args.file}", file=sys.stderr)
+        return 2
+    except ArchiveInvalid as exc:
+        _print_problems(title, exc.problems)
+        return 2
+    except (ValueError, TooLarge) as exc:
+        _print_problems(title, [str(exc)])
+        return 2
+    try:
+        results = repository.import_versions(versions)
+    except ImportConflict as exc:
+        _print_problems(f"Nothing was imported from {args.file}:", exc.problems)
+        return 1
+    print(f"Imported from {args.file}:")
+    for result in results:
+        added = ", ".join(f"v{number}" for number in result.added) or "nothing"
+        print(
+            f"  {result.property.value}: added {added}, skipped {result.skipped}, "
+            f"latest v{result.latest}"
+        )
+    return 0
+
+
+def _run_on_prompt_sets(command, args: argparse.Namespace) -> int:
+    """Run a command that needs only the Prompt Set repository: no Workspace and no tracing."""
+    from infra.errors import NotConfigured, ServiceUnavailable, TooLarge, Unavailable
+
+    repository = None
+    try:
+        repository = neo4j_storage(args).prompt_set_repository()
+        return command(args, repository)
+    except NotConfigured as exc:  # no Neo4j password
+        print(exc, file=sys.stderr)
+        return 2
+    # ValueError: a stored text is no longer a valid Prompt Set.
+    except (ServiceUnavailable, Unavailable, TooLarge, ValueError, OSError) as exc:
+        print(exc, file=sys.stderr)
+        return 1
+    finally:
+        close = getattr(repository, "close", None)
+        if close:
+            close()
+
+
 def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
     args = build_parser().parse_args(argv)
+    prompts_commands = {
+        "prompts-export": cmd_prompts_export,
+        "prompts-import": cmd_prompts_import,
+    }
+    if args.command in prompts_commands:
+        return _run_on_prompt_sets(prompts_commands[args.command], args)
     commands = {
         "documents": cmd_documents,
         "trial": cmd_trial,

@@ -28,6 +28,7 @@ from tests.fakes import (
     last_passage,
 )
 from tests.paths import REPO_ROOT
+from tests.test_analysis_run_service import save_stricter
 from tests.test_retrieval import FakeEmbedder, answer_from_passage
 
 A, B, NO_PDF = "10.1039/d3mh02090h", "10.1002/adfm.202204086", "10.1000/no-pdf"
@@ -192,6 +193,19 @@ class PipelineServiceTest(PipelineFixture):
         self.assertEqual(
             {(r.temperature, r.top_p, r.reasoning_effort) for r in runs}, {(0.0, 0.9, "high")}
         )
+
+    def test_chosen_prompt_set_versions_reach_every_run(self):
+        older = self.prompt_sets.latest(Property.STABILITY).number
+        newer = save_stricter(self.prompt_sets, Property.STABILITY).number
+        for numbers, expected in (({"stability": older}, older), ({}, newer)):
+            with self.subTest(numbers):
+                report = self.service().run(
+                    PipelineRequest(properties=PROPERTIES, prompt_numbers=numbers)
+                )
+                runs = [self.store.get_run(run_id) for run_id in report.run_ids]
+                self.assertEqual(
+                    [r.prompt_numbers[Property.STABILITY] for r in runs], [expected] * 2
+                )
 
     def test_a_null_temperature_is_an_override_to_not_sent(self):
         # Missing is no override; present as null is "not sent", as for a run.

@@ -7,7 +7,6 @@ and answers 503 while Neo4j cannot be reached.
 
 from __future__ import annotations
 
-from datetime import datetime
 from typing import Any
 
 import httpx
@@ -23,6 +22,7 @@ from webapp.analysis_views import (
     RENDITIONS,
     _error_detail,
     _url,
+    _with_time,
     chunk_version_choices,
 )
 
@@ -73,15 +73,6 @@ def _ask(
     if expect_json and payload is None:
         return BackendAnswer(status, error=f"{method} {endpoint}: backend did not return JSON")
     return BackendAnswer(status, payload, response=response)
-
-
-def _with_time(row: dict[str, Any]) -> dict[str, Any]:
-    """The row with `saved_at`, its created_at as a datetime for the templates."""
-    try:
-        saved_at = datetime.fromisoformat(str(row.get("created_at")))
-    except ValueError:
-        saved_at = None
-    return row | {"saved_at": saved_at}
 
 
 def _context(**extra: Any) -> dict[str, Any]:
@@ -243,16 +234,12 @@ def _download(request, endpoint: str, back: str, **kwargs) -> HttpResponse:
     return download
 
 
-def _upload(request) -> dict[str, Any] | None:
-    """The httpx arguments forwarding the posted file and note, None without a file."""
+def _posted_file(request) -> dict[str, Any] | None:
+    """The httpx `files` forwarding the posted file, None without one."""
     uploaded = request.FILES.get("file")
     if uploaded is None:
         return None
-    note = str(request.POST.get("note", "")).strip()
-    return {
-        "files": {"file": (uploaded.name, uploaded.read(), uploaded.content_type)},
-        "data": {"note": note} if note else {},
-    }
+    return {"file": (uploaded.name, uploaded.read(), uploaded.content_type)}
 
 
 def prompt_set_download(request, prop: str):
@@ -271,11 +258,18 @@ def prompt_set_download(request, prop: str):
 @require_POST
 def prompt_set_upload(request, prop: str):
     _require_property(prop)
-    upload = _upload(request)
-    if upload is None:
+    files = _posted_file(request)
+    if files is None:
         messages.error(request, "No file chosen: nothing was uploaded.")
         return redirect("prompt_set", prop=prop)
-    answer = _ask("POST", f"/prompt-sets/{prop}/upload", timeout=60.0, **upload)
+    note = str(request.POST.get("note", "")).strip()
+    answer = _ask(
+        "POST",
+        f"/prompt-sets/{prop}/upload",
+        timeout=60.0,
+        files=files,
+        data={"note": note} if note else {},
+    )
     if answer.error:
         messages.error(request, f"Not uploaded: {answer.error}")
     elif answer.payload.get("created"):
@@ -329,17 +323,25 @@ def prompt_sets_zip(request):
 
 @require_POST
 def prompt_sets_upload(request):
-    """Shows, under the list as it is now, what the zip changed or why it was refused."""
-    upload = _upload(request)
-    if upload is None:
+    """Shows, under the list as it is now, what the History Zip added or why it was refused."""
+    files = _posted_file(request)
+    if files is None:
         return render(request, "webapp/prompts.html", _list_context(upload_error="No file chosen."))
-    answer = _ask("POST", "/prompt-sets/upload.zip", timeout=120.0, **upload)
+    answer = _ask("POST", "/prompt-sets/upload.zip", timeout=120.0, files=files)
     if answer.error:
         payload = answer.payload if isinstance(answer.payload, dict) else {}
+        refused = answer.status in (400, 409, 413)
         extra = {
-            "upload_error": payload.get("detail") if answer.status == 400 else answer.error,
+            "upload_error": (payload.get("detail") if refused else None) or answer.error,
+            "upload_refused": refused,
             "upload_errors": payload.get("errors", []),
         }
     else:
-        extra = {"upload_results": answer.payload.get("results", [])}
+        results = answer.payload.get("results", [])
+        extra = {
+            "upload_results": [
+                row | {"label": PROPERTY_LABELS.get(row["property"], row["property"])}
+                for row in results
+            ]
+        }
     return render(request, "webapp/prompts.html", _list_context(**extra))

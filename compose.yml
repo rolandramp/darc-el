@@ -39,9 +39,9 @@ services:
       - ./data:/app/data
       - ./extracted:/app/extracted
       # Property Analysis: Prompt Sets live in Neo4j as versions (the UI's Prompts page
-      # saves, restores, downloads and uploads them). config/prompts only seeds a fresh
-      # database, once per Property, so editing those files does not change a running
-      # install. DOI overrides are read on every request. The Ground Truth comes from
+      # saves, restores, downloads and uploads them). config/prompts/prompt-sets.zip only
+      # seeds a fresh database with the whole prompt history, so replacing that file does
+      # not change a running install. DOI overrides are read on every request. The Ground Truth comes from
       # /app/data/ground_truth/ground_truth.xlsx (GROUND_TRUTH_PATH); the UI's Documents
       # page uploads, replaces, restores and deletes it there.
       # config/ is still mounted, writable as a folder, for the Model Registry: saves

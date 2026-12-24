@@ -9,11 +9,12 @@ Workspace opens it also closes: use it as a context manager, or call `close`.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from analysis import (
+    AnalysisRun,
     AnalysisRunService,
     AnalysisStore,
     InMemoryAnalysisStore,
@@ -26,8 +27,9 @@ from analysis import (
     excluded_dois,
     prompted_findings,
     read_seed,
+    versions_used,
 )
-from analysis.prompt_store import SEED_DIR
+from analysis.prompt_store import SEED_ZIP
 from benchmark import BenchmarkService
 from corpus import (
     EXTRACTION_OUTPUT_ROOT_ENV,
@@ -49,6 +51,7 @@ from indexing import (
 from infra.doi import load_doi_overrides, resolve_doi_overrides_path
 from infra.errors import NotConfigured, ServiceUnavailable, Unavailable
 from pipeline import Pipeline
+from pydantic import ValidationError
 from text_extraction import ExtractionMethod, MarkdownExtractionService, TextExtractionOutcomes
 from vocabulary import Property
 
@@ -192,18 +195,18 @@ class Storage(Protocol):
 
 class Neo4jStorage:
     """Neo4j. `connection` builds the connection (default: from the environment); it
-    raises ValueError without a password. `prompt_seed_dir` is the folder the Prompt Set
-    repository seeds a Property without a version from (default: the image's config/prompts,
-    `analysis.prompt_store.SEED_DIR`); None turns seeding off."""
+    raises ValueError without a password. `prompt_seed_zip` is the History Zip the
+    Prompt Set repository seeds a Property without a version from (default: the image's,
+    `analysis.prompt_store.SEED_ZIP`); None turns seeding off."""
 
     def __init__(
         self,
         connection: Callable[[], Neo4jConnection] | None = None,
         *,
-        prompt_seed_dir: Path | None = SEED_DIR,
+        prompt_seed_zip: Path | None = SEED_ZIP,
     ) -> None:
         self._connection = connection
-        self._prompt_seed_dir = prompt_seed_dir
+        self._prompt_seed_zip = prompt_seed_zip
 
     def _connect(self) -> Neo4jConnection:
         from infra.neo4j import Neo4jConnection
@@ -212,8 +215,9 @@ class Neo4jStorage:
             if self._connection is not None:
                 return self._connection()
             return Neo4jConnection()
-        except ValueError as exc:  # no password: Neo4j is not set up for this server
-            raise NotConfigured(str(exc)) from exc
+        except ValidationError as exc:  # no password: Neo4j is not set up for this server
+            messages = [error["msg"].removeprefix("Value error, ") for error in exc.errors()]
+            raise NotConfigured("; ".join(messages)) from exc
 
     def analysis_store(self) -> AnalysisStore:
         from analysis import Neo4jAnalysisStore
@@ -228,7 +232,7 @@ class Neo4jStorage:
     def prompt_set_repository(self) -> PromptSetRepository:
         from analysis import Neo4jPromptSetRepository
 
-        return Neo4jPromptSetRepository(self._connect(), seed_dir=self._prompt_seed_dir)
+        return Neo4jPromptSetRepository(self._connect(), seed_zip=self._prompt_seed_zip)
 
 
 class MemoryStorage:
@@ -374,9 +378,12 @@ class Workspace:
             return set()
         return set(truth.dois()) if truth else set()
 
-    def few_shot_dois(self) -> set[str]:
-        """Documents used as few-shot examples in the latest Prompt Sets, left out of Benchmarks."""
-        return excluded_dois(v.prompt_set for v in self.prompt_set_repository().list_latest())
+    def few_shot_dois(self, runs: Iterable[AnalysisRun] = ()) -> set[str]:
+        """Documents used as few-shot examples in the latest Prompt Set Versions or in one that
+        any of the runs used. A Benchmark of these runs leaves them out, their exports flag them."""
+        repository = self.prompt_set_repository()
+        versions = [*repository.list_latest(), *versions_used(repository, runs)]
+        return excluded_dois(version.prompt_set for version in versions)
 
     # -- Documents and text
 
@@ -498,13 +505,14 @@ class Workspace:
 
     def retrieval_check(
         self,
-        prompt_seed_dir: Path = SEED_DIR,
+        prompt_seed_zip: Path = SEED_ZIP,
         chunking: str | None = None,
         option: RetrievalOption | None = None,
     ) -> RetrievalCheck:
         """The retrieval check of the Chunk version named (default: the file's default), with an
         option on top if one is given, and the stored Prompt Sets and Prompted Findings. Without
-        Neo4j it has no Findings; a Property without a stored Prompt Set takes its seed file."""
+        Neo4j it has no Findings; a Property without a stored Prompt Set takes its
+        latest version in the seed zip."""
         from neo4j.exceptions import DriverError, Neo4jError
 
         version = self.chunk_versions.get(chunking)
@@ -515,8 +523,9 @@ class Workspace:
         except (NotConfigured, ServiceUnavailable, Unavailable, DriverError, Neo4jError) as exc:
             stored, findings, without_neo4j = [], [], str(exc)
         prompt_sets = {version.property: version for version in stored}
-        seeds = {p: read_seed(prompt_seed_dir, p) for p in Property if p not in prompt_sets}
-        seeds = {prop: seed for prop, seed in seeds.items() if seed}
+        missing = [prop for prop in Property if prop not in prompt_sets]
+        history = read_seed(prompt_seed_zip, missing)
+        seeds = {prop: versions[-1] for prop, versions in history.items()}
         return RetrievalCheck(
             self.renditions(),
             self.models.embedder(),
@@ -538,7 +547,7 @@ class Workspace:
         return BenchmarkService(
             self.analysis_store(),
             truth,
-            self.few_shot_dois(),
+            self.few_shot_dois,
             possibly_incomplete={doi for doi, incomplete in flags.items() if incomplete},
         )
 

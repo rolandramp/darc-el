@@ -332,11 +332,12 @@ class CorpusRouteTest(unittest.TestCase):
                 doi, text.name, Rendition.OCR, WINDOW_SET, "indexed", 1, fingerprint(text)
             )
         self.store = InMemoryAnalysisStore()
-        prompts = prompts_with_few_shot(root / "prompts", B)
+        prompts = prompts_with_few_shot(root / "prompts.zip", B)
+        self.prompt_sets = InMemoryPromptSetRepository(seed_zip=prompts)
         main.app.state.workspace = lambda: Workspace(
             source_root=source,
             extracted_root=root / "extracted",
-            prompt_sets=InMemoryPromptSetRepository(seed_dir=prompts),
+            prompt_sets=self.prompt_sets,
             ground_truth=SimpleNamespace(dois=lambda: {A}),
             doi_overrides={},
             chunk_versions=CHUNK_VERSIONS,
@@ -362,6 +363,26 @@ class CorpusRouteTest(unittest.TestCase):
         self.assertEqual(body["runs"][0]["not_covered"], [C])
         self.assertEqual(body["latest_run_ids"], ["c"])
         self.assertEqual(body["readiness"]["ocr"], {"extracted": 3, "indexed": 3})
+
+    def test_exports_flag_the_examples_of_the_versions_the_runs_used(self):
+        # As the Benchmark of the same runs leaves them out: B is an example in the older
+        # version only.
+        older = self.prompt_sets.latest(Property.ACTIVATION_ENERGY)
+        latest = self.prompt_sets.save(
+            Property.ACTIVATION_ENERGY, older.text.replace(B, "10.1000/other")
+        ).version
+        for run_id, version, flag in (("new", latest, "False"), ("old", older, "True")):
+            run = make_run(run_id)
+            run.prompt_versions = {Property.ACTIVATION_ENERGY: version.tag}
+            run.prompt_numbers = {Property.ACTIVATION_ENERGY: version.number}
+            self.add_run(run, [make_finding(B, OP, True)])
+            for export in ("findings.csv", "matrix.csv"):
+                with self.subTest(run=run_id, export=export):
+                    response = self.http.post(
+                        f"/corpus/export?format={export}", json={"run_ids": [run_id]}
+                    )
+                    rows = {row["doi"]: row for row in read_csv(response.text)}
+                    self.assertEqual(rows[B]["few_shot_example"], flag)
 
     def test_exports(self):
         self.add_run(make_run("c"), [make_finding(A, OP, True), make_finding(B, OP, False)])

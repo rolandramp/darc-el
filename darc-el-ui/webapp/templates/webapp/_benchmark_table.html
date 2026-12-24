@@ -24,6 +24,7 @@
                 <th title="The method's own inputs. Retrieval Method: Chunks per Property, cutting, embedding model and keyword search">Settings</th>
                 <th title="Documents whose text held values read from figures">Figure values</th>
                 <th>Property</th>
+                <th title="The one used for the row's Property">Prompt Set Version</th>
                 <th title="Scored Documents">Docs</th>
                 <th title="Documents without a Finding (the analysis failed)">Missing</th>
                 <th title="Reported: precision">P</th>
@@ -45,6 +46,7 @@
                 <td class="settings wrap">{{ row.settings|default:"-" }}</td>
                 <td class="figure-documents">{{ row.figure_documents|default:"none" }}</td>
                 <td>{{ row.property }}</td>
+                <td class="prompt-set-version">{{ row.prompt_version|default:"?" }}</td>
                 <td>{{ row.documents }}</td>
                 <td>{{ row.missing }}</td>
                 <td>{{ row.precision|floatformat:2|default:"-" }}</td>
@@ -62,7 +64,7 @@
 </div>
 <p class="note">
     Runs are grouped by method × Rendition × model × temperature × max_tokens × top_p ×
-    reasoning_effort × seed × presence_penalty × top_k × use_json_schema × settings.
+    reasoning_effort × seed × presence_penalty × top_k × use_json_schema × settings × Prompt Set Versions.
     "–" means the value was not sent, so the Provider's default applied; "?" means the run did not record it. Runs that
     recorded no Model Parameters are never merged with newer ones; a run with only the JSON schema
     unrecorded counts as having it on.

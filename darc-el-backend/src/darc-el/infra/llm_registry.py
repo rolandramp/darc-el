@@ -15,6 +15,7 @@ from typing import Any
 
 import yaml
 from infra.errors import Conflict, NotFound
+from infra.files import write_atomically
 from infra.llm import LLMRegistryFileConfig, OpenAIClientService, validation_message
 from pydantic import ValidationError
 
@@ -65,18 +66,6 @@ def registry_document(config: LLMRegistryFileConfig) -> dict[str, Any]:
         name: model.model_dump(exclude_defaults=True) for name, model in config.models.items()
     }
     return document
-
-
-def _write_atomically(path: Path, text: str, private: bool = False) -> None:
-    temporary = path.with_name(f".{path.name}.tmp")
-    with temporary.open("w", encoding="utf-8", newline="") as handle:
-        handle.write(text)
-    if private:
-        try:
-            os.chmod(temporary, 0o600)
-        except OSError:
-            pass
-    os.replace(temporary, path)
 
 
 class LlmRegistryFile:
@@ -135,7 +124,7 @@ class LlmRegistryFile:
         text = REGISTRY_HEADER + yaml.safe_dump(
             registry_document(config), sort_keys=False, allow_unicode=True
         )
-        _write_atomically(self.path, text)
+        write_atomically(self.path, text.encode("utf-8"))
         secrets = self.secrets()
         kept = {name: key for name, key in secrets.items() if name in config.providers}
         if kept != secrets:
@@ -158,7 +147,7 @@ class LlmRegistryFile:
 
     def _write_secrets(self, secrets: dict[str, str]) -> None:
         text = SECRETS_HEADER + (yaml.safe_dump(secrets, sort_keys=True) if secrets else "")
-        _write_atomically(self.secrets_path, text, private=True)
+        write_atomically(self.secrets_path, text.encode("utf-8"), private=True)
 
     def set_secret(self, provider: str, api_key: str) -> None:
         """Store a Provider's key. Raises NotFound for an unregistered Provider."""

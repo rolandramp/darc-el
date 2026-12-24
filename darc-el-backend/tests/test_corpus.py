@@ -451,6 +451,7 @@ class UploadTest(CorpusFixture):
         doi, path = self.corpus.store_upload("10.1016_j.cattod.2006.05.051.pdf", PDF)
         self.assertEqual(doi, "10.1016/j.cattod.2006.05.051")
         self.assertEqual(path.name, "10.1016_j.cattod.2006.05.051.pdf")
+        self.assertEqual(path.read_bytes(), PDF)
         self.assertIn(doi, self.corpus.pdfs())
 
     def test_doi_field_names_the_file(self):

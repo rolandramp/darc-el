@@ -38,7 +38,7 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
 - `darc-el-ui/` contains the Django web UI, its `pyproject.toml`, and UI Dockerfile
 - `docker-compose.yml` builds and runs backend + UI together with Neo4j and LLM providers
 - `config/` holds the model registry (`llm_models.yaml`), the DOI overrides for Property
-  Analysis and the seed Prompt Sets (`prompts/`), which only fill a fresh Neo4j database
+  Analysis and the prompt history (`prompts/prompt-sets.zip`) that fills a fresh Neo4j database
 - `data/` holds the PDFs and the Ground Truth (`ground_truth/ground_truth.xlsx`, also managed
   from the UI's Documents page); `extracted/` the
   Markdown Renditions, run exports and benchmark reports (both are git-ignored)
@@ -195,19 +195,31 @@ all commands and endpoints, the Prompt Set format and the metrics are described 
 
 Prompt Sets live in Neo4j. Every save, upload or restore on the UI's Prompts page (or the
 `/prompt-sets` endpoints) adds a new, numbered version, and the latest version is the one
-runs use. `config/prompts/*.yaml` only seeds a fresh database, once per Property: **editing
-those files does not change a running install.** Upload the file instead.
+runs use unless they are started with an older one. `config/prompts/prompt-sets.zip` only seeds a fresh database: on first use, every
+Property without a version gets its whole history from it. **Replacing that file does not change
+a running install.** Import it instead.
 
-- **Back up** all Prompt Sets with the zip download (`GET /prompt-sets/download.zip`, or the
-  Prompts page): one `<property>.yaml` per Property, the latest version of each.
-- **Move or restore** them by uploading that zip to the other install
-  (`POST /prompt-sets/upload.zip`). The zip may hold any subset of the Properties; it is
-  rejected as a whole, with nothing written, if any file is unknown or invalid. Each changed
-  file becomes a new version, and unchanged files are left alone.
-- **One Property** works the same way with `GET /prompt-sets/{property}/download` and
-  `POST /prompt-sets/{property}/upload`.
-
-The old versions themselves stay in Neo4j; back up the Neo4j volume to keep the whole history.
+- **Back up** the whole prompt history with the zip download (`GET /prompt-sets/download.zip`,
+  or the Prompts page): every version of every Property, with its number, date and note.
+- **Move or restore** it by uploading that zip to the other install
+  (`POST /prompt-sets/upload.zip`, or the Prompts page). Versions missing there are added with
+  their number, date and note, and those already stored are skipped, so uploading the same zip
+  twice changes nothing. The highest number of each Property is live afterwards. The zip is
+  refused as a whole, with nothing written and every problem listed, if it is not valid, if a
+  version is stored there with a different text, or if a number would be missing in between. A
+  fresh install seeds its own versions on first use, which includes opening the Prompts or the Analysis page, and
+  these can conflict with the zip. To start with another history, run `make prompts-import` before
+  that, or replace `config/prompts/prompt-sets.zip` before the first start.
+- **From the command line**, with only Neo4j running: `make prompts-export` writes the zip to
+  `config/prompts/prompt-sets.zip`, and `make prompts-import` imports that file.
+  `PROMPTS_ZIP=path` picks another file (`.\make.ps1 prompts-export -PromptsZip path`); a
+  relative path starts at the repository root. An export does not replace a file holding
+  versions that the database lacks or has with a different text, for example after a
+  `git pull`: it names them and changes nothing. Import that file first, export to another
+  path, or see [`--force`](darc-el-backend/README.md#prompt-sets).
+- **One version of one Property** moves as YAML: `GET /prompt-sets/{property}/download` and
+  `POST /prompt-sets/{property}/upload`, which stores the text as the next version. Zips from
+  before the history zip hold only such files: upload those one by one.
 
 ## 1. Configure Environment Variables
 

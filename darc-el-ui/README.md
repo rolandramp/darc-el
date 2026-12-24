@@ -50,6 +50,7 @@ docker compose up -d --build --force-recreate darc-el-ui
 - Entry page: `/` (what the project assesses, a short manual from a PDF to a result, how to read the results, why a button is disabled, and what the other pages are for; the page itself asks the backend for nothing and loads its "At a glance" card from `/numbers/`: Documents and Ground Truth Documents from `GET /documents`, Completed Analysis Runs from `GET /analysis/runs`, as of page load. If one of the two requests fails, its numbers show "unavailable" with the reason and the others are still shown)
 - Monitor page: `/monitor` (health of every compose service, from the backend, plus the Provider Status of the Model Registry; the page opens at once and loads the two cards from `/monitor/services/` and `/monitor/models/`)
 - Models page: `/models` (add, edit and remove Providers, store their API keys, register models from what each endpoint lists or by name, edit each model's role and Model Parameters (a chat model's `temperature`, `top_p` and `reasoning_effort` can be "not sent", saved as `null`), and choose the default chat, embedding and OCR models; saved by the backend and live at once)
+- Prompts page: `/prompts` (the Prompt Sets, with one page per Property at `/prompts/<property>/` to edit, restore, download, upload (YAML, with an optional note) and try them; the whole prompt history as a zip, downloaded and uploaded here: after an upload a table shows per Property the versions added, how many were skipped and the latest, and a refused zip lists every problem)
 - Document page: `/document`
 - Analysis page: `/analysis` (Property Analysis), with one page per run at `/analysis/runs/<id>/`
 
@@ -103,7 +104,11 @@ There is one page for every Run Scope; there is no separate Corpus page.
   the chosen chat model's registry values (`GET /llm/registry`; a little JavaScript refills
   them when the model changes) and only the values changed from the prefill are sent as
   overrides; all but `max_tokens` can be "not sent", and one changed
-  to it is sent as `null`; follow its stage and
+  to it is sent as `null`. Under **Prompt Set Versions** each Property has a dropdown of its versions
+  (`GET /prompt-sets/<property>/versions`), newest first, with number, date and note. "Latest (vN)"
+  is preselected and sends nothing; an older version is sent as `prompt_numbers`, only for a ticked
+  Property. If the versions cannot be loaded, the page says why and offers only the latest. Follow
+  the pipeline's stage and
   progress (`GET /pipeline/status`; the page reloads every 5 s while work runs); cancel
   it; see the Benchmark of the last pipeline. Benchmark at the end scores only the Ground
   Truth Documents in the runs, and is skipped with "No Ground Truth Documents in scope"
@@ -116,14 +121,15 @@ There is one page for every Run Scope; there is no separate Corpus page.
   work and the server rejects Selected Documents with none ticked.
 - **Analysis Runs:** one table of every stored run (`GET /analysis/runs`), filtered by
   scope (`?scope=all|ground_truth|corpus|custom`), with its Chunk version (`-` for the
-  Prompted Method, "not recorded" for older runs) and whether it used keyword search, state, Scope, model, temperature,
+  Prompted Method, "not recorded" for older runs) and whether it used keyword search, state, Scope, model, the Prompt Set Version of each
+  Property (the version tags for runs that did not record the numbers), temperature,
   max tokens, Top P, reasoning effort, seed, presence penalty, Top K (`–` when not sent, `?` for
   runs that did not record them) and JSON schema (on, off, or `?` when not recorded), Documents, Not
   covered (Corpus runs only: the Corpus Documents the run has no Finding for) and Latest. **Select
   latest** ticks the newest completed run per method × Rendition × model × temperature ×
   max_tokens × top_p × reasoning_effort × seed × presence_penalty × top_k × use_json_schema ×
-  settings (so also per Chunk version) within the filter, as the backend groups them; an unrecorded
-  `use_json_schema` counts as on.
+  settings (so also per Chunk version) × Prompt Set Versions of all the run's Properties within the
+  filter, as the backend groups them; an unrecorded `use_json_schema` counts as on.
 
   The table is shown in pages of 25 runs (or 10, 50 or all). Ticked runs stay ticked on other
   pages and every action includes them; the counter and the Delete confirmation say how many
@@ -135,8 +141,9 @@ There is one page for every Run Scope; there is no separate Corpus page.
 
   Every action needs at least one ticked run:
   - **Benchmark** (`POST /benchmark`), each row labelled by its method, Rendition, model
-    and the same Model Parameters as in the runs table, its Chunk version, settings and the number
-    of Documents with figure values, with the metrics and per-Document CSV downloads;
+    and the same Model Parameters as in the runs table, its Chunk version, settings, the number
+    of Documents with figure values and the Prompt Set Version tag of its Property (`?` when not
+    recorded), with the metrics and per-Document CSV downloads;
     skipped as above when the runs hold no Ground Truth Document. A warning names the scored
     Documents that are possibly incomplete;
   - **Findings CSV** and **Reporting Matrix CSV** (`POST /corpus/export`); the Reporting
@@ -162,9 +169,9 @@ python manage.py test webapp
 
 The tests replace the backend with a fake, so no backend needs to run.
 
-They do not run the pages' JavaScript. The paging and Columns menus of the Analysis page, and
-the cards that a page loads after it has opened, have browser tests in `browser_tests/`; run them
-from the repository root after changing those tables, those cards or their scripts:
+They do not run the pages' JavaScript. The paging and Columns menus of the Analysis page, its
+start form at phone width, and the cards that a page loads after it has opened, have browser tests in `browser_tests/`; run them
+from the repository root after changing those tables, that form, those cards or their scripts:
 
 ```bash
 make test-ui-browser   # .\make.ps1 test-ui-browser on Windows

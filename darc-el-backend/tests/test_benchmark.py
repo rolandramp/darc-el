@@ -1,5 +1,6 @@
 import csv
 import io
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -98,6 +99,8 @@ def make_run(
     settings="",
     figure_dois=(),
     rendition=Rendition.OCR,
+    prompt_versions=None,
+    prompt_numbers=None,
 ):
     return AnalysisRun(
         id=run_id,
@@ -123,7 +126,8 @@ def make_run(
             Property.ECONOMIC_VIABILITY,
             Property.ACTIVATION_ENERGY,
         ],
-        prompt_versions={p: "v1" for p in Property},
+        prompt_versions=prompt_versions or {p: "v1" for p in Property},
+        prompt_numbers=prompt_numbers or {},
         dois=[A, B, C, X, "10.1000/not-in-ground-truth"],
         started_at=started_at,
         state=state,
@@ -176,7 +180,9 @@ class ValueMatchesTest(unittest.TestCase):
 
 class BenchmarkServiceTest(unittest.TestCase):
     def setUp(self):
-        self.service = BenchmarkService(populated_store(), GROUND_TRUTH, excluded_dois={X})
+        self.service = BenchmarkService(
+            populated_store(), GROUND_TRUTH, few_shot_dois=lambda runs: {X}
+        )
         self.report = self.service.benchmark(["r1"])
         self.rows = {row.property: row for row in self.report.rows}
 
@@ -230,7 +236,7 @@ class BenchmarkServiceTest(unittest.TestCase):
         # X is a few-shot source and the last one is not in the Ground Truth: neither is scored.
         incomplete = {C, A, X, "10.1000/not-in-ground-truth"}
         service = BenchmarkService(
-            store, GROUND_TRUTH, excluded_dois={X}, possibly_incomplete=incomplete
+            store, GROUND_TRUTH, few_shot_dois=lambda runs: {X}, possibly_incomplete=incomplete
         )
         report = service.benchmark(["r1", "only-b"])
         self.assertEqual(report.possibly_incomplete, [A, C])
@@ -252,7 +258,7 @@ class BenchmarkServiceTest(unittest.TestCase):
         custom = make_run("custom", "2026-12-08T11:00:00")
         custom.dois = ["10.1000/not-in-ground-truth", X]  # X is a few-shot example
         store.save_run(custom)
-        service = BenchmarkService(store, GROUND_TRUTH, excluded_dois={X})
+        service = BenchmarkService(store, GROUND_TRUTH, few_shot_dois=lambda runs: {X})
         with self.assertRaisesRegex(NoGroundTruthInScope, "No Ground Truth Documents in scope"):
             service.benchmark(["custom"])
 
@@ -261,7 +267,7 @@ class BenchmarkServiceTest(unittest.TestCase):
         custom = make_run("custom", "2026-12-08T11:00:00")
         custom.dois = ["10.1000/not-in-ground-truth"]
         store.save_run(custom)
-        report = BenchmarkService(store, GROUND_TRUTH, excluded_dois={X}).benchmark(
+        report = BenchmarkService(store, GROUND_TRUTH, few_shot_dois=lambda runs: {X}).benchmark(
             ["r1", "custom"]
         )
         self.assertEqual({row.run_id for row in report.rows}, {"r1"})
@@ -278,6 +284,36 @@ class BenchmarkServiceTest(unittest.TestCase):
             store.save_run(run)
         service = BenchmarkService(store, GROUND_TRUTH)
         self.assertEqual(sorted(service.latest_run_ids()), ["new", "retrieval"])
+
+    def test_latest_separates_runs_by_prompt_version(self):
+        versions = {prop: "v1+aaa" for prop in Property}
+        changed = {**versions, Property.STABILITY: "v2+bbb"}
+        store = InMemoryAnalysisStore()
+        for run in (
+            make_run("first-older", "2026-12-08T09:00:00", prompt_versions=versions),
+            make_run("first", "2026-12-08T10:00:00", prompt_versions=versions),
+            make_run("changed", "2026-12-08T11:00:00", prompt_versions=changed),
+        ):
+            store.save_run(run)
+        service = BenchmarkService(store, GROUND_TRUTH)
+        self.assertEqual(sorted(service.latest_run_ids()), ["changed", "first"])
+
+    def test_latest_ignores_the_order_of_the_properties(self):
+        versions = {prop: "v1+aaa" for prop in Property}
+        backwards = dict(reversed(versions.items()))
+        store = InMemoryAnalysisStore()
+        store.save_run(make_run("older", "2026-12-08T09:00:00", prompt_versions=versions))
+        store.save_run(make_run("newer", "2026-12-08T10:00:00", prompt_versions=backwards))
+        self.assertEqual(BenchmarkService(store, GROUND_TRUTH).latest_run_ids(), ["newer"])
+
+    def test_latest_keeps_an_older_run_over_all_properties_beside_a_newer_one_over_one(self):
+        versions = {prop: "v1+aaa" for prop in Property}
+        one = {Property.STABILITY: "v1+aaa"}
+        store = InMemoryAnalysisStore()
+        store.save_run(make_run("all", "2026-12-08T09:00:00", prompt_versions=versions))
+        store.save_run(make_run("one", "2026-12-08T10:00:00", prompt_versions=one))
+        service = BenchmarkService(store, GROUND_TRUTH)
+        self.assertEqual(sorted(service.latest_run_ids()), ["all", "one"])
 
     def test_latest_separates_runs_by_temperature_and_max_tokens(self):
         store = InMemoryAnalysisStore()
@@ -372,7 +408,9 @@ class BenchmarkServiceTest(unittest.TestCase):
         )
         store = populated_store()
         store.save_run(run)
-        report = BenchmarkService(store, GROUND_TRUTH, excluded_dois={X}).benchmark(["r2"])
+        report = BenchmarkService(store, GROUND_TRUTH, few_shot_dois=lambda runs: {X}).benchmark(
+            ["r2"]
+        )
         findings_csv = findings_to_csv(run, [finding("r2", A, Property.OVERPOTENTIAL, False)])
         for text in (rows_to_csv(report), documents_to_csv(report), findings_csv):
             first = next(csv.DictReader(io.StringIO(text)))
@@ -402,7 +440,7 @@ class BenchmarkServiceTest(unittest.TestCase):
             store.save_run(run)
             for item in store.run_findings("r1"):
                 store.save_finding(run.id, item)
-        report = BenchmarkService(store, GROUND_TRUTH, excluded_dois={X}).benchmark(
+        report = BenchmarkService(store, GROUND_TRUTH, few_shot_dois=lambda runs: {X}).benchmark(
             ["r1", "nucleus", "thinking"]
         )
         expected = {("r1", None, None), ("nucleus", 0.9, None), ("thinking", None, "high")}
@@ -422,7 +460,7 @@ class BenchmarkServiceTest(unittest.TestCase):
             use_json_schema=False,
         )
         store.save_run(run)
-        report = BenchmarkService(store, GROUND_TRUTH, excluded_dois={X}).benchmark(
+        report = BenchmarkService(store, GROUND_TRUTH, few_shot_dois=lambda runs: {X}).benchmark(
             ["r1", "sampled"]
         )
         for items in (report.rows, report.documents):
@@ -447,7 +485,7 @@ class BenchmarkServiceTest(unittest.TestCase):
             ),
         ):
             store.save_run(run)
-        service = BenchmarkService(store, GROUND_TRUTH, excluded_dois={X})
+        service = BenchmarkService(store, GROUND_TRUTH, few_shot_dois=lambda runs: {X})
         for run_id, expected in (
             ("unsent", ["–", "–", "–", "True"]),
             ("before", ["–", "–", "–", ""]),
@@ -476,13 +514,45 @@ class BenchmarkServiceTest(unittest.TestCase):
             first_row = table.splitlines()[2]
             self.assertEqual(first_row.split(" overpotential ")[0].rstrip(), label)
 
+    def test_each_row_names_the_prompt_version_of_its_property(self):
+        versions = {
+            Property.OVERPOTENTIAL: "v3+aaa",
+            Property.ECONOMIC_VIABILITY: "v12+0123456789ab",
+        }
+        store = populated_store()
+        # Activation Energy, the run's third Property, has no version recorded.
+        store.save_run(make_run("r2", "2026-12-08T11:00:00", prompt_versions=versions))
+        report = BenchmarkService(store, GROUND_TRUTH, few_shot_dois=lambda runs: {X}).benchmark(
+            ["r2"]
+        )
+        self.assertEqual(
+            [
+                (row["property"], row["prompt_version"])
+                for row in csv.DictReader(io.StringIO(rows_to_csv(report)))
+            ],
+            [
+                ("overpotential", "v3+aaa"),
+                ("economic_viability", "v12+0123456789ab"),
+                ("activation_energy", ""),
+            ],
+        )
+        header, _, *lines = format_report(report).splitlines()
+        self.assertIn(" prompt set version ", header)
+        self.assertEqual({len(line) for line in lines[:3]}, {len(header)}, "columns not aligned")
+        start = header.index("prompt set version")
+        self.assertEqual(
+            [line[start:].split()[0] for line in lines[:3]], ["v3+aaa", "v12+0123456789ab", "?"]
+        )
+
     def test_runs_differing_only_in_temperature_get_separate_rows(self):
         store = populated_store()
         warm = make_run("warm", "2026-12-08T11:00:00", temperature=0.7)
         store.save_run(warm)
         for item in store.run_findings("r1"):
             store.save_finding("warm", item)
-        report = BenchmarkService(store, GROUND_TRUTH, excluded_dois={X}).benchmark(["r1", "warm"])
+        report = BenchmarkService(store, GROUND_TRUTH, few_shot_dois=lambda runs: {X}).benchmark(
+            ["r1", "warm"]
+        )
         groups = {(row.run_id, row.temperature, row.max_tokens) for row in report.rows}
         self.assertEqual(groups, {("r1", 0.0, 2048), ("warm", 0.7, 2048)})
         self.assertEqual(len(report.rows), 6)
@@ -495,7 +565,9 @@ class BenchmarkServiceTest(unittest.TestCase):
         store = populated_store()
         old = make_run("old", "2026-12-08T11:00:00", temperature=None, max_tokens=None)
         store.save_run(old)
-        report = BenchmarkService(store, GROUND_TRUTH, excluded_dois={X}).benchmark(["old"])
+        report = BenchmarkService(store, GROUND_TRUTH, few_shot_dois=lambda runs: {X}).benchmark(
+            ["old"]
+        )
         self.assertTrue(all(r.temperature is None and r.max_tokens is None for r in report.rows))
         rows_csv = rows_to_csv(report).splitlines()
         header = rows_csv[0].split(",")
@@ -514,7 +586,9 @@ class BenchmarkServiceTest(unittest.TestCase):
             "unsent", "2026-12-08T11:00:00", temperature=None, reasoning_effort="high"
         )
         store.save_run(unsent)
-        report = BenchmarkService(store, GROUND_TRUTH, excluded_dois={X}).benchmark(["unsent"])
+        report = BenchmarkService(store, GROUND_TRUTH, few_shot_dois=lambda runs: {X}).benchmark(
+            ["unsent"]
+        )
         for text in (rows_to_csv(report), documents_to_csv(report)):
             lines = text.splitlines()
             header = lines[0].split(",")
@@ -551,6 +625,98 @@ class BenchmarkServiceTest(unittest.TestCase):
         self.assertIn("excluded (few-shot sources): 10.1000/example", table)
 
 
+class FewShotSourcesTest(unittest.TestCase):
+    """X is a few-shot example in every seeded Activation Energy version, but not in the latest."""
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        prompt_sets = InMemoryPromptSetRepository(
+            seed_zip=prompts_with_few_shot(root / "prompts.zip", X)
+        )
+        self.older = prompt_sets.latest(Property.ACTIVATION_ENERGY)
+        self.latest = prompt_sets.save(
+            Property.ACTIVATION_ENERGY, self.older.text.replace(X, "10.1000/other")
+        ).version
+        self.store = InMemoryAnalysisStore()
+        self.workspace = Workspace(
+            source_root=root / "data",
+            extracted_root=root / "extracted",
+            prompt_sets=prompt_sets,
+            ground_truth=GROUND_TRUTH,
+            doi_overrides={},
+            chunk_versions=CHUNK_VERSIONS,
+            models=FakeModels(client=None),
+            storage=MemoryStorage(self.store),
+        )
+
+    def save_run(self, run_id, number, tag):
+        self.store.save_run(
+            make_run(
+                run_id,
+                "2026-12-08T10:00:00",
+                prompt_versions={Property.ACTIVATION_ENERGY: tag},
+                prompt_numbers={Property.ACTIVATION_ENERGY: number} if number else {},
+            )
+        )
+
+    def scored(self, *run_ids):
+        """The Documents scored per run."""
+        report = self.workspace.benchmark_service().benchmark(list(run_ids))
+        self.assertEqual(X in report.excluded_dois, X not in {d.doi for d in report.documents})
+        return {run: {d.doi for d in report.documents if d.run_id == run} for run in run_ids}
+
+    def test_an_example_of_an_older_version_is_left_out_for_every_run_when_one_used_it(self):
+        self.save_run("new", self.latest.number, self.latest.tag)
+        self.save_run("old", self.older.number, self.older.tag)
+        self.assertEqual(self.scored("new"), {"new": {A, B, C, X}})
+        self.assertEqual(self.scored("new", "old"), {"new": {A, B, C}, "old": {A, B, C}})
+
+    def test_a_version_that_is_not_stored_is_ignored(self):
+        self.save_run("gone", 999, "v999+abc")
+        self.assertEqual(self.scored("gone"), {"gone": {A, B, C, X}})
+
+    def test_a_run_without_numbers_whose_tag_is_not_stored_is_scored(self):
+        self.save_run("unknown", None, "v1+abc")
+        self.assertEqual(self.scored("unknown"), {"unknown": {A, B, C, X}})
+
+    def test_the_shipped_versions_keep_the_tags_that_runs_recorded(self):
+        prompt_sets = config_prompt_sets()
+        self.assertEqual(
+            {prop: prompt_sets.get(prop, 2).tag for prop in Property},
+            {
+                Property.OVERPOTENTIAL: "v2+260c01df3a09",
+                Property.ACTIVATION_ENERGY: "v2+8e719df57b73",
+                Property.STABILITY: "v2+aab21dbde766",
+                Property.ECONOMIC_VIABILITY: "v2+8d279023c29c",
+            },
+        )
+
+    def test_a_run_from_before_the_numbers_leaves_out_the_examples_of_its_version(self):
+        # The tags such runs recorded for the shipped version 2 of each Property.
+        old_tags = {
+            Property.OVERPOTENTIAL: "v2+e64b1b217d48",
+            Property.ACTIVATION_ENERGY: "v2+460a590696a9",
+            Property.STABILITY: "v2+c16675e4ca42",
+            Property.ECONOMIC_VIABILITY: "v2+b619c457a58f",
+        }
+        prompt_sets = config_prompt_sets()
+        examples = {}
+        for prop in Property:
+            version = prompt_sets.get(prop, 2)
+            examples[prop] = version.prompt_set.excluded_dois()
+            without = re.sub(r"source_doi: \S+", "source_doi: 10.1000/other", version.text)
+            prompt_sets.save(prop, without)
+        workspace = self.workspace.replace(prompt_sets=prompt_sets)
+        self.assertEqual(workspace.few_shot_dois(), {"10.1000/other"})
+        for prop, tag in old_tags.items():
+            with self.subTest(prop):
+                run = make_run("old", "2026-12-13T10:00:00", prompt_versions={prop: tag})
+                self.assertTrue(examples[prop])
+                self.assertEqual(workspace.few_shot_dois([run]), examples[prop] | {"10.1000/other"})
+
+
 class BenchmarkRouteTest(unittest.TestCase):
     def setUp(self):
         main.initialize_app_state(
@@ -564,11 +730,11 @@ class BenchmarkRouteTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = root = Path(temp.name)
-        prompts = prompts_with_few_shot(root / "prompts", X)
+        prompts = prompts_with_few_shot(root / "prompts.zip", X)
         main.app.state.workspace = lambda: Workspace(
             source_root=root / "data",
             extracted_root=root / "extracted",
-            prompt_sets=InMemoryPromptSetRepository(seed_dir=prompts),
+            prompt_sets=InMemoryPromptSetRepository(seed_zip=prompts),
             ground_truth=GROUND_TRUTH,
             doi_overrides={},
             chunk_versions=CHUNK_VERSIONS,

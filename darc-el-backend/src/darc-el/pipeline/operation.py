@@ -53,8 +53,10 @@ def start(
 
     `retrieval` is passed to the Workspace (see `Workspace.methods`). The work fills in
     `report`, so a caller that passes one can read it afterwards. The setup raises ValueError
-    when no requested Document has a PDF, a Prompt Set is invalid or the Chunk version is unknown, FileNotFoundError when the
-    PDF source folder or a Prompt Set file is missing, NotConfigured when an Analysis Method is
+    when no requested Document has a PDF, a Prompt Set is invalid, the Chunk version is unknown or
+    `prompt_numbers` names a Property outside the request, PromptSetNotFound when a chosen Prompt
+    Set Version does not exist, FileNotFoundError when the PDF source folder is missing,
+    NotConfigured when an Analysis Method is
     not set up, and Unavailable when a store or model cannot be set up otherwise.
     """
     report = report or new_report()

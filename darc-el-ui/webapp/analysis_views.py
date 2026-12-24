@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
 from typing import Any
 from urllib.parse import quote
 
@@ -152,6 +154,35 @@ def chunk_version_choices() -> dict[str, Any]:
     }
 
 
+def _with_time(row: dict[str, Any]) -> dict[str, Any]:
+    """The row with `saved_at`, its created_at as a datetime for the templates."""
+    try:
+        saved_at = datetime.fromisoformat(str(row.get("created_at")))
+    except ValueError:
+        saved_at = None
+    return row | {"saved_at": saved_at}
+
+
+def prompt_set_version_choices() -> list[dict[str, Any]]:
+    """Per Property, the Prompt Set Versions to pick from, newest first, from
+    GET /prompt-sets/{prop}/versions. Without them only the latest is offered, and `error` says
+    why."""
+    with ThreadPoolExecutor(max_workers=len(PROPERTIES)) as pool:
+        answers = pool.map(
+            lambda prop: _call("GET", f"/prompt-sets/{prop}/versions"),
+            [key for key, _ in PROPERTIES],
+        )
+        return [
+            {
+                "key": key,
+                "label": label,
+                "versions": [_with_time(row) for row in (data or {}).get("versions", [])],
+                "error": error,
+            }
+            for (key, label), (data, error) in zip(PROPERTIES, answers, strict=True)
+        ]
+
+
 def _context(**extra: Any) -> dict[str, Any]:
     return {
         "active_page": "analysis",
@@ -166,15 +197,31 @@ def _split(value: str) -> list[str]:
     return [item.strip() for item in value.replace("\n", ",").split(",") if item.strip()]
 
 
+def prompt_numbers(post) -> dict[str, int]:
+    """The Prompt Set Version chosen for each ticked Property; one left at the latest is not
+    among them. ValueError for a value that is not a number."""
+    numbers = {}
+    for prop in post.getlist("properties"):
+        value = str(post.get(f"prompt_number_{prop}", "")).strip()
+        if not value:
+            continue
+        try:
+            numbers[prop] = int(value)
+        except ValueError:
+            label = dict(PROPERTIES).get(prop, prop)
+            raise ValueError(f"{label}: {value!r} is not a Prompt Set Version number.") from None
+    return numbers
+
+
 def pipeline_payload(post) -> dict[str, Any]:
     """The POST /pipeline body from the start form: a Run Scope (ground_truth, the default, or
     corpus), or for Selected Documents (scope custom) the ticked DOIs.
 
     ValueError when Selected Documents is chosen with none ticked, since the backend would
-    otherwise quietly run the Ground Truth Documents, or when a changed Model Parameter is out
-    of bounds. Only Model Parameters changed from their prefilled values are sent; one changed
+    otherwise quietly run the Ground Truth Documents, when a changed Model Parameter is out
+    of bounds, or when a Prompt Set Version is not a number. Only Model Parameters changed from their prefilled values are sent; one changed
     to "not sent" is sent as null. The Chunk version and keyword search are sent only with the
-    Retrieval Method.
+    Retrieval Method, a chosen Prompt Set Version only for a ticked Property.
     """
     scope = str(post.get("scope", "")).strip()
     payload: dict[str, Any] = {
@@ -201,6 +248,9 @@ def pipeline_payload(post) -> dict[str, Any]:
         payload["chunking"] = chunking
     if "keyword_search" in post and "retrieval" in payload["methods"]:
         payload["keyword_search"] = True
+    numbers = prompt_numbers(post)
+    if numbers:
+        payload["prompt_numbers"] = numbers
     payload.update(overrides(post, CHAT_OVERRIDES, CHAT_NOT_SENT))
     return payload
 
@@ -238,6 +288,19 @@ def scope_filter(value: str) -> str:
     return value if value in dict(SCOPE_FILTERS) else "all"
 
 
+def run_prompt_set_versions(run: dict[str, Any]) -> str:
+    """The Prompt Set Version of each Property of a run, such as "Overpotential v3, Stability v2".
+    A run stored before the numbers were recorded shows its tags instead."""
+    tags = run.get("prompt_versions") or {}
+    numbers = run.get("prompt_numbers") or {}
+    shown = [
+        f"{label} v{numbers[key]}" if key in numbers else f"{label} {tags[key]}"
+        for key, label in PROPERTIES
+        if key in numbers or key in tags
+    ]
+    return ", ".join(shown) or "not recorded"
+
+
 def runs_table(
     runs: list[dict[str, Any]],
     scope: str,
@@ -246,11 +309,9 @@ def runs_table(
 ) -> list[dict[str, Any]]:
     """The rows the runs table shows for the scope filter, in the backend's order.
 
-    Among the shown runs, the newest completed one per method x Rendition x model x
-    temperature x max_tokens x top_p x reasoning_effort x seed x presence_penalty x top_k x
-    use_json_schema x settings is marked latest, as the backend's Benchmark groups them
-    (`latest_run_ids`): a use_json_schema that was not recorded (null) counts as on. The ticked
-    runs (those just posted) stay ticked; with select_latest the latest runs are ticked instead.
+    Among the shown runs, the newest completed one of each group is marked latest; the groups
+    are those of the backend's `BenchmarkService.latest_run_ids`. The ticked runs (those just
+    posted) stay ticked; with select_latest the latest runs are ticked instead.
     """
     ticked = set(ticked)
     shown = [run for run in runs if scope == "all" or run.get("scope") == scope]
@@ -269,6 +330,7 @@ def runs_table(
             run.get("top_k"),
             run.get("use_json_schema") is not False,
             run.get("settings") or "",
+            frozenset((run.get("prompt_versions") or {}).items()),
         )
         if run.get("state") == "completed" and group not in latest:
             latest[group] = run["id"]
@@ -276,6 +338,7 @@ def runs_table(
     return [
         {
             **run,
+            "prompt_set_versions": run_prompt_set_versions(run),
             "latest": run["id"] in latest_ids,
             "ticked": run["id"] in latest_ids if select_latest else run["id"] in ticked,
         }
@@ -317,7 +380,9 @@ def benchmark_context(run_ids: list[str]) -> dict[str, Any]:
         return {"action_error": error}
     return {
         "benchmark": report,
-        "benchmark_run_ids": ",".join(sorted({row["run_id"] for row in report["rows"]})),
+        # For the CSV downloads: also the runs without rows, whose Prompt Set Versions still
+        # decide which few-shot Documents are left out.
+        "benchmark_run_ids": ",".join(run_ids),
     }
 
 
@@ -383,13 +448,17 @@ def analysis_page(request):
         else:
             context["action_error"] = f"Unknown action {action!r}."
 
-    pipeline_status, context["pipeline_status_error"] = _call("GET", "/pipeline/status")
-    analysis_status, context["analysis_status_error"] = _call("GET", "/analysis/status")
-    runs, context["runs_error"] = _call("GET", "/analysis/runs")
-    listing, context["documents_error"] = _call("GET", "/documents")
+    # The versions load beside the rest: without Neo4j they too take until the timeout.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        prompt_set_versions = pool.submit(prompt_set_version_choices)
+        pipeline_status, context["pipeline_status_error"] = _call("GET", "/pipeline/status")
+        analysis_status, context["analysis_status_error"] = _call("GET", "/analysis/status")
+        runs, context["runs_error"] = _call("GET", "/analysis/runs")
+        listing, context["documents_error"] = _call("GET", "/documents")
+        context["chat_models"] = chat_model_choices()
+        context["chunk_versions"] = chunk_version_choices()
+        context["prompt_set_versions"] = prompt_set_versions.result()
     documents = (listing or {}).get("documents", [])
-    context["chat_models"] = chat_model_choices()
-    context["chunk_versions"] = chunk_version_choices()
     context["pipeline_status"] = pipeline_status
     context["analysis_status"] = analysis_status
     context["runs"] = (runs or {}).get("runs", [])

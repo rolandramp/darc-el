@@ -38,7 +38,8 @@ def _cell(value: float | None) -> str:
 
 
 def _group_label(row: BenchmarkRow) -> str:
-    """All of a group's dimensions: method/rendition/model and the Model Parameters, with `?`
+    """A group's dimensions but the Prompt Set Versions, of which a line shows its Property's
+    in a column of its own: method/rendition/model and the Model Parameters, with `?`
     for "not recorded" and a dash for "not sent", e.g. `T=0.0 max=2048 p=– effort=high`.
     To keep it short, seed, presence_penalty and top_k are shown only when sent, and
     use_json_schema only when off (not recorded counts as on), e.g. ` seed=1 schema=off`. The
@@ -71,18 +72,22 @@ def _group_label(row: BenchmarkRow) -> str:
 
 
 def format_report(report: BenchmarkReport) -> str:
-    """A compact table for the CLI, one line per run x Property, labelled by its group."""
+    """A compact table for the CLI, one line per run x Property, labelled by its group and the
+    Prompt Set Version of the Property (`?` when not recorded)."""
     title = "method/rendition/model T max p effort"
     width = max([len(title), *(len(_group_label(row)) for row in report.rows)])
+    versions = [row.prompt_version or "?" for row in report.rows]
+    version_width = max(len(text) for text in ("prompt set version", *versions))
     header = (
-        f"{title:{width}} {'property':19} {'docs':>4} {'miss':>4} "
+        f"{title:{width}} {'property':19} {'prompt set version':{version_width}} "
+        f"{'docs':>4} {'miss':>4} "
         f"{'P':>5} {'R':>5} {'F1':>5} {'acc':>5} {'found':>5} "
         f"{'valP':>5} {'valR':>5} {'unver':>5}"
     )
     lines = [header, "-" * len(header)]
-    for row in report.rows:
+    for row, version in zip(report.rows, versions, strict=True):
         lines.append(
-            f"{_group_label(row):{width}} {row.property.value:19} "
+            f"{_group_label(row):{width}} {row.property.value:19} {version:{version_width}} "
             f"{row.documents:>4} {row.missing:>4} "
             f"{_cell(row.precision):>5} {_cell(row.recall):>5} {_cell(row.f1):>5} "
             f"{_cell(row.accuracy):>5} {_cell(row.found_rate):>5} "

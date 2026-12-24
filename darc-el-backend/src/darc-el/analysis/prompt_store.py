@@ -2,19 +2,19 @@
 
 (:PromptSet {property})-[:HAS_VERSION]->(:PromptSetVersion {property, number, text, ...})
 
-Versions are immutable and numbered per Property without gaps. A save takes a write lock on
-its Property's PromptSet node before it reads the latest number, so concurrent saves queue up;
+Versions are immutable and numbered per Property without gaps. A save or an import takes a
+write lock on its Property's PromptSet node before it reads what is stored, so they queue up;
 the (property, number) uniqueness constraint (infra.neo4j.CONSTRAINTS) is the backstop.
 
-Seeding is lazy: the first call in a process imports, for every Property without a version,
-its file in the seed folder (config/prompts, in the image through `COPY config`). It never
-runs at startup, so the backend starts with Neo4j down; after that the files are not read
-again for a Property that has a version.
+Seeding is lazy: the first call in a process gives every Property without a version its whole
+history from the seed zip (config/prompts/prompt-sets.zip, in the image through `COPY config`).
+It never runs at startup, so the backend starts with Neo4j down. The zip is read only when a
+Property has no version. An import does not count as such a call.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -23,7 +23,9 @@ from infra.errors import ServiceUnavailable, Unavailable
 from infra.neo4j import Neo4jConnection
 from vocabulary import Property
 
+from .prompt_archive import read_seed
 from .prompt_sets import (
+    ImportResult,
     PromptSet,
     PromptSetNotFound,
     PromptSetVersion,
@@ -31,14 +33,17 @@ from .prompt_sets import (
     check_base_version,
     new_version,
     parse_prompt_set,
+    plan_import,
     prepare_save,
-    read_seed,
 )
 
-# Where the image keeps the seed files (COPY config).
-SEED_DIR = Path("/app/config/prompts")
+# Where the image keeps the History Zip that seeds a fresh database (COPY config).
+SEED_ZIP = Path("/app/config/prompts/prompt-sets.zip")
 
-# (database, seed folder) pairs already seeded by this process, like infra.neo4j's schema.
+# The largest integer Neo4j can hold; its driver raises OverflowError for a larger parameter.
+_MAX_INTEGER = 2**63 - 1
+
+# (database, seed zip) pairs already seeded by this process, like infra.neo4j's schema.
 _seeded: set[tuple[str, str]] = set()
 
 
@@ -47,35 +52,46 @@ def reset_seeded() -> None:
     _seeded.clear()
 
 
-_STORED = ("property", "number", "text", "fingerprint", "created_at", "note")
+_STORED = ("property", "number", "text", "created_at", "note")
 
 
 def version_to_node(version: PromptSetVersion) -> dict[str, Any]:
     data = version.model_dump(mode="json", include=set(_STORED))
-    return {name: data[name] for name in _STORED}
+    # Backends up to 0.8.5 cannot read a node without a fingerprint. Never read it here: it keeps
+    # the ANSWER_FORMAT of the day it was written.
+    return {name: data[name] for name in _STORED} | {"fingerprint": version.fingerprint}
 
 
 def node_to_version(node: dict[str, Any]) -> PromptSetVersion:
+    """ValueError naming the version when its text is not a valid Prompt Set (any more)."""
     prop = Property(node["property"])
+    source = f"{prop.value} version {node['number']}"
     return PromptSetVersion(
         property=prop,
         number=node["number"],
         text=node["text"],
-        fingerprint=node["fingerprint"],
         created_at=node["created_at"],
         note=node.get("note"),
-        prompt_set=parse_prompt_set(node["text"], prop),
+        prompt_set=parse_prompt_set(node["text"], prop, source=source),
     )
 
 
-_LOCK_AND_READ_LATEST = """
+_LOCK = """
 MERGE (s:PromptSet {property: $property})
 SET s._lock = true
 REMOVE s._lock
 WITH s
+"""
+
+_LOCK_AND_READ_LATEST = f"""{_LOCK}
 OPTIONAL MATCH (s)-[:HAS_VERSION]->(v:PromptSetVersion)
 WITH v ORDER BY v.number DESC LIMIT 1
 RETURN properties(v) AS latest
+"""
+
+_LOCK_AND_READ_TEXTS = f"""{_LOCK}
+MATCH (s)-[:HAS_VERSION]->(v:PromptSetVersion)
+RETURN v.number AS number, v.text AS text
 """
 
 _CREATE_VERSION = """
@@ -86,15 +102,12 @@ SET v = $node
 
 
 # MERGE under the PromptSet.property constraint and the write lock make concurrent seeders,
-# in any process, create the first version once; a Property with a version is left alone.
-_SEED_VERSION = """
-MERGE (s:PromptSet {property: $node.property})
-SET s._lock = true
-REMOVE s._lock
-WITH s
+# in any process, create each version once; a Property with a version is left alone.
+_SEED_HISTORY = f"""{_LOCK}
 WHERE NOT (s)-[:HAS_VERSION]->(:PromptSetVersion)
+UNWIND $nodes AS node
 CREATE (s)-[:HAS_VERSION]->(v:PromptSetVersion)
-SET v = $node
+SET v = node
 """
 
 
@@ -102,12 +115,12 @@ class Neo4jPromptSetRepository:
     """The PromptSetRepository on Neo4j. Neo4j out of reach → ServiceUnavailable (503), any
     other Neo4j failure → Unavailable (502).
 
-    seed_dir is the folder of `<property>.yaml` seed files; None turns seeding off.
+    seed_zip is the History Zip that seeds a Property without a version; None turns seeding off.
     """
 
-    def __init__(self, connection: Neo4jConnection, seed_dir: str | Path | None = SEED_DIR) -> None:
+    def __init__(self, connection: Neo4jConnection, seed_zip: str | Path | None = SEED_ZIP) -> None:
         self.connection = connection
-        self.seed_dir = None if seed_dir is None else Path(seed_dir)
+        self.seed_zip = None if seed_zip is None else Path(seed_zip)
         self._driver = None
         self._schema_ready = False
 
@@ -144,17 +157,18 @@ class Neo4jPromptSetRepository:
         except (DriverError, Neo4jError) as exc:
             raise Unavailable(f"Neo4j failed: {exc}") from exc
 
-    def _read(self, query: str, **params: Any) -> list[dict[str, Any]]:
-        self.ensure_seeded()
+    def _read(self, query: str, *, seed: bool = True, **params: Any) -> list[dict[str, Any]]:
+        if seed:
+            self.ensure_seeded()
         with self._reachable(), self._session() as session:
             return session.execute_read(lambda tx: tx.run(query, **params).data())
 
     def ensure_seeded(self) -> None:
-        """Seed every Property without a version from its seed file, once per process per
-        database. A missing or invalid file leaves that Property without a Prompt Set."""
-        if self.seed_dir is None:
+        """Give every Property without a version its history from the seed zip, once per
+        process per database. A Property the zip cannot give stays without a Prompt Set."""
+        if self.seed_zip is None:
             return
-        key = (self.connection.uri, str(self.seed_dir.resolve()))
+        key = (self.connection.uri, str(self.seed_zip.resolve()))
         if key in _seeded:
             return
         with self._reachable(), self._session() as session:
@@ -165,15 +179,14 @@ class Neo4jPromptSetRepository:
                 ).data()
             )
             stored = {row["property"] for row in rows}
-            for prop in Property:
-                if prop.value in stored:
-                    continue
-                seed = read_seed(self.seed_dir, prop)
-                if seed is not None:
-                    node = version_to_node(seed)
-                    session.execute_write(
-                        lambda tx, node=node: tx.run(_SEED_VERSION, node=node).consume()
-                    )
+            missing = [prop for prop in Property if prop.value not in stored]
+            for prop, versions in read_seed(self.seed_zip, missing).items():
+                nodes = [version_to_node(version) for version in versions]
+                session.execute_write(
+                    lambda tx, prop=prop, nodes=nodes: tx.run(
+                        _SEED_HISTORY, property=prop.value, nodes=nodes
+                    ).consume()
+                )
         _seeded.add(key)
 
     def list_latest(self) -> list[PromptSetVersion]:
@@ -206,7 +219,22 @@ class Neo4jPromptSetRepository:
         )
         return [node_to_version(row["v"]) for row in rows]
 
+    def all_versions(self, *, seed: bool = True) -> list[PromptSetVersion]:
+        rows = self._read(
+            "MATCH (v:PromptSetVersion) RETURN v.property AS property, properties(v) AS v "
+            "ORDER BY v.number",
+            seed=seed,
+        )
+        return [
+            node_to_version(row["v"])
+            for prop in Property
+            for row in rows
+            if row["property"] == prop.value
+        ]
+
     def get(self, prop: Property, number: int) -> PromptSetVersion:
+        if number > _MAX_INTEGER:
+            raise PromptSetNotFound(prop, number)
         rows = self._read(
             "MATCH (v:PromptSetVersion {property: $property, number: $number}) "
             "RETURN properties(v) AS v",
@@ -234,18 +262,24 @@ class Neo4jPromptSetRepository:
         with self._reachable(), self._session() as session:
             return session.execute_write(write)
 
-    def save_many(
-        self, texts: Mapping[Property, str], *, note: str | None = None
-    ) -> list[SaveResult]:
-        # Every text is checked before anything is written.
-        prepared = {prop: prepare_save(prop, text) for prop, text in texts.items()}
-        self.ensure_seeded()
+    def import_versions(self, versions: Iterable[PromptSetVersion]) -> list[ImportResult]:
+        versions = list(versions)
+        given = {version.property for version in versions}
 
-        def write(tx: Any) -> list[SaveResult]:
-            return [
-                _write_version(tx, prop, text, prompt_set, note, None)
-                for prop, (text, prompt_set) in prepared.items()
-            ]
+        def write(tx: Any) -> list[ImportResult]:
+            # Every Property is locked, in Property order, before anything is compared.
+            stored = {
+                prop: {
+                    row["number"]: row["text"]
+                    for row in tx.run(_LOCK_AND_READ_TEXTS, property=prop.value)
+                }
+                for prop in Property
+                if prop in given
+            }
+            to_add, results = plan_import(stored, versions)
+            for version in to_add:
+                tx.run(_CREATE_VERSION, node=version_to_node(version)).consume()
+            return results
 
         with self._reachable(), self._session() as session:
             return session.execute_write(write)

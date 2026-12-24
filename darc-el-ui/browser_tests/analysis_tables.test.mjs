@@ -8,7 +8,7 @@ const PARAMETERS = [
     "Temperature", "Max tokens", "Top P", "Reasoning effort", "Seed", "Presence penalty", "Top K", "JSON schema",
 ];
 const SHOWN_AT_FIRST = [
-    "Select", "Run", "Method / Rendition", "Scope", "Model", "State", "Started", "Documents",
+    "Select", "Run", "Method / Rendition", "Scope", "Model", "Prompt Set Versions", "State", "Started", "Documents",
     "Analysed / reused / failed", "Findings CSV", "Latest",
 ];
 const COLUMNS_KEY = "darc-el.runs.columns";
@@ -29,6 +29,8 @@ const analysisRun = (number, newest) => ({
     state: "completed",
     settings: "",
     chunk_version: "v1",
+    prompt_versions: { stability: "v3+abc" },
+    prompt_numbers: { stability: 3 },
     started_at: `2026-12-08T10:${String(number % 60).padStart(2, "0")}:00+00:00`,
     dois: ["10.1/a"],
     summary: { analysed: 1, reused: 0, failed: 0 },
@@ -55,6 +57,13 @@ function group(name, define) {
             "GET /analysis/status": { state: "idle" },
             "GET /documents": {
                 documents: ["10.1/a", "10.1/b"].map((doi) => ({ doi, in_ground_truth: true })),
+            },
+            "GET /prompt-sets/stability/versions": {
+                property: "stability",
+                versions: [3, 2].map((number) => ({
+                    property: "stability", number, tag: `v${number}+abc`, created_at: "2026-12-20T17:27:51+00:00",
+                    note: "a note that is much longer than a phone is wide ".repeat(5),
+                })),
             },
             "POST /benchmark": {
                 created_at: "2026-12-08T11:00:00", excluded_dois: [],
@@ -226,7 +235,7 @@ describe("Analysis page tables", { concurrency: true }, () => {
             await tick(page, "r60");
             await page.loads(() => click(page, 'button[value="benchmark"]'));
             const columns = await shownColumns(page, "benchmark");
-            assert.equal(columns.length, 16);
+            assert.equal(columns.length, 17);
             assert.deepEqual(columns.filter((column) => PARAMETERS.includes(column)), []);
             const names = (await offered(page, "benchmark")).map(([name]) => name);
             for (const fixed of ["Method / Rendition", "Property"]) assert.ok(!names.includes(fixed), fixed);
@@ -243,6 +252,27 @@ describe("Analysis page tables", { concurrency: true }, () => {
             assert.equal((await shownRuns(page)).length, 60);
             assert.equal((await shownColumns(page)).length, SHOWN_AT_FIRST.length + PARAMETERS.length + 2);
             assert.equal(await page.run(() => document.getElementById("runs-pager").offsetParent), null);
+        });
+    });
+
+    group("the start form at phone width", (test) => {
+        test("the Prompt Set Version dropdowns fit the screen", async (page) => {
+            await page.send("Emulation.setDeviceMetricsOverride", {
+                width: 360, height: 740, deviceScaleFactor: 1, mobile: true,
+            });
+            await page.open("/analysis");
+            const { selects, content } = await page.run(() => ({
+                selects: Array.from(document.querySelectorAll("#prompt-set-versions select")).map((select) => {
+                    const { left, right, width } = select.getBoundingClientRect();
+                    return { left, right, width };
+                }),
+                content: document.documentElement.scrollWidth,
+            }));
+            assert.equal(selects.length, 4);
+            for (const { left, right, width } of selects) {
+                assert.ok(left >= 0 && right <= 360 && width >= 200, `${left} to ${right}`);
+            }
+            assert.equal(content, 360);
         });
     });
 
