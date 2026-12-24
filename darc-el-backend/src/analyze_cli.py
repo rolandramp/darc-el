@@ -33,7 +33,7 @@ if str(PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(PACKAGE_ROOT))
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PROMPT_SEED_DIR = REPO_ROOT / "config" / "prompts"
+# The History Zip that seeds a fresh database, and that prompts-export writes.
 PROMPTS_ZIP = REPO_ROOT / "config" / "prompts" / "prompt-sets.zip"
 
 
@@ -356,7 +356,7 @@ def _add_prompts_options(parser: argparse.ArgumentParser) -> None:
 
 def neo4j_storage(args: argparse.Namespace, *, writes: bool = True):
     """Neo4j at --neo4j-uri, with the credentials from the environment or .env. A fresh
-    database is seeded from config/prompts, unless the command writes nothing."""
+    database is seeded from PROMPTS_ZIP, unless the command writes nothing."""
     from workspace import Neo4jStorage
 
     def connection():
@@ -366,13 +366,13 @@ def neo4j_storage(args: argparse.Namespace, *, writes: bool = True):
         load_dotenv(REPO_ROOT / ".env", override=False)
         return Neo4jConnection(uri=args.neo4j_uri, apply_schema=writes)
 
-    return Neo4jStorage(connection, prompt_seed_dir=PROMPT_SEED_DIR if writes else None)
+    return Neo4jStorage(connection, prompt_seed_zip=PROMPTS_ZIP if writes else None)
 
 
 def workspace_from_args(args: argparse.Namespace):
     """The CLI's Workspace: folders and files from the arguments, models from the registry file
     unless a URL is given, Findings and Chunks in Neo4j unless --no-store, Prompt Sets always
-    in Neo4j (a fresh database is seeded from config/prompts)."""
+    in Neo4j (a fresh database is seeded from PROMPTS_ZIP)."""
     from workspace import LlmModels, MemoryStorage, Workspace
 
     ground_truth = Path(args.ground_truth)
@@ -601,7 +601,7 @@ def cmd_retrieval_check(args: argparse.Namespace, workspace) -> int:
         )
 
     try:
-        report = workspace.retrieval_check(PROMPT_SEED_DIR, args.chunking, args.option).run(
+        report = workspace.retrieval_check(PROMPTS_ZIP, args.chunking, args.option).run(
             [Rendition(name) for name in _split(args.renditions)],
             _split(args.dois) or None,
             on_progress,

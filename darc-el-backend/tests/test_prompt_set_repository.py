@@ -1,17 +1,18 @@
 """The PromptSetRepository contract, run against the in-memory fake and, when NEO4J_TEST_URI
 names a throwaway database (it is wiped), against Neo4j."""
 
+import io
 import os
 import shutil
 import tempfile
 import unittest
+import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import yaml
 from analysis.prompt_archive import read_history_zip, write_history_zip
 from analysis.prompt_sets import (
-    SEED_NOTE,
     PromptSetConflict,
     PromptSetVersion,
     parse_prompt_set,
@@ -22,15 +23,13 @@ from infra.neo4j import Neo4jConnection
 from vocabulary import Property
 
 from tests.fakes import InMemoryPromptSetRepository
+from tests.paths import SEED_ZIP
 from tests.test_prompt_set_service import prompt_set_data
 
 NEO4J_TEST_URI = os.getenv("NEO4J_TEST_URI")
 
 OVERPOTENTIAL = Property.OVERPOTENTIAL
 STABILITY = Property.STABILITY
-
-# The seed files the image ships (COPY config).
-CONFIG_PROMPTS = Path(__file__).resolve().parents[2] / "config" / "prompts"
 
 
 def text(**overrides) -> str:
@@ -57,82 +56,100 @@ def version(prop: Property, number: int, instructions: str | None = None) -> Pro
 class RepositoryContract:
     repository: object
 
-    def seeded_repository(self, seed_dir):
-        """A repository on the same storage that seeds from seed_dir, as after a restart."""
+    def seeded_repository(self, seed_zip):
+        """A repository on the same storage that seeds from seed_zip, as after a restart."""
         raise NotImplementedError
 
-    def seed_folder(self, **files: str) -> Path:
+    def zip_of(self, *versions: PromptSetVersion) -> Path:
+        return self.zip_file(write_history_zip(versions))
+
+    def zip_file(self, content: bytes | None) -> Path:
+        """A file with this content; with None, a path where there is no file."""
         folder = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, folder)
-        for name, content in files.items():
-            (folder / f"{name}.yaml").write_text(content, encoding="utf-8")
-        return folder
+        path = folder / "seed.zip"
+        if content is not None:
+            path.write_bytes(content)
+        return path
 
-    def test_the_first_call_seeds_every_property_from_config_prompts(self):
-        repository = self.seeded_repository(CONFIG_PROMPTS)
+    def test_the_first_call_seeds_every_version_of_the_shipped_zip(self):
+        shipped = read_history_zip(SEED_ZIP.read_bytes())
 
-        latest = repository.list_latest()
+        self.assertEqual(self.seeded_repository(SEED_ZIP).all_versions(), shipped)
 
-        self.assertEqual([v.property for v in latest], list(Property))
-        self.assertEqual({v.number for v in latest}, {2})
-        self.assertEqual({v.note for v in latest}, {SEED_NOTE})
-        stability = (CONFIG_PROMPTS / "stability.yaml").read_text(encoding="utf-8")
-        self.assertEqual(repository.latest(STABILITY).text, stability)
+    def test_a_whole_history_is_seeded_with_its_numbers_dates_and_notes(self):
+        history = [version(OVERPOTENTIAL, n) for n in (2, 3, 4)] + [version(STABILITY, 1)]
+        repository = self.seeded_repository(self.zip_of(*history))
 
-    def test_a_seed_file_without_a_version_key_starts_at_one(self):
-        folder = self.seed_folder(overpotential=text())
-        self.assertEqual(self.seeded_repository(folder).latest(OVERPOTENTIAL).number, 1)
-
-    def test_a_seed_file_with_a_version_key_no_history_may_have_starts_at_one(self):
-        folder = self.seed_folder(overpotential=text(version=202612201727))
-        self.assertEqual(self.seeded_repository(folder).latest(OVERPOTENTIAL).number, 1)
-
-    def test_the_version_key_of_a_seed_file_with_a_trailing_tab_is_read(self):
-        folder = self.seed_folder(overpotential=text() + "version: 3\t\n")
-        self.assertEqual(self.seeded_repository(folder).latest(OVERPOTENTIAL).number, 3)
-
-    def test_a_seed_file_that_cannot_be_stored_leaves_its_property_without_a_prompt_set(self):
-        folder = self.seed_folder(overpotential=text() + 'retrieval_queries: ["\\ud800"]\n')
-        self.assertEqual(self.seeded_repository(folder).list_latest(), [])
+        self.assertEqual(repository.latest(OVERPOTENTIAL), version(OVERPOTENTIAL, 4))
+        self.assertEqual(repository.all_versions(), history)
 
     def test_seeding_again_or_after_a_restart_creates_no_duplicates(self):
-        folder = self.seed_folder(overpotential=text(version=3))
-        repository = self.seeded_repository(folder)
+        seed = self.zip_of(version(OVERPOTENTIAL, 3), version(OVERPOTENTIAL, 4))
+        repository = self.seeded_repository(seed)
         repository.list_latest()
         repository.ensure_seeded()
-        self.seeded_repository(folder).history(OVERPOTENTIAL)
+        self.seeded_repository(seed).history(OVERPOTENTIAL)
 
-        self.assertEqual([v.number for v in repository.history(OVERPOTENTIAL)], [3])
+        self.assertEqual([v.number for v in repository.history(OVERPOTENTIAL)], [4, 3])
 
-    def test_a_seeded_property_ignores_later_changes_to_its_seed_file(self):
-        self.seeded_repository(self.seed_folder(overpotential=text(version=3))).list_latest()
-        changed = self.seed_folder(
-            overpotential=text(version=7, instructions="Changed."),
-            stability=text(property="stability", examples=[]),
+    def test_only_a_property_without_a_version_is_seeded(self):
+        self.repository.import_versions([version(OVERPOTENTIAL, 2, "Mine.")])
+        stability = [version(STABILITY, 1), version(STABILITY, 2)]
+        seed = self.zip_of(*(version(OVERPOTENTIAL, n) for n in (1, 2, 3)), *stability)
+
+        repository = self.seeded_repository(seed)
+
+        self.assertEqual(
+            repository.all_versions(), [version(OVERPOTENTIAL, 2, "Mine."), *stability]
         )
 
-        repository = self.seeded_repository(changed)
+    def test_a_missing_or_invalid_zip_is_logged_and_seeds_nothing(self):
+        one_bad = io.BytesIO(write_history_zip([version(OVERPOTENTIAL, 1)]))
+        with zipfile.ZipFile(one_bad, "a") as archive:
+            archive.writestr("notes.txt", "not listed")
+        contents = {
+            "missing": None,
+            "not a zip": b"my notes",
+            "one bad entry": one_bad.getvalue(),
+            "too large": bytes(20 * 1024 * 1024 + 1),
+        }
+        for name, content in contents.items():
+            with self.subTest(name):
+                seed = self.zip_file(content)
+                repository = self.seeded_repository(seed)
+                with self.assertLogs("analysis", "WARNING") as logs:
+                    self.assertEqual(repository.list_latest(), [])
+                logged = "".join(logs.output)
+                self.assertIn(str(seed), logged)
+                self.assertNotIn("not imported", logged)  # said of an import
+                if name == "one bad entry":
+                    self.assertIn("notes.txt: not listed", logged)
+                with self.assertRaises(NotFound):
+                    repository.latest(OVERPOTENTIAL)
 
-        self.assertEqual(repository.latest(OVERPOTENTIAL).number, 3)
-        instructions = repository.latest(OVERPOTENTIAL).prompt_set.instructions
-        self.assertEqual(instructions, "Report overpotentials.")
-        self.assertEqual(repository.latest(STABILITY).number, 1)
+    def test_a_property_that_the_zip_lacks_is_logged_and_has_no_prompt_set(self):
+        self.repository.import_versions([version(STABILITY, 1)])
+        repository = self.seeded_repository(self.zip_of(version(OVERPOTENTIAL, 1)))
 
-    def test_a_missing_or_invalid_seed_file_leaves_only_that_property_without_a_prompt_set(self):
-        folder = self.seed_folder(
-            overpotential=text(),
-            stability="property: [",
-            activation_energy=text(),  # declares overpotential
-        )
-        repository = self.seeded_repository(folder)
+        with self.assertLogs("analysis", "WARNING") as logs:
+            latest = repository.list_latest()
 
-        self.assertEqual([v.property for v in repository.list_latest()], [OVERPOTENTIAL])
-        for prop in (STABILITY, Property.ACTIVATION_ENERGY, Property.ECONOMIC_VIABILITY):
-            with self.subTest(prop=prop), self.assertRaises(NotFound):
-                repository.latest(prop)
+        self.assertEqual([v.property for v in latest], [OVERPOTENTIAL, STABILITY])
+        logged = "".join(logs.output)
+        self.assertIn("activation_energy", logged)
+        self.assertIn("economic_viability", logged)
+        self.assertNotIn("stability", logged)
+
+    def test_a_missing_zip_does_not_matter_once_every_property_has_a_version(self):
+        self.repository.import_versions([version(prop, 1) for prop in Property])
+        repository = self.seeded_repository(self.zip_file(None))
+
+        with self.assertNoLogs("analysis", "WARNING"):
+            self.assertEqual(len(repository.list_latest()), len(Property))
 
     def test_a_save_before_any_read_still_seeds_first(self):
-        repository = self.seeded_repository(self.seed_folder(overpotential=text(version=2)))
+        repository = self.seeded_repository(self.zip_of(version(OVERPOTENTIAL, 2)))
         saved = repository.save(OVERPOTENTIAL, text(instructions="Edited."), base_version=2)
         self.assertEqual(saved.version.number, 3)
 
@@ -220,14 +237,12 @@ class RepositoryContract:
         self.assertEqual(listed, [(OVERPOTENTIAL, 1), (OVERPOTENTIAL, 2), (STABILITY, 1)])
 
     def test_all_versions_can_be_read_without_seeding(self):
-        repository = self.seeded_repository(
-            self.seed_folder(stability=text(property="stability", examples=[]))
-        )
+        repository = self.seeded_repository(self.zip_of(version(STABILITY, 1)))
         self.assertEqual(repository.all_versions(seed=False), [])
         self.assertEqual(len(repository.all_versions()), 1)
 
     def test_reading_all_versions_seeds_first(self):
-        repository = self.seeded_repository(self.seed_folder(overpotential=text(version=2)))
+        repository = self.seeded_repository(self.zip_of(version(OVERPOTENTIAL, 2)))
         self.assertEqual([v.number for v in repository.all_versions()], [2])
 
     def test_an_import_adds_missing_versions_with_their_number_date_and_note(self):
@@ -323,16 +338,14 @@ class RepositoryContract:
         self.assertEqual([v.number for v in self.repository.all_versions()], [4])
 
     def test_an_import_into_an_empty_database_does_not_seed_first(self):
-        folder = self.seed_folder(
-            overpotential=text(version=2), stability=text(property="stability", examples=[])
-        )
-        repository = self.seeded_repository(folder)
+        seed = self.zip_of(version(OVERPOTENTIAL, 2, "The seed."), version(STABILITY, 1))
+        repository = self.seeded_repository(seed)
 
         repository.import_versions([version(OVERPOTENTIAL, 2)])
 
         # Its own text for version 2 is no conflict, and only the other Property is seeded.
         self.assertEqual(repository.history(OVERPOTENTIAL), [version(OVERPOTENTIAL, 2)])
-        self.assertEqual(repository.latest(STABILITY).note, SEED_NOTE)
+        self.assertEqual(repository.history(STABILITY), [version(STABILITY, 1)])
 
     def test_an_import_of_no_versions_does_nothing(self):
         self.assertEqual(self.repository.import_versions([]), [])
@@ -342,8 +355,8 @@ class InMemoryRepositoryTest(RepositoryContract, unittest.TestCase):
     def setUp(self):
         self.repository = InMemoryPromptSetRepository()
 
-    def seeded_repository(self, seed_dir):
-        return self.repository.restarted(seed_dir=seed_dir)
+    def seeded_repository(self, seed_zip):
+        return self.repository.restarted(seed_zip=seed_zip)
 
 
 class UnreachableNeo4jTest(unittest.TestCase):
@@ -366,7 +379,7 @@ class UnreachableNeo4jTest(unittest.TestCase):
 
     def test_seeding_with_neo4j_down_answers_service_unavailable(self):
         connection = Neo4jConnection(uri="bolt://127.0.0.1:1", password="unused")
-        repository = Neo4jPromptSetRepository(connection, seed_dir=CONFIG_PROMPTS)
+        repository = Neo4jPromptSetRepository(connection, seed_zip=SEED_ZIP)
         self.addCleanup(repository.close)
         with self.assertRaises(ServiceUnavailable):
             repository.list_latest()
@@ -390,19 +403,19 @@ class Neo4jRepositoryTest(RepositoryContract, unittest.TestCase):
         self.repository = self.new_repository()
         self.cypher("MATCH (n) DETACH DELETE n")
 
-    def new_repository(self, seed_dir=None):
-        repository = Neo4jPromptSetRepository(self.connection, seed_dir=seed_dir)
+    def new_repository(self, seed_zip=None):
+        repository = Neo4jPromptSetRepository(self.connection, seed_zip=seed_zip)
         self.addCleanup(repository.close)
         return repository
 
-    def seeded_repository(self, seed_dir):
+    def seeded_repository(self, seed_zip):
         reset_seeded()  # a new process
-        return self.new_repository(seed_dir)
+        return self.new_repository(seed_zip)
 
     def test_parallel_first_calls_seed_each_property_once(self):
-        folder = self.seed_folder(overpotential=text(version=4))
+        seed = self.zip_of(*(version(OVERPOTENTIAL, n) for n in (2, 3, 4)))
         reset_seeded()
-        repositories = [self.new_repository(folder) for _ in range(6)]
+        repositories = [self.new_repository(seed) for _ in range(6)]
 
         def first_call(index):
             reset_seeded()  # each as its own process
@@ -411,15 +424,15 @@ class Neo4jRepositoryTest(RepositoryContract, unittest.TestCase):
         with ThreadPoolExecutor(len(repositories)) as pool:
             list(pool.map(first_call, range(len(repositories))))
 
-        self.assertEqual([v.number for v in self.repository.history(OVERPOTENTIAL)], [4])
+        self.assertEqual([v.number for v in self.repository.history(OVERPOTENTIAL)], [4, 3, 2])
         rows = self.cypher("MATCH (s:PromptSet) RETURN count(s) AS sets")
         self.assertEqual(rows, [{"sets": 1}])
 
     def test_seeding_waits_for_neo4j_and_happens_on_the_first_call_after_it_is_up(self):
-        folder = self.seed_folder(overpotential=text())
+        seed = self.zip_of(version(OVERPOTENTIAL, 1))
         reset_seeded()
         repository = Neo4jPromptSetRepository(
-            Neo4jConnection(uri="bolt://127.0.0.1:1", password="unused"), seed_dir=folder
+            Neo4jConnection(uri="bolt://127.0.0.1:1", password="unused"), seed_zip=seed
         )
         self.addCleanup(repository.close)
         with self.assertRaises(ServiceUnavailable):

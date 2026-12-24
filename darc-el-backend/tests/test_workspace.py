@@ -50,8 +50,8 @@ class ClosingChunks(InMemoryChunkStore):
 
 
 class ClosingPromptSets(InMemoryPromptSetRepository):
-    def __init__(self, seed_dir=None):
-        super().__init__(seed_dir=seed_dir)
+    def __init__(self, seed_zip=None):
+        super().__init__(seed_zip=seed_zip)
         self.closed = 0
 
     def close(self):
@@ -252,8 +252,8 @@ class WorkspaceTest(WorkspaceFixture):
             workspace.analysis_run_service()
 
     def test_few_shot_dois_come_from_the_latest_prompt_sets(self):
-        seeds = prompts_with_few_shot(self.root / "seeds", "10.1000/Few.Shot")
-        workspace = self.workspace(prompt_sets=InMemoryPromptSetRepository(seed_dir=seeds))
+        seeds = prompts_with_few_shot(self.root / "seeds.zip", "10.1000/Few.Shot")
+        workspace = self.workspace(prompt_sets=InMemoryPromptSetRepository(seed_zip=seeds))
         self.assertIn("10.1000/few.shot", workspace.few_shot_dois())
 
     def test_close_without_use_opens_nothing(self):

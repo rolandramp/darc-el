@@ -510,7 +510,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `text` | string | The YAML exactly as saved, comments kept, newlines as `\n`, ending in a newline. |
 | `fingerprint` | string | Hash of the parsed Prompt Set and `ANSWER_FORMAT`. The tag is `v{number}+{fingerprint}`. |
 | `created_at` | string (ISO time) | When the version was stored. |
-| `note` | string | Optional free text given on save, upload or restore (`seeded from config/prompts` for a seeded one). |
+| `note` | string | Optional free text given on save, upload or restore. An imported or seeded version keeps the note it had in the zip. |
 
 ### Writes and deletes
 
@@ -536,9 +536,11 @@ Properties marked *written, not read* are set by the backend, but no code reads 
   in a Property's numbers, refuses the whole import, and every such problem is named. The highest
   number is live afterwards. An import does not seed first: a Property it lacks is seeded on the
   next use.
-- **Seeding**: the first use of the Prompt Sets in a process seeds every Property that has no
-  `PromptSet` yet from `config/prompts/<property>.yaml`, as version `version` of that file
-  (default 1). After that the file is not read again for that Property.
+- **Seeding**: the first use of the Prompt Sets in a process gives every Property that has no
+  `PromptSetVersion` its whole history from `config/prompts/prompt-sets.zip`, each version with
+  its number, date and note, in one transaction per Property. It takes the same lock, so two
+  processes seeding at the same time create each version once. A Property with a version is left
+  alone.
 
 ### Example queries
 
@@ -786,7 +788,7 @@ quote is then searched in the text: a value whose quote is not found word for wo
 | PDFs | `data/*.pdf` | `/app/data` | `EXTRACTION_SOURCE_ROOT` |
 | Markdown Renditions | `extracted/{pypdf,ocr/plain,ocr/figures}/<stem>.md` | `/app/extracted` | `EXTRACTION_OUTPUT_ROOT` |
 | Ground Truth | `data/ground_truth/ground_truth.xlsx` | `/app/data/ground_truth/ground_truth.xlsx` | `GROUND_TRUTH_PATH` |
-| Prompt Sets | Neo4j; seeded once from `config/prompts/<property>.yaml` | `/app/config/prompts` (seed files only; editing them changes nothing once seeded) | — |
+| Prompt Sets | Neo4j; a fresh database is seeded from `config/prompts/prompt-sets.zip` | `/app/config/prompts/prompt-sets.zip` (seed only; replacing it changes nothing once seeded) | — |
 | DOI overrides | `config/doi_overrides.yaml` | `/app/config/doi_overrides.yaml` (mounted) | `DOI_OVERRIDES_PATH` |
 | Chunk versions | `config/chunking.yaml` | `/app/config/chunking.yaml` (mounted) | `CHUNKING_PATH` |
 
@@ -935,12 +937,16 @@ the fingerprint). A save carries the `base_version` it was loaded from and gets 
 newer version exists. Restoring (`POST /prompt-sets/{prop}/versions/{number}/restore`) copies
 an old version's text into a new version; versions are never deleted.
 
-**Seeding.** A fresh database is seeded from `config/prompts/<property>.yaml`, once per
-Property, the first time the Prompt Sets are used (never at startup, so the backend starts
-with Neo4j down; Prompt Set endpoints, runs and trials answer 503 until it is reachable).
-The first number is the file's `version` (default 1). After that, **editing
-`config/prompts/*.yaml` does not change a running install**: change the Prompt Set on the
-Prompts page or upload it.
+**Seeding.** The first time the Prompt Sets are used, every Property without a version gets its
+whole history from `config/prompts/prompt-sets.zip`, a History Zip (see below). This never
+happens at startup, so the backend starts with Neo4j down; Prompt Set endpoints, runs and trials
+answer 503 until it is reachable. A missing or invalid zip, or one that lacks a Property, is
+logged, and those Properties then have no Prompt Set. The backend reads a corrected zip only
+after a restart. Importing it needs none, but is refused if it conflicts with stored versions.
+**Replacing the zip does not change a
+running install**: change the Prompt Set on the Prompts page, or import the zip. Opening the
+Prompts page counts as first use. To fill a new install with another history, run
+`prompts-import` before that, or replace the zip before the first start.
 
 **Download and upload.** One version moves as YAML, the whole history as a zip:
 
@@ -974,7 +980,8 @@ python src/analyze_cli.py prompts-import [--file PATH] [--neo4j-uri URI]
 and `make prompts-import` run the same commands. Both print what they did per Property.
 
 - **Export** seeds an empty database first, as every use of the Prompt Sets does, but not when
-  it is refused because of the file it would replace: that file can then still be imported. It never
+  it is refused because of the file it would replace: that file can then still be imported. So
+  with an empty database, an export to the default path is refused: import that file first. It never
   writes an empty history, and refuses to replace a file that holds versions the database lacks
   or has with a different text, or that is not a valid History Zip. It names them, and `--force`
   replaces the file anyway. A failed export leaves the file as it was.
@@ -1118,8 +1125,8 @@ names the version and its effective values.
   so compare within the 9,600 characters too.
 
 It cuts and embeds in memory and only reads from Neo4j. Without Neo4j it uses the Ground Truth
-only and says so. A Property without a Prompt Set in Neo4j takes its queries from `config/prompts`,
-which is also named in the result. The JSON in `extracted/retrieval_checks/`
+only and says so. A Property without a Prompt Set in Neo4j takes its queries from its latest
+version in `config/prompts/prompt-sets.zip`, which is also named in the result. The JSON in `extracted/retrieval_checks/`
 holds every target with its rank, the queries, the embedding model and each Rendition's
 fingerprint, but no time, so two files can be compared directly. New Prompted Findings add quotes,
 so compare results made from the same Findings. Chunks are embedded one at a time, because the

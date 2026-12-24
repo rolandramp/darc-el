@@ -73,9 +73,9 @@ async def prompt_trial(request: Request, payload: PromptTrialRequest) -> dict[st
 
 
 def prompt_set_repository(request: Request) -> Iterator[PromptSetRepository]:
-    """The Workspace's Prompt Set repository (the server's: in Neo4j, seeded from config/prompts
-    on first use); the Workspace closes it. Tests override this dependency with the in-memory
-    repository."""
+    """The Workspace's Prompt Set repository (the server's: in Neo4j, seeded from
+    config/prompts/prompt-sets.zip on first use); the Workspace closes it. Tests override this
+    dependency with the in-memory repository."""
     with _workspace(request) as workspace:
         yield workspace.prompt_set_repository()
 

@@ -573,7 +573,7 @@ class Neo4jDownTest(unittest.TestCase):
 
     def neo4j_failing_with(self, error: Exception) -> TestClient:
         """The routes on the Neo4j repository, over a driver whose every session fails."""
-        repository = Neo4jPromptSetRepository(FailingConnection(error), seed_dir=None)
+        repository = Neo4jPromptSetRepository(FailingConnection(error), seed_zip=None)
         main.app.dependency_overrides[prompt_set_repository] = lambda: repository
         self.addCleanup(main.app.dependency_overrides.pop, prompt_set_repository, None)
         return TestClient(main.app)

@@ -1,2 +1,5 @@
 # Shell scripts must keep LF endings, also in Windows checkouts: bash fails on CRLF.
 *.sh text eol=lf
+
+# The seed History Zip: never converted, or its bytes would change.
+*.zip binary

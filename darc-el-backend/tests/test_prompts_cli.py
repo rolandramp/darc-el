@@ -19,7 +19,7 @@ from workspace import MemoryStorage
 
 import analyze_cli
 from tests.fakes import InMemoryPromptSetRepository
-from tests.paths import REPO_ROOT
+from tests.paths import SEED_ZIP
 from tests.test_prompt_archive import version, yaml_text
 
 NEO4J_TEST_URI = os.getenv("NEO4J_TEST_URI")
@@ -103,7 +103,7 @@ class ExportTest(PromptsCliFixture):
     def test_a_refused_export_does_not_seed_an_empty_database(self):
         mine = version(STABILITY, 2, yaml_text("stability", "Unlike the seed."))
         self.write_file(mine)
-        fresh = InMemoryPromptSetRepository(seed_dir=REPO_ROOT / "config" / "prompts")
+        fresh = InMemoryPromptSetRepository(seed_zip=SEED_ZIP)
 
         code, _, err = self.run_cli("prompts-export", fresh)
 
@@ -166,7 +166,7 @@ class ExportTest(PromptsCliFixture):
                 self.assertEqual(code, 1)
                 self.assertIn("not a valid History Zip", err)
                 self.assertIn(reason, err)
-                self.assertNotIn("nothing was saved", err)  # said of an import
+                self.assertEqual(err.count("not a valid History Zip"), 1)
                 self.assertIn("--force", err)
                 self.assertNotIn("prompts-import", err)
                 self.assertEqual(self.file.read_bytes(), content)
@@ -308,7 +308,7 @@ class OnlyNeo4jIsNeededTest(unittest.TestCase):
     def test_the_file_is_the_shipped_zip_unless_given(self):
         for command in self.COMMANDS:
             args = analyze_cli.build_parser().parse_args([command])
-            self.assertEqual(args.file, REPO_ROOT / "config" / "prompts" / "prompt-sets.zip")
+            self.assertEqual(args.file, SEED_ZIP)
 
     def test_the_repository_is_closed_also_after_an_error(self):
         for command in self.COMMANDS:
@@ -378,7 +378,7 @@ class PromptsCliOnNeo4jTest(unittest.TestCase):
 
     def stored(self) -> list[PromptSetVersion]:
         with contextlib.closing(
-            Neo4jPromptSetRepository(self.connection(), seed_dir=None)
+            Neo4jPromptSetRepository(self.connection(), seed_zip=None)
         ) as repository:
             return repository.all_versions()
 

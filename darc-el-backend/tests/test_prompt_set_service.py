@@ -2,13 +2,12 @@ import unittest
 
 import yaml
 from analysis import PromptSet, excluded_dois, parse_prompt_set
+from analysis.prompt_archive import read_history_file
 from pydantic import ValidationError
 from vocabulary import Property
 
 from tests.fakes import InMemoryPromptSetRepository
-from tests.paths import REPO_ROOT
-
-REPO_PROMPTS = REPO_ROOT / "config" / "prompts"
+from tests.paths import SEED_ZIP
 
 
 def prompt_set_data(**overrides):
@@ -107,12 +106,13 @@ class ParsePromptSetTest(unittest.TestCase):
 
 
 class RepoPromptSetsTest(unittest.TestCase):
-    """The seed Prompt Sets shipped in config/prompts must always seed every Property."""
+    """The shipped seed zip must always be valid and seed every Property."""
 
     def setUp(self):
-        self.latest = InMemoryPromptSetRepository(seed_dir=REPO_PROMPTS).list_latest()
+        self.latest = InMemoryPromptSetRepository(seed_zip=SEED_ZIP).list_latest()
 
-    def test_every_property_is_seeded(self):
+    def test_the_zip_is_valid_and_covers_every_property(self):
+        self.assertEqual({v.property for v in read_history_file(SEED_ZIP)}, set(Property))
         self.assertEqual([version.property for version in self.latest], list(Property))
         for version in self.latest:
             self.assertTrue(version.prompt_set.retrieval_queries, version.property)

@@ -564,11 +564,11 @@ class BenchmarkRouteTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = root = Path(temp.name)
-        prompts = prompts_with_few_shot(root / "prompts", X)
+        prompts = prompts_with_few_shot(root / "prompts.zip", X)
         main.app.state.workspace = lambda: Workspace(
             source_root=root / "data",
             extracted_root=root / "extracted",
-            prompt_sets=InMemoryPromptSetRepository(seed_dir=prompts),
+            prompt_sets=InMemoryPromptSetRepository(seed_zip=prompts),
             ground_truth=GROUND_TRUTH,
             doi_overrides={},
             chunk_versions=CHUNK_VERSIONS,

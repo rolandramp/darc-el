@@ -332,11 +332,11 @@ class CorpusRouteTest(unittest.TestCase):
                 doi, text.name, Rendition.OCR, WINDOW_SET, "indexed", 1, fingerprint(text)
             )
         self.store = InMemoryAnalysisStore()
-        prompts = prompts_with_few_shot(root / "prompts", B)
+        prompts = prompts_with_few_shot(root / "prompts.zip", B)
         main.app.state.workspace = lambda: Workspace(
             source_root=source,
             extracted_root=root / "extracted",
-            prompt_sets=InMemoryPromptSetRepository(seed_dir=prompts),
+            prompt_sets=InMemoryPromptSetRepository(seed_zip=prompts),
             ground_truth=SimpleNamespace(dois=lambda: {A}),
             doi_overrides={},
             chunk_versions=CHUNK_VERSIONS,

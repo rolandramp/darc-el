@@ -1532,7 +1532,7 @@ OLD_VERSION = PROMPT_VERSION | {
     "tag": "v1+aaa",
     "fingerprint": "aaa",
     "created_at": "2026-12-01T09:00:00+00:00",
-    "note": "seeded from config/prompts/stability.yaml",
+    "note": "seeded from config/prompts",
     "text": "# old wording\nproperty: stability\n",
 }
 HISTORY = {
@@ -1761,7 +1761,7 @@ class PromptsPageTest(SimpleTestCase):
                 reverse("prompt_set_download", args=["stability"]) + f"?version={number}", content
             )
         self.assertContains(response, "2026-12-10 11:30")
-        self.assertContains(response, "seeded from config/prompts/stability.yaml")
+        self.assertContains(response, "seeded from config/prompts")
         # The latest version is live already; the older ones can be restored.
         self.assertNotIn(reverse("prompt_set_restore", args=["stability", 3]), content)
         self.assertIn(reverse("prompt_set_restore", args=["stability", 2]), content)
@@ -2001,7 +2001,7 @@ class PromptsPageTest(SimpleTestCase):
             (
                 400,
                 {
-                    "detail": "nothing was saved: colour.yaml: not listed; a.yaml: no text",
+                    "detail": "not a valid History Zip: colour.yaml: not listed; a.yaml: no text",
                     "errors": [
                         {"file": "colour.yaml", "error": "not listed"},
                         {"file": "a.yaml", "error": "no text"},

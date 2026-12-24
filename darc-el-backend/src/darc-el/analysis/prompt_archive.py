@@ -5,17 +5,19 @@ An uploaded file is decoded as UTF-8 (a byte order mark is dropped).
 The History Zip holds Prompt Set Versions: `manifest.json` lists each with its Property, number,
 file, date and note, and `<property>/v<number>.yaml` holds its text. It is checked whole before
 anything is saved: any problem rejects the zip, and every problem is named. export_history
-writes it to disk without losing versions that only the file there holds.
+writes it to disk without losing versions that only the file there holds. read_seed reads the
+one that seeds a fresh database.
 """
 
 from __future__ import annotations
 
 import io
 import json
+import logging
 import zipfile
 import zlib
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -34,6 +36,8 @@ from .prompt_sets import (
     parse_prompt_set,
     plan_import,
 )
+
+logger = logging.getLogger(__name__)
 
 MAX_FILE_BYTES = 1024 * 1024
 
@@ -62,7 +66,7 @@ class ArchiveInvalid(ValueError):
         self.errors = errors
         self.problems = [f"{name}: {error}" for name, error in errors.items()]
         lines = "; ".join(self.problems)
-        super().__init__(f"the zip was not imported, nothing was saved: {lines}")
+        super().__init__(f"not a valid History Zip: {lines}")
 
     @property
     def response_fields(self) -> dict[str, list[dict[str, str]]]:
@@ -393,6 +397,25 @@ def read_history_file(path: Path) -> list[PromptSetVersion]:
     with path.open("rb") as file:
         # One byte over the cap is enough to know the file is too large.
         return read_history_zip(file.read(MAX_HISTORY_ZIP_BYTES + 1))
+
+
+def read_seed(path: Path, wanted: Collection[Property]) -> dict[Property, list[PromptSetVersion]]:
+    """The whole history of each Property in wanted, oldest version first, from the History Zip
+    that seeds a fresh database. The zip is only read when a Property is wanted. It is no error
+    when the zip is missing or invalid or lacks a Property: that is logged, and the Property is
+    left out."""
+    if not wanted:
+        return {}
+    try:
+        versions = read_history_file(path)
+    except (OSError, ValueError, TooLarge) as exc:
+        logger.warning("no Prompt Sets seeded, %s cannot be used: %s", path, exc)
+        return {}
+    history = {prop: [v for v in versions if v.property is prop] for prop in wanted}
+    for prop, found in history.items():
+        if not found:
+            logger.warning("no %s Prompt Set seeded: %s holds none", prop.value, path)
+    return {prop: found for prop, found in history.items() if found}
 
 
 def export_history(

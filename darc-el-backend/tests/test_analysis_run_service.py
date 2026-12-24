@@ -34,7 +34,7 @@ from tests.fakes import (
     markdown,
     unreachable,
 )
-from tests.paths import REPO_ROOT
+from tests.paths import SEED_ZIP
 
 GROUND_TRUTH = parse_ground_truth_rows(
     [
@@ -102,7 +102,7 @@ class RunFixture(unittest.TestCase):
         (ocr / "10.1002_adfm.202204086.md").write_text(
             markdown({1: "nothing here"}), encoding="utf-8"
         )
-        self.prompt_sets = InMemoryPromptSetRepository(seed_dir=REPO_ROOT / "config" / "prompts")
+        self.prompt_sets = InMemoryPromptSetRepository(seed_zip=SEED_ZIP)
         self.client = FakeChatClient(reply)
         self.store = InMemoryAnalysisStore()
 

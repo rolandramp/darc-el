@@ -27,7 +27,7 @@ from analysis import (
     prompted_findings,
     read_seed,
 )
-from analysis.prompt_store import SEED_DIR
+from analysis.prompt_store import SEED_ZIP
 from benchmark import BenchmarkService
 from corpus import (
     EXTRACTION_OUTPUT_ROOT_ENV,
@@ -193,18 +193,18 @@ class Storage(Protocol):
 
 class Neo4jStorage:
     """Neo4j. `connection` builds the connection (default: from the environment); it
-    raises ValueError without a password. `prompt_seed_dir` is the folder the Prompt Set
-    repository seeds a Property without a version from (default: the image's config/prompts,
-    `analysis.prompt_store.SEED_DIR`); None turns seeding off."""
+    raises ValueError without a password. `prompt_seed_zip` is the History Zip the
+    Prompt Set repository seeds a Property without a version from (default: the image's,
+    `analysis.prompt_store.SEED_ZIP`); None turns seeding off."""
 
     def __init__(
         self,
         connection: Callable[[], Neo4jConnection] | None = None,
         *,
-        prompt_seed_dir: Path | None = SEED_DIR,
+        prompt_seed_zip: Path | None = SEED_ZIP,
     ) -> None:
         self._connection = connection
-        self._prompt_seed_dir = prompt_seed_dir
+        self._prompt_seed_zip = prompt_seed_zip
 
     def _connect(self) -> Neo4jConnection:
         from infra.neo4j import Neo4jConnection
@@ -230,7 +230,7 @@ class Neo4jStorage:
     def prompt_set_repository(self) -> PromptSetRepository:
         from analysis import Neo4jPromptSetRepository
 
-        return Neo4jPromptSetRepository(self._connect(), seed_dir=self._prompt_seed_dir)
+        return Neo4jPromptSetRepository(self._connect(), seed_zip=self._prompt_seed_zip)
 
 
 class MemoryStorage:
@@ -500,13 +500,14 @@ class Workspace:
 
     def retrieval_check(
         self,
-        prompt_seed_dir: Path = SEED_DIR,
+        prompt_seed_zip: Path = SEED_ZIP,
         chunking: str | None = None,
         option: RetrievalOption | None = None,
     ) -> RetrievalCheck:
         """The retrieval check of the Chunk version named (default: the file's default), with an
         option on top if one is given, and the stored Prompt Sets and Prompted Findings. Without
-        Neo4j it has no Findings; a Property without a stored Prompt Set takes its seed file."""
+        Neo4j it has no Findings; a Property without a stored Prompt Set takes its
+        latest version in the seed zip."""
         from neo4j.exceptions import DriverError, Neo4jError
 
         version = self.chunk_versions.get(chunking)
@@ -517,8 +518,9 @@ class Workspace:
         except (NotConfigured, ServiceUnavailable, Unavailable, DriverError, Neo4jError) as exc:
             stored, findings, without_neo4j = [], [], str(exc)
         prompt_sets = {version.property: version for version in stored}
-        seeds = {p: read_seed(prompt_seed_dir, p) for p in Property if p not in prompt_sets}
-        seeds = {prop: seed for prop, seed in seeds.items() if seed}
+        missing = [prop for prop in Property if prop not in prompt_sets]
+        history = read_seed(prompt_seed_zip, missing)
+        seeds = {prop: versions[-1] for prop, versions in history.items()}
         return RetrievalCheck(
             self.renditions(),
             self.models.embedder(),

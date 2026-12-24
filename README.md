@@ -38,7 +38,7 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
 - `darc-el-ui/` contains the Django web UI, its `pyproject.toml`, and UI Dockerfile
 - `docker-compose.yml` builds and runs backend + UI together with Neo4j and LLM providers
 - `config/` holds the model registry (`llm_models.yaml`), the DOI overrides for Property
-  Analysis and the seed Prompt Sets (`prompts/`), which only fill a fresh Neo4j database
+  Analysis and the prompt history (`prompts/prompt-sets.zip`) that fills a fresh Neo4j database
 - `data/` holds the PDFs and the Ground Truth (`ground_truth/ground_truth.xlsx`, also managed
   from the UI's Documents page); `extracted/` the
   Markdown Renditions, run exports and benchmark reports (both are git-ignored)
@@ -195,8 +195,9 @@ all commands and endpoints, the Prompt Set format and the metrics are described 
 
 Prompt Sets live in Neo4j. Every save, upload or restore on the UI's Prompts page (or the
 `/prompt-sets` endpoints) adds a new, numbered version, and the latest version is the one
-runs use. `config/prompts/*.yaml` only seeds a fresh database, once per Property: **editing
-those files does not change a running install.** Upload the file instead.
+runs use. `config/prompts/prompt-sets.zip` only seeds a fresh database: on first use, every
+Property without a version gets its whole history from it. **Replacing that file does not change
+a running install.** Import it instead.
 
 - **Back up** the whole prompt history with the zip download (`GET /prompt-sets/download.zip`,
   or the Prompts page): every version of every Property, with its number, date and note.
@@ -206,7 +207,9 @@ those files does not change a running install.** Upload the file instead.
   twice changes nothing. The highest number of each Property is live afterwards. The zip is
   refused as a whole, with nothing written and every problem listed, if it is not valid, if a
   version is stored there with a different text, or if a number would be missing in between. A
-  fresh install seeds its own versions on first use, and these can conflict with the zip.
+  fresh install seeds its own versions on first use, which includes opening the Prompts page, and
+  these can conflict with the zip. To start with another history, run `make prompts-import` before
+  that, or replace `config/prompts/prompt-sets.zip` before the first start.
 - **From the command line**, with only Neo4j running: `make prompts-export` writes the zip to
   `config/prompts/prompt-sets.zip`, and `make prompts-import` imports that file.
   `PROMPTS_ZIP=path` picks another file (`.\make.ps1 prompts-export -PromptsZip path`); a

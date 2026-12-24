@@ -1,15 +1,12 @@
 """Prompt Sets: their model, validation and fingerprint, and the version history they are kept in
-(PromptSetRepository; see prompt_store). Files are read only to seed a Property that has no
-version yet (config/prompts/<property>.yaml)."""
+(PromptSetRepository; see prompt_store)."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-import logging
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Protocol
 
 import yaml
@@ -20,10 +17,8 @@ from vocabulary import Property
 
 from .models import ANSWER_FORMAT, PropertyAnswer
 
-logger = logging.getLogger(__name__)
-
-# The highest version number a seed file or a History Zip may bring: far more than any history
-# has, and Neo4j can count on from it.
+# The highest version number a History Zip may bring: far more than any history has, and Neo4j
+# can count on from it.
 MAX_NUMBER = 2**31 - 1
 
 # libyaml's loader first, where PyYAML was built with it: several times faster on a large text.
@@ -187,10 +182,6 @@ def parse_prompt_set(text: str, prop: Property | None = None, source: str = "") 
     if prop is not None and prompt_set.property is not prop:
         raise ValueError(f"{prefix}declares property {prompt_set.property.value}")
     return prompt_set
-
-
-def prompt_set_path(directory: str | Path, prop: Property) -> Path:
-    return Path(directory) / f"{prop.value}.yaml"
 
 
 def excluded_dois(prompt_sets: Iterable[PromptSet]) -> set[str]:
@@ -401,30 +392,3 @@ def plan_import(
     if problems:
         raise ImportConflict(problems)
     return to_add, results
-
-
-# -- seeding ------------------------------------------------------------------------------------
-
-SEED_NOTE = "seeded from config/prompts"
-
-
-def read_seed(directory: str | Path, prop: Property) -> PromptSetVersion | None:
-    """The first version of prop from its seed file, numbered from the file's `version`
-    key (default 1). A missing or invalid file gives None: prop then has no Prompt Set."""
-    path = prompt_set_path(directory, prop)
-    try:
-        text, prompt_set = prepare_save(prop, path.read_text(encoding="utf-8"))
-        return new_version(prop, _seed_number(text), text, prompt_set, SEED_NOTE)
-    except (OSError, UnicodeDecodeError) as exc:
-        logger.warning("no seed for the %s Prompt Set: %s", prop.value, exc)
-        return None
-    except ValueError as exc:
-        logger.warning("the %s seed file %s is invalid: %s", prop.value, path, exc)
-        return None
-
-
-def _seed_number(text: str) -> int:
-    """The hand-set `version` key of a seed file, so numbering visibly carries on; default 1."""
-    raw = _load_yaml(text).get("version")
-    valid = isinstance(raw, int) and not isinstance(raw, bool) and 1 <= raw <= MAX_NUMBER
-    return raw if valid else 1

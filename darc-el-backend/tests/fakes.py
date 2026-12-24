@@ -175,24 +175,28 @@ class BrokenStorage:
 
 
 def prompts_with_few_shot(dest: Any, doi: str) -> Any:
-    """A copy of config/prompts/ in `dest` whose first few-shot example comes from `doi`."""
+    """A copy of the shipped seed zip at `dest`, where every Activation Energy version's first
+    few-shot example comes from `doi`."""
     import re
-    import shutil
 
-    from tests.paths import REPO_ROOT
+    from analysis.prompt_archive import read_history_file, write_history_zip
+    from vocabulary import Property
 
-    shutil.copytree(REPO_ROOT / "config" / "prompts", dest)
-    path = dest / "activation_energy.yaml"
-    text = path.read_text(encoding="utf-8")
-    path.write_text(re.sub(r"source_doi: \S+", f"source_doi: {doi}", text, count=1), "utf-8")
+    from tests.paths import SEED_ZIP
+
+    versions = read_history_file(SEED_ZIP)
+    for version in versions:
+        if version.property is Property.ACTIVATION_ENERGY:
+            version.text = re.sub(r"source_doi: \S+", f"source_doi: {doi}", version.text, count=1)
+    dest.write_bytes(write_history_zip(versions))
     return dest
 
 
 def config_prompt_sets() -> InMemoryPromptSetRepository:
-    """An in-memory repository seeded from the shipped config/prompts, as a fresh database is."""
-    from tests.paths import REPO_ROOT
+    """An in-memory repository seeded from the shipped zip, as a fresh database is."""
+    from tests.paths import SEED_ZIP
 
-    return InMemoryPromptSetRepository(seed_dir=REPO_ROOT / "config" / "prompts")
+    return InMemoryPromptSetRepository(seed_zip=SEED_ZIP)
 
 
 def config_prompt_set_map() -> dict[Any, Any]:
@@ -370,31 +374,28 @@ def recording_traces(test: Any, client: Any | None = None) -> RecordingTraces:
 
 
 class InMemoryPromptSetRepository:
-    """The PromptSetRepository rules, kept in memory. With seed_dir, the first call seeds
-    every Property that has no version from its file there, as the Neo4j repository does."""
+    """The PromptSetRepository rules, kept in memory. With seed_zip, the first call gives
+    every Property that has no version its history from there, as the Neo4j repository does."""
 
-    def __init__(self, seed_dir: Any = None, versions: dict[Any, list[Any]] | None = None) -> None:
-        self.seed_dir = seed_dir
+    def __init__(self, seed_zip: Any = None, versions: dict[Any, list[Any]] | None = None) -> None:
+        self.seed_zip = seed_zip
         self.versions: dict[Any, list[Any]] = {} if versions is None else versions
         self._lock = threading.Lock()
         self._seeded = False
 
-    def restarted(self, seed_dir: Any = None) -> InMemoryPromptSetRepository:
+    def restarted(self, seed_zip: Any = None) -> InMemoryPromptSetRepository:
         """A new repository on the same stored versions, as after a restart."""
-        return InMemoryPromptSetRepository(seed_dir=seed_dir, versions=self.versions)
+        return InMemoryPromptSetRepository(seed_zip=seed_zip, versions=self.versions)
 
     def ensure_seeded(self) -> None:
-        from analysis.prompt_sets import read_seed
+        from analysis.prompt_archive import read_seed
         from vocabulary import Property
 
         with self._lock:
-            if self._seeded or self.seed_dir is None:
+            if self._seeded or self.seed_zip is None:
                 return
-            for prop in Property:
-                if not self.versions.get(prop):
-                    seed = read_seed(self.seed_dir, prop)
-                    if seed is not None:
-                        self.versions[prop] = [seed]
+            missing = [prop for prop in Property if not self.versions.get(prop)]
+            self.versions.update(read_seed(self.seed_zip, missing))
             self._seeded = True
 
     def list_latest(self) -> list[Any]:

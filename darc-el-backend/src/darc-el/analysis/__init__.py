@@ -48,6 +48,7 @@ from .neo4j_store import (
     run_to_node,
 )
 from .operation import KIND, AnalysisWorkspace, run_payload, start
+from .prompt_archive import read_seed
 from .prompt_sets import (
     FewShotExample,
     ImportConflict,
@@ -60,7 +61,6 @@ from .prompt_sets import (
     SaveResult,
     excluded_dois,
     parse_prompt_set,
-    read_seed,
 )
 from .prompt_store import Neo4jPromptSetRepository
 from .prompted import (

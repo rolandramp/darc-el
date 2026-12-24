@@ -116,7 +116,7 @@ class RetrievalCheckReport(BaseModel):
         default=None, description="Why Neo4j could not be read; the targets then have no quotes."
     )
     seeded_prompt_sets: list[Property] = Field(
-        description="Properties whose queries come from config/prompts, not from Neo4j."
+        description="Properties whose queries come from the seed zip, not from Neo4j."
     )
     left_out: dict[Rendition, list[str]] = Field(
         description="Ground Truth Documents, and Documents with quotes, without the Rendition."
@@ -400,7 +400,7 @@ def format_retrieval_check(report: RetrievalCheckReport) -> str:
         lines.append(f"Ground Truth only: Neo4j could not be read ({report.without_neo4j})")
     if report.seeded_prompt_sets:
         names = ", ".join(prop.value for prop in report.seeded_prompt_sets)
-        lines.append(f"Queries from config/prompts, not from Neo4j: {names}")
+        lines.append(f"Queries from config/prompts/prompt-sets.zip, not from Neo4j: {names}")
     header = f"{'rendition':13}{'property':20}{'kind':7}{'in text':>8}"
     header += "".join(f"{f'top {k}':>8}" for k in TOP_KS)
     lines += ["", header + f"{f'{report.budget_characters} chars':>12}{'not in text':>13}"]
