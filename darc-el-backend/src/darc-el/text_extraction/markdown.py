@@ -21,6 +21,7 @@ from corpus import (
 )
 from infra import tracing
 from infra.doi import doi_from_file_stem
+from infra.files import write_atomically
 from pydantic import BaseModel, ConfigDict, Field
 from vocabulary import Rendition
 
@@ -191,12 +192,10 @@ class MarkdownExtractionService(BaseModel):
 
     @staticmethod
     def _write(target: Path, markdown: str, newline: str | None = None) -> None:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        # Write then rename: an interrupted run never leaves a partial .md that a
-        # later run would treat as done and skip.
-        temp_path = target.with_name(target.name + ".tmp")
-        temp_path.write_text(markdown, encoding="utf-8", newline=newline)
-        os.replace(temp_path, target)
+        # An interrupted run never leaves a partial .md that a later run would treat as done
+        # and skip. Without newline, the line ends are the system's.
+        text = markdown.replace("\n", newline or os.linesep)
+        write_atomically(target, text.encode("utf-8"))
 
     def read_figures(
         self,

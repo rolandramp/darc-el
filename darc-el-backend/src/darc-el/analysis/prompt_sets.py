@@ -265,8 +265,9 @@ class PromptSetRepository(Protocol):
         """Every version, newest first; empty when there is none."""
         ...
 
-    def all_versions(self) -> list[PromptSetVersion]:
-        """Every version of every Property, by Property, then number."""
+    def all_versions(self, *, seed: bool = True) -> list[PromptSetVersion]:
+        """Every version of every Property, by Property, then number. With seed off, only what
+        is stored already: reading then never seeds."""
         ...
 
     def get(self, prop: Property, number: int) -> PromptSetVersion:

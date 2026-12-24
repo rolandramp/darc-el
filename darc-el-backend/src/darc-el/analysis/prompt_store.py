@@ -58,7 +58,9 @@ def version_to_node(version: PromptSetVersion) -> dict[str, Any]:
 
 
 def node_to_version(node: dict[str, Any]) -> PromptSetVersion:
+    """ValueError naming the version when its text is not a valid Prompt Set (any more)."""
     prop = Property(node["property"])
+    source = f"{prop.value} version {node['number']}"
     return PromptSetVersion(
         property=prop,
         number=node["number"],
@@ -66,7 +68,7 @@ def node_to_version(node: dict[str, Any]) -> PromptSetVersion:
         fingerprint=node["fingerprint"],
         created_at=node["created_at"],
         note=node.get("note"),
-        prompt_set=parse_prompt_set(node["text"], prop),
+        prompt_set=parse_prompt_set(node["text"], prop, source=source),
     )
 
 
@@ -150,8 +152,9 @@ class Neo4jPromptSetRepository:
         except (DriverError, Neo4jError) as exc:
             raise Unavailable(f"Neo4j failed: {exc}") from exc
 
-    def _read(self, query: str, **params: Any) -> list[dict[str, Any]]:
-        self.ensure_seeded()
+    def _read(self, query: str, *, seed: bool = True, **params: Any) -> list[dict[str, Any]]:
+        if seed:
+            self.ensure_seeded()
         with self._reachable(), self._session() as session:
             return session.execute_read(lambda tx: tx.run(query, **params).data())
 
@@ -214,10 +217,11 @@ class Neo4jPromptSetRepository:
         )
         return [node_to_version(row["v"]) for row in rows]
 
-    def all_versions(self) -> list[PromptSetVersion]:
+    def all_versions(self, *, seed: bool = True) -> list[PromptSetVersion]:
         rows = self._read(
             "MATCH (v:PromptSetVersion) RETURN v.property AS property, properties(v) AS v "
-            "ORDER BY v.number"
+            "ORDER BY v.number",
+            seed=seed,
         )
         return [
             node_to_version(row["v"])

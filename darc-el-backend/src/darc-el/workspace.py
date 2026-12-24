@@ -49,6 +49,7 @@ from indexing import (
 from infra.doi import load_doi_overrides, resolve_doi_overrides_path
 from infra.errors import NotConfigured, ServiceUnavailable, Unavailable
 from pipeline import Pipeline
+from pydantic import ValidationError
 from text_extraction import ExtractionMethod, MarkdownExtractionService, TextExtractionOutcomes
 from vocabulary import Property
 
@@ -212,8 +213,9 @@ class Neo4jStorage:
             if self._connection is not None:
                 return self._connection()
             return Neo4jConnection()
-        except ValueError as exc:  # no password: Neo4j is not set up for this server
-            raise NotConfigured(str(exc)) from exc
+        except ValidationError as exc:  # no password: Neo4j is not set up for this server
+            messages = [error["msg"].removeprefix("Value error, ") for error in exc.errors()]
+            raise NotConfigured("; ".join(messages)) from exc
 
     def analysis_store(self) -> AnalysisStore:
         from analysis import Neo4jAnalysisStore

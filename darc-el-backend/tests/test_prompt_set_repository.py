@@ -219,6 +219,13 @@ class RepositoryContract:
 
         self.assertEqual(listed, [(OVERPOTENTIAL, 1), (OVERPOTENTIAL, 2), (STABILITY, 1)])
 
+    def test_all_versions_can_be_read_without_seeding(self):
+        repository = self.seeded_repository(
+            self.seed_folder(stability=text(property="stability", examples=[]))
+        )
+        self.assertEqual(repository.all_versions(seed=False), [])
+        self.assertEqual(len(repository.all_versions()), 1)
+
     def test_reading_all_versions_seeds_first(self):
         repository = self.seeded_repository(self.seed_folder(overpotential=text(version=2)))
         self.assertEqual([v.number for v in repository.all_versions()], [2])

@@ -207,6 +207,13 @@ those files does not change a running install.** Upload the file instead.
   refused as a whole, with nothing written and every problem listed, if it is not valid, if a
   version is stored there with a different text, or if a number would be missing in between. A
   fresh install seeds its own versions on first use, and these can conflict with the zip.
+- **From the command line**, with only Neo4j running: `make prompts-export` writes the zip to
+  `config/prompts/prompt-sets.zip`, and `make prompts-import` imports that file.
+  `PROMPTS_ZIP=path` picks another file (`.\make.ps1 prompts-export -PromptsZip path`); a
+  relative path starts at the repository root. An export does not replace a file holding
+  versions that the database lacks or has with a different text, for example after a
+  `git pull`: it names them and changes nothing. Import that file first, export to another
+  path, or see [`--force`](darc-el-backend/README.md#prompt-sets).
 - **One version of one Property** moves as YAML: `GET /prompt-sets/{property}/download` and
   `POST /prompt-sets/{property}/upload`, which stores the text as the next version. Zips from
   before the history zip hold only such files: upload those one by one.

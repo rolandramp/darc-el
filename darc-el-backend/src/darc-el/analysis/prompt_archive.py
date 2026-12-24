@@ -4,7 +4,8 @@ An uploaded file is decoded as UTF-8 (a byte order mark is dropped).
 
 The History Zip holds Prompt Set Versions: `manifest.json` lists each with its Property, number,
 file, date and note, and `<property>/v<number>.yaml` holds its text. It is checked whole before
-anything is saved: any problem rejects the zip, and every problem is named.
+anything is saved: any problem rejects the zip, and every problem is named. export_history
+writes it to disk without losing versions that only the file there holds.
 """
 
 from __future__ import annotations
@@ -16,13 +17,23 @@ import zlib
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
-from infra.errors import TooLarge
+from infra.errors import Conflict, TooLarge
+from infra.files import write_atomically
 from pydantic import BaseModel, Field, StrictInt, ValidationError, field_validator
 from vocabulary import Property
 
-from .prompt_sets import MAX_NUMBER, PromptSetVersion, missing_versions, parse_prompt_set
+from .prompt_sets import (
+    MAX_NUMBER,
+    ImportConflict,
+    PromptSetRepository,
+    PromptSetVersion,
+    missing_versions,
+    parse_prompt_set,
+    plan_import,
+)
 
 MAX_FILE_BYTES = 1024 * 1024
 
@@ -44,11 +55,13 @@ class UploadTooLarge(TooLarge):
 
 
 class ArchiveInvalid(ValueError):
-    """A zip upload with bad entries; errors maps each entry name to what is wrong with it."""
+    """A zip upload with bad entries; errors maps each entry name to what is wrong with it,
+    and problems says the same as one line per entry."""
 
     def __init__(self, errors: dict[str, str]) -> None:
         self.errors = errors
-        lines = "; ".join(f"{name}: {error}" for name, error in errors.items())
+        self.problems = [f"{name}: {error}" for name, error in errors.items()]
+        lines = "; ".join(self.problems)
         super().__init__(f"the zip was not imported, nothing was saved: {lines}")
 
     @property
@@ -356,3 +369,78 @@ def _sequence_problems(
     if last - first + 1 - len(present) <= unknown:
         return problems
     return problems + [f"{prop.value}: {gap}" for gap in missing_versions(present)]
+
+
+# -- the History Zip as a file on disk --------------------------------------------------------------
+
+
+class NothingToExport(Conflict):
+    """The database holds no Prompt Set Versions."""
+
+
+class ExportRefused(Conflict):
+    """An export that would lose what the file at its path holds; problems names it all, and
+    importable tells whether importing the file first would keep it."""
+
+    def __init__(self, problems: list[str], *, importable: bool) -> None:
+        self.problems = problems
+        self.importable = importable
+        super().__init__(f"nothing was exported: {'; '.join(problems)}")
+
+
+def read_history_file(path: Path) -> list[PromptSetVersion]:
+    """The versions in the History Zip at path; see read_history_zip for what is refused."""
+    with path.open("rb") as file:
+        # One byte over the cap is enough to know the file is too large.
+        return read_history_zip(file.read(MAX_HISTORY_ZIP_BYTES + 1))
+
+
+def export_history(
+    repository: PromptSetRepository, path: Path, *, force: bool = False
+) -> list[PromptSetVersion]:
+    """Write every stored version to a History Zip at path, and return them. Nothing is written
+    when there is none (NothingToExport), or when a file at path holds versions that are not
+    stored (ExportRefused) and force is not set."""
+    if path.exists() and not force:
+        # Before anything seeds an empty database: the seed could conflict with the file, which
+        # could then no longer be imported.
+        _check_replaceable(path, repository.all_versions(seed=False))
+    versions = repository.all_versions()
+    if not versions:
+        raise NothingToExport("the database holds no Prompt Set Versions")
+    write_atomically(path, write_history_zip(versions))
+    return versions
+
+
+def _check_replaceable(path: Path, versions: list[PromptSetVersion]) -> None:
+    """ExportRefused when the file at path holds a version that is not among versions, or that
+    has a different text there, or is not a valid History Zip."""
+    try:
+        in_file = read_history_file(path)
+    except ArchiveInvalid as exc:
+        problems = ["it is not a valid History Zip", *exc.problems]
+        raise ExportRefused(problems, importable=False) from exc
+    except (ValueError, TooLarge) as exc:
+        problem = f"it is not a valid History Zip: {exc}"
+        raise ExportRefused([problem], importable=False) from exc
+    stored: dict[Property, dict[int, str]] = {prop: {} for prop in Property}
+    for version in versions:
+        stored[version.property][version.number] = version.text
+    problems = []
+    for version in in_file:
+        text = stored[version.property].get(version.number)
+        name = f"{version.property.value}: version {version.number}"
+        if text is None:
+            problems.append(f"{name} is not in the database")
+        elif text != version.text:
+            problems.append(f"{name} has a different text in the database")
+    if problems:
+        raise ExportRefused(problems, importable=_can_import(stored, in_file))
+
+
+def _can_import(stored: dict[Property, dict[int, str]], versions: list[PromptSetVersion]) -> bool:
+    try:
+        plan_import(stored, versions)
+    except ImportConflict:
+        return False
+    return True

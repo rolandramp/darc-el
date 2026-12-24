@@ -415,10 +415,11 @@ class InMemoryPromptSetRepository:
         self.ensure_seeded()
         return list(reversed(self.versions.get(prop, [])))
 
-    def all_versions(self) -> list[Any]:
+    def all_versions(self, *, seed: bool = True) -> list[Any]:
         from vocabulary import Property
 
-        self.ensure_seeded()
+        if seed:
+            self.ensure_seeded()
         return [version for prop in Property for version in self.versions.get(prop, [])]
 
     def get(self, prop: Any, number: int) -> Any:

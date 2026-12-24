@@ -8,7 +8,6 @@ the extracted folder. Its Text Extraction Outcomes and its Chunks are reached th
 
 from __future__ import annotations
 
-import os
 import re
 from collections.abc import Callable, Iterable, Mapping
 from datetime import datetime, timezone
@@ -16,6 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from infra.doi import doi_from_file_stem, normalize_doi
+from infra.files import write_atomically
 from pydantic import BaseModel, Field
 from vocabulary import Rendition
 
@@ -380,12 +380,9 @@ class CorpusService:
         existing = self.pdfs().get(normalized)
         if existing is not None:
             raise DuplicateDocument(f"Document {normalized} already exists ({existing.name})")
-        self.source_root.mkdir(parents=True, exist_ok=True)
         target = self.source_root / f"{stem}.pdf"
-        # Write then rename, so a listing never sees half a PDF.
-        temp = target.with_name(target.name + ".part")
-        temp.write_bytes(data)
-        os.replace(temp, target)
+        # So a listing never sees half a PDF.
+        write_atomically(target, data)
         return normalized, target
 
     def delete(self, doi: str) -> dict[str, Any]:

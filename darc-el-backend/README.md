@@ -529,7 +529,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 - **Saving a Prompt Set** (save, upload, restore) locks the Property's `PromptSet`, reads the
   latest number and creates the next `PromptSetVersion` in one transaction. Text equal to the
   latest version creates nothing. Versions are never changed or deleted.
-- **Importing Prompt Set Versions** (`POST /prompt-sets/upload.zip`)
+- **Importing Prompt Set Versions** (`POST /prompt-sets/upload.zip`, the CLI's `prompts-import`)
   takes the same lock, for each Property in Property order, and adds the versions that are
   missing with the number, date and note they bring, in one transaction. One stored with the
   same text is skipped, and keeps its date and note. One stored with a different text, or a gap
@@ -963,7 +963,25 @@ Prompts page or upload it.
   1000 more versions than the zip has files is refused without checking them.
 
 To back up the prompt history or move it to another install, download the zip and upload it
-there.
+there, or use the CLI, which needs only Neo4j:
+
+```bash
+python src/analyze_cli.py prompts-export [--file PATH] [--force] [--neo4j-uri URI]
+python src/analyze_cli.py prompts-import [--file PATH] [--neo4j-uri URI]
+```
+
+`PATH` is `config/prompts/prompt-sets.zip` in the repository unless given; `make prompts-export`
+and `make prompts-import` run the same commands. Both print what they did per Property.
+
+- **Export** seeds an empty database first, as every use of the Prompt Sets does, but not when
+  it is refused because of the file it would replace: that file can then still be imported. It never
+  writes an empty history, and refuses to replace a file that holds versions the database lacks
+  or has with a different text, or that is not a valid History Zip. It names them, and `--force`
+  replaces the file anyway. A failed export leaves the file as it was.
+- **Import** follows the rules of the upload and does not seed first. A refused one lists every
+  problem and writes nothing.
+- The exit code is 0 when it worked, 1 when it was refused or failed (for example, Neo4j cannot be reached),
+  and 2 when the file to import is missing or invalid or the Neo4j password is not set.
 
 ### Tailoring a prompt (the trial loop)
 
@@ -1030,6 +1048,10 @@ python src/analyze_cli.py retrieval-check --option keyword --embed-base-url http
 # everything: PDFs -> Markdown -> Chunks -> 4 runs -> Benchmark
 python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \
   --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
+
+# the prompt history to and from a file (see Prompt Sets)
+python src/analyze_cli.py prompts-export
+python src/analyze_cli.py prompts-import
 ```
 
 Options that matter:
@@ -1172,7 +1194,7 @@ missing pages. The scores are the same either way.
 | Module (`src/darc-el/`) | Role |
 | --- | --- |
 | `vocabulary/` | The shared enums: Property, Analysis Method, Rendition, Quantity |
-| `infra/` | Technical modules: LLM registry, Background Operation runner, base errors, DOI, version, `/health` and `/llm/status` |
+| `infra/` | Technical modules: LLM registry, Background Operation runner, base errors, atomic file writes, DOI, version, `/health` and `/llm/status` |
 | `workspace.py` | Builds and wires everything for the server and both CLIs |
 | `corpus/` | Corpus: the Documents, upload, the Document list and delete, reading Markdown Renditions (pages, back matter, fingerprints), their folders, and the `/documents` and `/upload` routes |
 | `text_extraction/` | Text Extraction: pypdf, OCR and reading figures, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation, and the `/extract` and `/ocr` routes |
