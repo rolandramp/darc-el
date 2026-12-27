@@ -1,24 +1,57 @@
 {
   "name": "Interdisciplinary Project",
   "build": {
-    "dockerfile": "../Dockerfile",
-    "context": ".."
+    "dockerfile": "Dockerfile"
   },
-  "workspaceFolder": "/app",
-  "remoteEnv": {
-    "PYTHONUNBUFFERED": "1"
+  // A fixed path without spaces, whatever the checkout's folder is called.
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/darc-el,type=bind",
+  "workspaceFolder": "/workspaces/darc-el",
+  "features": {
+    // Node 22+ for `make test-ui-browser`.
+    "ghcr.io/devcontainers/features/node:1": { "version": "24" },
+    // Its own Docker daemon, for the compose targets and `make test-neo4j`: compose's bind
+    // mounts and localhost ports work as on the host, and the host's stack is not touched.
+    // It has no GPU: run the GPU profiles on the host.
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {}
   },
+  "mounts": [
+    // Linux environments of their own: the checkout's .venv folders may be Windows ones.
+    "source=darc-el-backend-venv-${devcontainerId},target=/workspaces/darc-el/darc-el-backend/.venv,type=volume",
+    "source=darc-el-ui-venv-${devcontainerId},target=/workspaces/darc-el/darc-el-ui/.venv,type=volume"
+  ],
+  // Chromium needs more shared memory than Docker's default 64 MB.
+  "runArgs": ["--shm-size=1g"],
+  "containerEnv": {
+    "PYTHONUNBUFFERED": "1",
+    // The .venv volumes and uv's cache are on different file systems, so no hard links.
+    "UV_LINK_MODE": "copy",
+    // Git settings for the container only. hooksPath is what `make hooks` sets, but the
+    // checkout's own value may be a Windows path; autocrlf keeps a Windows checkout's CRLF
+    // files from showing as modified.
+    "GIT_CONFIG_COUNT": "3",
+    "GIT_CONFIG_KEY_0": "core.hooksPath",
+    "GIT_CONFIG_VALUE_0": "scripts/hooks",
+    "GIT_CONFIG_KEY_1": "core.autocrlf",
+    "GIT_CONFIG_VALUE_1": "input",
+    "GIT_CONFIG_KEY_2": "safe.directory",
+    "GIT_CONFIG_VALUE_2": "/workspaces/darc-el"
+  },
+  // Backend, UI, Neo4j Browser and Bolt.
+  "forwardPorts": [8000, 8081, 7474, 7687],
   "customizations": {
     "vscode": {
       "extensions": [
         "ms-python.python",
         "ms-python.vscode-pylance",
-        "ms-python.debugpy"
+        "ms-python.debugpy",
+        "charliermarsh.ruff",
+        "ms-toolsai.jupyter",
+        "ms-azuretools.vscode-docker"
       ],
       "settings": {
-        "python.defaultInterpreterPath": "/usr/local/bin/python3"
+        "python.defaultInterpreterPath": "/workspaces/darc-el/darc-el-backend/.venv/bin/python"
       }
     }
   },
-  "postCreateCommand": "pip install --no-cache-dir ruff pytest mypy"
+  "postCreateCommand": "bash .devcontainer/post-create.sh"
 }
