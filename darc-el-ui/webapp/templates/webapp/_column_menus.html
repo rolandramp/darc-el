@@ -2,7 +2,9 @@
     // A "Columns" menu for each table[data-columns], put in the [data-columns-menu] element of the
     // same name. A column is known by its header text: data-columns-fixed names the ones that
     // cannot be hidden, data-columns-hidden the ones hidden at first. Columns switched from that
-    // default are remembered in this browser. Without this script every column is shown.
+    // default are remembered in this browser. The menu and its button mark hidden columns in which
+    // rows differ, unless the table has data-columns-unmarked. Without this script every column is
+    // shown.
     (function () {
         document.querySelectorAll("table[data-columns]").forEach((table) => {
             const name = table.dataset.columns;
@@ -32,7 +34,7 @@
                 const index = column.header.cellIndex;
                 column.cells = [column.header, ...rows.map((row) => row.cells[index])];
                 // Over every row, also those on other pages.
-                column.differs = new Set(rows.map((row) => row.cells[index].textContent.trim())).size > 1;
+                column.differs = !("columnsUnmarked" in table.dataset) && new Set(rows.map((row) => row.cells[index].textContent.trim())).size > 1;
                 column.box = document.createElement("input");
                 column.box.type = "checkbox";
                 column.box.value = column.name;

@@ -694,6 +694,44 @@ class DocumentPageTest(SimpleTestCase):
         self.assertNotIn(f'<td class="nowrap">{DOI_A}</td>', not_ready.split("</table>")[0])
         self.assertIn('name="action" value="delete"', not_ready)
 
+    def test_the_not_ready_note_says_where_a_document_to_fix_may_hide(self):
+        self.backend()
+        note = " ".join(self.client.get(reverse("document")).content.decode().split())
+        self.assertIn(
+            "These Documents get no Property Findings for that Rendition until the problem is fixed: "
+            "re-extract or re-index them in the Documents table below, or delete them. There, a "
+            "Document may be on another page, and a Rendition may be hidden in the Columns menu.",
+            note,
+        )
+
+    def test_both_tables_have_paging_controls_that_need_javascript_and_a_place_for_a_menu(self):
+        self.backend()
+        content = self.client.get(reverse("document")).content.decode()
+        for name, label in (("documents", "Documents per page"), ("not-ready", "Rows per page")):
+            with self.subTest(name):
+                self.assertEqual(content.count(f'data-pages="{name}"'), 1)
+                self.assertEqual(content.count(f'data-columns-menu="{name}"'), 1)
+                pager = content.split(f'<span id="{name}-pager"', 1)[1]
+                self.assertIn(" hidden>", pager.split("\n", 1)[0])
+                self.assertIn(label, pager.split("</span>", 1)[0])
+        self.assertInHTML('<th><span class="sr-only">Actions</span></th>', content, count=2)
+
+    def test_a_table_without_rows_is_left_out_with_its_controls(self):
+        ready = {("GET", "/documents"): (200, {"documents": [corpus_document(DOI_A)]})}
+        failed = corpus_document(DOI_B, ocr=("failed", "not_indexed"))
+        for overrides, query, documents, not_ready in (
+            (ready, "", 1, 0),
+            ({("GET", "/documents"): (200, {"documents": [failed]})}, "?show=incomplete", 0, 1),
+            ({("GET", "/documents"): (200, {"documents": []})}, "", 0, 0),
+        ):
+            with self.subTest(documents=documents, not_ready=not_ready):
+                self.backend(overrides)
+                response = self.client.get(reverse("document") + query)
+                self.assertContains(response, 'data-pages="documents"', count=documents)
+                self.assertContains(response, 'id="documents-pager"', count=documents)
+                self.assertContains(response, 'data-pages="not-ready"', count=not_ready)
+                self.assertContains(response, 'id="not-ready-pager"', count=not_ready)
+
     def incomplete_backend(self):
         """A is possibly incomplete, B is not, and C is unknown."""
         documents = [

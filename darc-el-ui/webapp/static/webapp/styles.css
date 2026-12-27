@@ -309,6 +309,7 @@ pre {
 }
 
 .table-wrap {
+    position: relative; /* keeps the sr-only headings, which are absolute, inside the scrolling frame */
     overflow-x: auto;
     border: 1px solid var(--border);
     border-radius: 10px;

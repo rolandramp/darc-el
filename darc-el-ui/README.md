@@ -85,6 +85,12 @@ It also counts, per Rendition, the Documents extracted and indexed, and lists th
 not ready (failed Text Extraction, failed Indexing or Stale Chunks), each with Delete.
 A Document whose PDF has only one page (`possibly_incomplete`) has a **possibly incomplete** badge; the page
 counts them and `?show=incomplete` lists only those.
+Both tables, the Documents and the Documents not ready, are shown in pages of 25 rows (or 10, 50 or all) and have a
+**Columns** menu each; every column shows at first, and the DOI, the Delete button and, for the Documents not ready, the
+Rendition always do. The browser remembers the columns and page size, and the tab its page; another `?show=` starts the
+Documents at page 1. The counts and the buttons for all Documents cover every Document, whatever the tables show. Unlike
+on the Analysis page, the menus do not say which hidden columns differ, since nearly all would. Without JavaScript every
+row and column is shown.
 Actions are disabled while a Background Operation runs (the page then reloads every 5 s) and when the OCR server,
 embedding server or Neo4j they need is not up.
 
@@ -170,8 +176,9 @@ python manage.py test webapp
 
 The tests replace the backend with a fake, so no backend needs to run.
 
-They do not run the pages' JavaScript. The paging and Columns menus of the Analysis page, its
-start form at phone width, and the cards that a page loads after it has opened, have browser tests in `browser_tests/`; run them
+They do not run the pages' JavaScript. The paging and Columns menus of the Analysis and document pages, the
+Analysis page's start form at phone width, and the cards that a page loads after it has opened, have browser tests in
+`browser_tests/`; run them
 from the repository root after changing those tables, that form, those cards or their scripts:
 
 ```bash
