@@ -268,10 +268,16 @@
     </div>
     <p class="note">
         These Documents get no Property Findings for that Rendition until the problem is fixed: re-extract or
-        re-index them in the table below, or delete them.
+        re-index them in the Documents table below, or delete them. There, a Document may be on another page,
+        and a Rendition may be hidden in the Columns menu.
     </p>
+    <div class="form-actions table-tools">
+        {% include "webapp/_table_pager_controls.html" with name="not-ready" label="Rows per page" %}
+        <div data-columns-menu="not-ready"></div>
+    </div>
     <div class="table-wrap">
-        <table class="data-table">
+        <table class="data-table" data-pages="not-ready" data-pages-rows="rows"
+               data-columns="not-ready" data-columns-fixed="DOI,Rendition,Actions" data-columns-hidden="" data-columns-unmarked>
             <thead><tr><th>DOI</th><th>Rendition</th><th>Stage</th><th>State</th><th>Reason</th><th><span class="sr-only">Actions</span></th></tr></thead>
             <tbody>
                 {% for problem in not_ready %}
@@ -314,14 +320,19 @@
     </nav>
     {% endif %}
     {% if shown_rows %}
+    <div class="form-actions table-tools">
+        {% include "webapp/_table_pager_controls.html" with name="documents" label="Documents per page" %}
+        <div data-columns-menu="documents"></div>
+    </div>
     <div class="table-wrap">
-        <table class="data-table">
+        <table class="data-table" data-pages="documents" data-pages-rows="Documents" data-pages-filter="show"
+               data-columns="documents" data-columns-fixed="DOI,Actions" data-columns-hidden="" data-columns-unmarked>
             <thead>
                 <tr>
                     <th>DOI</th>
                     <th>Ground Truth</th>
                     {% for key, label in renditions %}<th>{{ label }}</th>{% endfor %}
-                    <th></th>
+                    <th><span class="sr-only">Actions</span></th>
                 </tr>
             </thead>
             <tbody>
@@ -413,4 +424,7 @@
     <p>No Documents yet. Upload PDFs above.</p>
     {% endif %}
 </section>
+{% include "webapp/_remember.html" %}
+{% include "webapp/_table_pages.html" %}
+{% include "webapp/_column_menus.html" %}
 {% endblock %}

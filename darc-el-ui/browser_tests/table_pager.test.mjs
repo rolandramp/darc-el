@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import { start } from "./harness.mjs";
+import { next, pagerText, pageSize } from "./tables.mjs";
 
 const analysisRun = (number) => ({
     id: `r${String(number).padStart(2, "0")}`,
@@ -24,13 +25,6 @@ after(() => ui?.stop());
 /** Run `body` on a tab with the Analysis page and its 60 runs open. */
 const onAnalysis = (body) => ui.visit("/analysis", body);
 
-const pagerText = (page, name) =>
-    page.run((id) => document.querySelector(`#${id} .note`).textContent, `${name}-pager`);
-const pageSize = (page, name, size) => page.run((id, value) => {
-    const select = document.querySelector(`#${id} select`);
-    select.value = value;
-    select.dispatchEvent(new Event("change", { bubbles: true }));
-}, `${name}-pager`, size);
 const stored = (page) => page.run(() => ({ ...localStorage, ...sessionStorage }));
 
 const shownRows = (page, name) => page.run((table) =>
@@ -72,7 +66,7 @@ describe("Table pager", { concurrency: 1 }, () => {
 
     it("remembers the runs' page size and page as earlier versions did", () => onAnalysis(async (page) => {
         await pageSize(page, "runs", "50");
-        await page.click('#runs-pager [data-page-step="1"]');
+        await next(page, "runs");
         assert.deepEqual(await stored(page), {
             "darc-el.runs.page-size": '"50"',
             "darc-el.runs.page": '"all:2"',
@@ -89,10 +83,10 @@ describe("Table pager", { concurrency: 1 }, () => {
     it("pages two tables on one page apart from each other", () => onAnalysis(async (page) => {
         await addPagedTables(page);
         assert.equal(await pagerText(page, "first"), "Page 1 of 3 (60 papers)");
-        await page.click('#first-pager [data-page-step="1"]');
+        await next(page, "first");
         await pageSize(page, "second", "10");
-        await page.click('#second-pager [data-page-step="1"]');
-        await page.click('#second-pager [data-page-step="1"]');
+        await next(page, "second");
+        await next(page, "second");
         assert.equal(await pagerText(page, "first"), "Page 2 of 3 (60 papers)");
         assert.equal(await pagerText(page, "second"), "Page 3 of 6 (60 rows)");
         assert.deepEqual([await shownRows(page, "first"), await shownRows(page, "second")], [25, 10]);
