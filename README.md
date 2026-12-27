@@ -122,7 +122,7 @@ flowchart TD
 	STATUS --> CFG[GET /health, /upload/status, /llm/status, /services/health]
 ```
 
-Inside the backend, the code is split by glossary concept.
+The backend is organised by domain concept (corpus, text extraction, indexing, analysis, …) rather than by technical layer: each package holds its own routes, logic and storage code.
 There is one package, or slice, per concept: Corpus, Text Extraction, Indexing, Analysis,
 Ground Truth, Benchmark, Corpus Analysis, Pipeline and Service Health. Each slice holds its routes, its
 Background Operation, its models and its storage, with both the Neo4j and the in-memory

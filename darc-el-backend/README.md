@@ -9,7 +9,7 @@ For project-wide architecture and full-stack orchestration, see [`../README.md`]
 
 ## Layout
 
-The backend is split by glossary concept.
+The backend is organised by domain concept (corpus, text extraction, indexing, analysis, …) rather than by technical layer: each package holds its own routes, logic and storage code.
 Everything lives under `src/darc-el/`:
 
 - **Slices**, one package per concept: `corpus`, `text_extraction`, `indexing`, `analysis`,
