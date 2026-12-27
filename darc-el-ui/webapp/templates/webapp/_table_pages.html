@@ -1,0 +1,55 @@
+<script>
+    // Shows each table[data-pages] in pages, with the controls of the same name (_table_pager_controls.html).
+    // data-pages-rows is what the controls call its rows, and data-pages-filter the URL parameter
+    // that filters them, if any. Every row stays in the table: those on other pages are `hidden`.
+    // The page size is remembered in this browser and the page in this tab, since pages reload
+    // themselves while work runs. A "paged" event on the table says that other rows are shown.
+    // Without this script the rows are all on one page.
+    (function () {
+        document.querySelectorAll("table[data-pages]").forEach((table) => {
+            const name = table.dataset.pages;
+            const rows = Array.from(table.tBodies[0].rows);
+            const pager = document.getElementById(`${name}-pager`);
+            const size = pager.querySelector("select");
+            const steps = Array.from(pager.querySelectorAll("button[data-page-step]"));
+            const filter = new URLSearchParams(location.search).get(table.dataset.pagesFilter) || "all";
+            const SIZE_KEY = `darc-el.${name}.page-size`;
+            const PAGE_KEY = `darc-el.${name}.page`;
+
+            const storedSize = remember.read("localStorage", SIZE_KEY);
+            if (Array.from(size.options).some((option) => option.value === storedSize)) size.value = storedSize;
+            // The page is stored with its filter, "all" without one: another filter starts at page 1.
+            const [storedFilter, storedPage] = (remember.read("sessionStorage", PAGE_KEY) || "").split(":");
+            let page = storedFilter === filter ? Number(storedPage) || 1 : 1;
+
+            function showPage() {
+                const perPage = size.value === "all" ? rows.length : Number(size.value);
+                const pages = Math.ceil(rows.length / perPage);
+                page = Math.min(page, pages);
+                rows.forEach((row, index) => { row.hidden = Math.floor(index / perPage) !== page - 1; });
+                pager.querySelector(".note").textContent =
+                    `Page ${page} of ${pages} (${rows.length} ${table.dataset.pagesRows})`;
+                steps.forEach((step) => {
+                    const target = page + Number(step.dataset.pageStep);
+                    step.disabled = target < 1 || target > pages;
+                });
+                remember.write("sessionStorage", PAGE_KEY, `${filter}:${page}`);
+                table.dispatchEvent(new Event("paged"));
+            }
+
+            steps.forEach((step) => {
+                step.addEventListener("click", () => {
+                    page += Number(step.dataset.pageStep);
+                    showPage();
+                });
+            });
+            size.addEventListener("change", () => {
+                remember.write("localStorage", SIZE_KEY, size.value);
+                page = 1;
+                showPage();
+            });
+            pager.hidden = false;
+            showPage();
+        });
+    })();
+</script>

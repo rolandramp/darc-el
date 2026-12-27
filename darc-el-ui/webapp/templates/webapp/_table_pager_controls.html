@@ -1,0 +1,14 @@
+{# The paging controls of the table[data-pages] with this name; _table_pages.html shows and drives them. #}
+<span id="{{ name }}-pager" class="table-pager" hidden>
+    <label>{{ label }}
+        <select autocomplete="off">
+            <option>10</option>
+            <option selected>25</option>
+            <option>50</option>
+            <option value="all">All</option>
+        </select>
+    </label>
+    <button class="btn btn-small" type="button" data-page-step="-1">Previous</button>
+    <span class="note" aria-live="polite"></span>
+    <button class="btn btn-small" type="button" data-page-step="1">Next</button>
+</span>

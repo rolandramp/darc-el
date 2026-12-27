@@ -1,5 +1,6 @@
 // Runs the UI's pages in a real browser: a fake backend, the Django UI on free ports, and headless
 // Chrome driven over its DevTools protocol. Needs Node 22+ and Chrome; installs nothing.
+import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -118,7 +119,21 @@ export async function start(routes) {
         });
         await until("the UI", async () => (await fetch(origin)).ok);
         const browser = await connect(`ws://127.0.0.1:${port}${browserPath}`);
-        return { stop, page: () => openPage(browser, port, origin) };
+        const page = () => openPage(browser, port, origin);
+        /** Run `body` on a fresh tab with `path` open, and check that the page raised no JavaScript
+         * error; `prepare` sees the tab first. */
+        const visit = async (path, body, prepare = () => {}) => {
+            const tab = await page();
+            try {
+                await prepare(tab);
+                await tab.open(path);
+                await body(tab);
+                assert.deepEqual(tab.errors, []);
+            } finally {
+                await tab.close();
+            }
+        };
+        return { stop, page, visit };
     } catch (error) {
         await stop();
         throw error;
@@ -198,6 +213,7 @@ async function openPage(browser, port, origin) {
             await Promise.all([load, action()]).finally(() => clearTimeout(timer));
             await sleep(100); // the pageshow event follows the load event
         },
+        click: (selector) => page.run((css) => document.querySelector(css).click(), selector),
         open: (url) => page.loads(() => send("Page.navigate", { url: origin + url })),
         async close() {
             close();

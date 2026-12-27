@@ -15,18 +15,10 @@ before(async () => { ui = await start((method, path) => answers[`${method} ${pat
 after(() => ui?.stop());
 
 /** Run `body` on a tab with `path` open and its cards loaded or failed; `prepare` sees the tab first. */
-async function onPage(path, body, prepare = () => {}) {
-    const page = await ui.page();
-    try {
-        await prepare(page);
-        await page.open(path);
-        await until("the cards", () => page.run(() => !document.querySelector("[data-card][aria-busy]")));
-        await body(page);
-        assert.deepEqual(page.errors, []);
-    } finally {
-        await page.close();
-    }
-}
+const onPage = (path, body, prepare) => ui.visit(path, async (page) => {
+    await until("the cards", () => page.run(() => !document.querySelector("[data-card][aria-busy]")));
+    await body(page);
+}, prepare);
 
 const block = (pattern) => async (page) => {
     await page.send("Network.enable");
