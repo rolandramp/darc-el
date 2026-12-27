@@ -170,7 +170,8 @@ ground_truth.xlsx]
   figures (the OCR text plus the values printed in figures), can be compared with them.
   The Benchmark reports, per run and Property: precision/recall of "reported", the share
   of found values within ±5 % of the Ground Truth (and of Ground Truth values found), and
-  the share of quotes that are not in the paper.
+  the share of quotes that are not in the paper. See
+  [Benchmark metrics](darc-el-backend/README.md#benchmark-metrics) for the formulas and how to read them.
 - **Everything is reused.** Markdown, chunks and Findings are kept and reused, so a run
   continues after an interruption, and changing one prompt only recomputes that
   Property.

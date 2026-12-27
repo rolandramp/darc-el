@@ -774,7 +774,7 @@ works:
 | Property | What counts | Scored on |
 | --- | --- | --- |
 | `overpotential` | η in mV (at a stated current density) | reported + values |
-| `activation_energy` | Eₐ in kJ/mol | found rate only (no Ground Truth column yet) |
+| `activation_energy` | Eₐ in kJ/mol | found rate and unverified rate only (no Ground Truth column yet) |
 | `stability` | test duration (h), cycles, performance or catalyst loss (%) | reported + values |
 | `economic_viability` | a statement about cost, scalability or abundant materials | reported |
 
@@ -1223,14 +1223,58 @@ scope" and the pipeline's Benchmark stage is `skipped` with that message. The re
 incomplete now, whatever they were when the run was made: what they are said not to report may be on the
 missing pages. The scores are the same either way.
 
-| Column | Meaning |
-| --- | --- |
-| `tp fp fn tn`, `precision recall f1 accuracy` | Reported by the run vs. reported in the Ground Truth (a non-blank cell). |
-| `found_rate` | Share of Documents where the run says reported (the only metric without a Ground Truth column). |
-| `value_precision` | Found values that are within ±5 % of a Ground Truth value of the same quantity. Values that could not be converted are counted in `values_unscorable`, not here. |
-| `value_recall` | Distinct Ground Truth values per Document and quantity that some found value matches. |
-| `unverified_rate` | Share of evidence quotes not found in the text. |
-| `missing` | Documents x Property without a Finding (the analysis failed); they are not counted as "not reported". |
+A Document without a Finding for the Property (its analysis failed) is counted in `missing` and left
+out of every other metric; it is not counted as "not reported". There is no overall score.
+
+**Is the Property reported?** For every Property with a Ground Truth column. Each Document counts once;
+it is reported in the Ground Truth when a cell of the Property is not blank:
+
+| | Ground Truth: reported | Ground Truth: blank |
+| --- | --- | --- |
+| Run: reported | `tp` (true positive) | `fp` (false positive) |
+| Run: not reported | `fn` (false negative) | `tn` (true negative) |
+
+**Are the values right?** For Overpotential and Stability only. A found value, converted to the
+quantity's unit (mV, h, cycles or %), matches when it is within ±5 % of any Ground Truth value of the
+same Document and quantity: `|found - expected| <= 0.05 * |expected|`. The counts are summed over the
+Documents before dividing, so a Document with many values weighs more.
+
+| CSV column | UI | Meaning |
+| --- | --- | --- |
+| `ground_truth` | | Whether the Ground Truth has a column for the Property. |
+| `documents` | Docs | Scored Documents, the missing ones included. |
+| `missing` | Missing | Documents without a Finding for the Property. |
+| `precision` | P | `tp / (tp + fp)`: how often "reported" is right. |
+| `recall` | R | `tp / (tp + fn)`: how many of the reporting Documents were recognised. |
+| `f1` | F1 | `2 * precision * recall / (precision + recall)` |
+| `accuracy` | Acc | `(tp + tn) / (tp + fp + fn + tn)` |
+| `found_rate` | Found | Documents where the run says reported / Documents with a Finding. Needs no Ground Truth column. |
+| `value_precision` | Value P | `values_matched / (values_found - values_unscorable)`: how many of the found values are right. |
+| `value_recall` | Value R | `values_expected_found / values_expected`: how many of the Ground Truth values were found. |
+| `values_found`, `values_matched` | | Found values, and those that match a Ground Truth value. |
+| `values_unscorable` | | Found values without a number or with a missing or unknown unit, which cannot be compared. |
+| `values_expected`, `values_expected_found` | | Distinct Ground Truth values per Document and quantity, and those that a found value matches. |
+| `unverified_rate` | Unverified | `evidence_unverified / evidence`: share of the evidence quotes not found in the text. Needs no Ground Truth column. |
+| `evidence`, `evidence_unverified` | | Evidence quotes, and those not found in the text. |
+
+Example: the Ground Truth of a Document has 270, 320 and 350 mV; the run found 0.272 V, 400 mV and "300"
+without a unit. 0.272 V is 272 mV and matches 270, 400 mV matches nothing and "300" is unscorable. So
+`value_precision` is 1/2 and `value_recall` is 1/3.
+
+When reading the scores:
+
+- Materials and conditions are not compared: the right number for the wrong catalyst or current density
+  matches.
+- A `tp` only says that the Property is reported. The values found may still be wrong.
+- A correct value that the Ground Truth does not list lowers `value_precision`.
+- Findings with unverified evidence count like all others.
+- An empty score (`-` in the UI and the CLI) is undefined, not 0: nothing to divide by, or not scored for
+  the Property. `f1` is also empty when precision and recall are both 0.
+
+The per-Document CSV has the counts behind each row, one line per run x Document x Property: `status`
+(`scored`, `missing` or `no_ground_truth`), `expected_reported` and `found_reported`, `expected_values`
+and `expected_matched`, `found_values`, `found_matched` and `found_unscorable`, `evidence` and
+`evidence_unverified`.
 
 ### Code map
 
