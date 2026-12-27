@@ -1248,13 +1248,13 @@ Documents before dividing, so a Document with many values weighs more.
 | `recall` | R | `tp / (tp + fn)`: how many of the reporting Documents were recognised. |
 | `f1` | F1 | `2 * precision * recall / (precision + recall)` |
 | `accuracy` | Acc | `(tp + tn) / (tp + fp + fn + tn)` |
-| `found_rate` | Found | Documents where the run says reported / Documents with a Finding. Needs no Ground Truth column. |
+| `found_rate` | Found | Documents where the run says reported / Documents with a Finding. Says nothing about correctness and needs no Ground Truth column. Not to be confused with `values_found`, which counts values. |
 | `value_precision` | Value P | `values_matched / (values_found - values_unscorable)`: how many of the found values are right. |
 | `value_recall` | Value R | `values_expected_found / values_expected`: how many of the Ground Truth values were found. |
 | `values_found`, `values_matched` | | Found values, and those that match a Ground Truth value. |
 | `values_unscorable` | | Found values without a number or with a missing or unknown unit, which cannot be compared. |
 | `values_expected`, `values_expected_found` | | Distinct Ground Truth values per Document and quantity, and those that a found value matches. |
-| `unverified_rate` | Unverified | `evidence_unverified / evidence`: share of the evidence quotes not found in the text. Needs no Ground Truth column. |
+| `unverified_rate` | Unverified | `evidence_unverified / evidence`: share of the evidence quotes not found word for word in the text the model was shown, ignoring differences in whitespace, dashes, LaTeX and punctuation. Only the quote is checked, not whether the value is right. Needs no Ground Truth column. |
 | `evidence`, `evidence_unverified` | | Evidence quotes, and those not found in the text. |
 
 Example: the Ground Truth of a Document has 270, 320 and 350 mV; the run found 0.272 V, 400 mV and "300"

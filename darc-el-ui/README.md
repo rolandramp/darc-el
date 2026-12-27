@@ -143,7 +143,8 @@ There is one page for every Run Scope; there is no separate Corpus page.
   - **Benchmark** (`POST /benchmark`), each row labelled by its method, Rendition, model
     and the same Model Parameters as in the runs table, its Chunk version, settings, the number
     of Documents with figure values and the Prompt Set Version tag of its Property (`?` when not
-    recorded), with the metrics and per-Document CSV downloads;
+    recorded), with the metrics (explained in
+    [Benchmark metrics](../darc-el-backend/README.md#benchmark-metrics)) and per-Document CSV downloads;
     skipped as above when the runs hold no Ground Truth Document. A warning names the scored
     Documents that are possibly incomplete;
   - **Findings CSV** and **Reporting Matrix CSV** (`POST /corpus/export`); the Reporting
