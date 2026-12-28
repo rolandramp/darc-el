@@ -190,37 +190,29 @@ class Neo4jChunkStore(Neo4jStore):
             session.execute_write(write)
 
     def index_states(self) -> dict[tuple[str, Rendition, str], IndexRecord]:
+        # Not execute_read: that tries again for 30 s when Neo4j is out of reach, and the
+        # Document list would wait for it.
         with self._session() as session:
-            counts = session.execute_read(
-                lambda tx: [
-                    dict(record)
-                    for record in tx.run(
-                        """
-                        MATCH (d:Document)-[:HAS_CHUNK]->(c:DocumentChunk)
-                        WHERE d.doi IS NOT NULL AND c.embedding IS NOT NULL AND c.chunk_set IS NOT NULL
-                        RETURN d.doi AS doi, c.rendition AS rendition, c.chunk_set AS chunk_set,
-                               count(c) AS n
-                        """
-                    )
-                ]
-            )
-            records = session.execute_read(
-                lambda tx: [
-                    dict(record)
-                    for record in tx.run(
-                        """
-                        MATCH (d:Document)-[:HAS_INDEX]->(i:RenditionIndex)
-                        WHERE d.doi IS NOT NULL AND i.chunk_set IS NOT NULL
-                        RETURN d.doi AS doi, i.rendition AS rendition, i.chunk_set AS chunk_set,
-                               i.chunk_version AS chunk_version,
-                               i.chunk_values_json AS chunk_values_json,
-                               i.embedding_model AS embedding_model, i.status AS status,
-                               toString(i.indexed_at) AS indexed_at, i.source_hash AS source_hash,
-                               i.error AS error
-                        """
-                    )
-                ]
-            )
+            counts = session.run(
+                """
+                MATCH (d:Document)-[:HAS_CHUNK]->(c:DocumentChunk)
+                WHERE d.doi IS NOT NULL AND c.embedding IS NOT NULL AND c.chunk_set IS NOT NULL
+                RETURN d.doi AS doi, c.rendition AS rendition, c.chunk_set AS chunk_set,
+                       count(c) AS n
+                """
+            ).data()
+            records = session.run(
+                """
+                MATCH (d:Document)-[:HAS_INDEX]->(i:RenditionIndex)
+                WHERE d.doi IS NOT NULL AND i.chunk_set IS NOT NULL
+                RETURN d.doi AS doi, i.rendition AS rendition, i.chunk_set AS chunk_set,
+                       i.chunk_version AS chunk_version,
+                       i.chunk_values_json AS chunk_values_json,
+                       i.embedding_model AS embedding_model, i.status AS status,
+                       toString(i.indexed_at) AS indexed_at, i.source_hash AS source_hash,
+                       i.error AS error
+                """
+            ).data()
         chunk_counts = {
             (row["doi"], Rendition(row["rendition"]), row["chunk_set"]): int(row["n"])
             for row in counts

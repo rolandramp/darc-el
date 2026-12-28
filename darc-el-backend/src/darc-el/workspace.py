@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from analysis import (
     SEED_ZIP,
@@ -38,7 +38,12 @@ from corpus import (
     RenditionStore,
     document_pdfs,
 )
-from ground_truth import GroundTruth, GroundTruthFile, load_ground_truth, resolve_ground_truth_path
+from ground_truth import (
+    GroundTruth,
+    GroundTruthStore,
+    InMemoryGroundTruthStore,
+    load_ground_truth,
+)
 from indexing import (
     ChunkSet,
     ChunkStore,
@@ -49,7 +54,7 @@ from indexing import (
     resolve_chunk_versions_path,
 )
 from infra.doi import load_doi_overrides, resolve_doi_overrides_path
-from infra.errors import NotConfigured, ServiceUnavailable, Unavailable
+from infra.errors import NotConfigured, NotFound, ServiceUnavailable, Unavailable
 from pipeline import Pipeline
 from pydantic import ValidationError
 from text_extraction import ExtractionMethod, MarkdownExtractionService, TextExtractionOutcomes
@@ -182,11 +187,14 @@ def _url_client(url: str, *, traced: bool, client_retries: bool = True) -> Any:
 
 
 class Storage(Protocol):
-    """Where Analysis Runs, Property Findings, Chunks and the Prompt Sets are kept."""
+    """Where Analysis Runs, Property Findings, Chunks, the Ground Truth and the Prompt Sets are
+    kept."""
 
     def analysis_store(self) -> AnalysisStore: ...
 
     def chunk_store(self) -> ChunkStore: ...
+
+    def ground_truth_store(self) -> GroundTruthStore: ...
 
     def prompt_set_repository(self) -> PromptSetRepository:
         """NotConfigured when this storage keeps no Prompt Sets."""
@@ -229,6 +237,11 @@ class Neo4jStorage:
 
         return Neo4jChunkStore(self._connect())
 
+    def ground_truth_store(self) -> GroundTruthStore:
+        from ground_truth import Neo4jGroundTruthStore
+
+        return Neo4jGroundTruthStore(self._connect())
+
     def prompt_set_repository(self) -> PromptSetRepository:
         from analysis import Neo4jPromptSetRepository
 
@@ -246,9 +259,14 @@ class MemoryStorage:
         analysis: AnalysisStore | None = None,
         chunks: ChunkStore | None = None,
         prompt_sets: Callable[[], PromptSetRepository] | None = None,
+        *,
+        ground_truth: GroundTruthStore | None = None,
     ) -> None:
         self._analysis = analysis if analysis is not None else InMemoryAnalysisStore()
         self._chunks = chunks if chunks is not None else InMemoryChunkStore()
+        self._ground_truth = (
+            ground_truth if ground_truth is not None else InMemoryGroundTruthStore()
+        )
         self._prompt_sets = prompt_sets
 
     def analysis_store(self) -> AnalysisStore:
@@ -256,6 +274,9 @@ class MemoryStorage:
 
     def chunk_store(self) -> ChunkStore:
         return self._chunks
+
+    def ground_truth_store(self) -> GroundTruthStore:
+        return self._ground_truth
 
     def prompt_set_repository(self) -> PromptSetRepository:
         if self._prompt_sets is None:
@@ -269,7 +290,10 @@ _UNSET: Any = object()
 
 
 class Workspace:
-    """`prompt_sets` is a Prompt Set repository to borrow: the Workspace uses it and leaves it
+    """`ground_truth` is "stored" for what `storage` keeps (the server), the path of a workbook
+    (the CLI), a Ground Truth as it is, or None for none, which never asks the storage.
+
+    `prompt_sets` is a Prompt Set repository to borrow: the Workspace uses it and leaves it
     open. None (the default) builds one from `storage` on first use, which the Workspace owns
     and closes."""
 
@@ -278,7 +302,7 @@ class Workspace:
         *,
         source_root: Path,
         extracted_root: Path,
-        ground_truth: GroundTruth | Path | None,
+        ground_truth: GroundTruth | Path | Literal["stored"] | None,
         doi_overrides: dict[str, str] | Path,
         chunk_versions: ChunkVersions | Path,
         models: Models,
@@ -299,18 +323,19 @@ class Workspace:
         self._renditions = None
         self._analysis_store = None
         self._chunk_store = None
+        self._ground_truth_store = None
         self._owned_prompt_sets = None
 
     @classmethod
     def from_env(cls, llm_client_service: Any) -> Workspace:
         """The server's Workspace: folders and files from environment variables, models from the
-        shared LLM registry, Findings, Chunks and Prompt Sets in Neo4j."""
+        shared LLM registry, Findings, Chunks, the Ground Truth and Prompt Sets in Neo4j."""
         return cls(
             source_root=root_from_env(EXTRACTION_SOURCE_ROOT_ENV, DEFAULT_EXTRACTION_SOURCE_ROOT),
             extracted_root=root_from_env(
                 EXTRACTION_OUTPUT_ROOT_ENV, DEFAULT_EXTRACTION_OUTPUT_ROOT
             ),
-            ground_truth=resolve_ground_truth_path(),
+            ground_truth="stored",
             doi_overrides=resolve_doi_overrides_path(),
             chunk_versions=resolve_chunk_versions_path(),
             models=LlmModels(lambda: llm_client_service),
@@ -335,20 +360,23 @@ class Workspace:
 
     @property
     def ground_truth(self) -> GroundTruth | None:
-        """Read on first use; an unreadable workbook raises here every time."""
+        """Read once, on first use; None when there is none. A store or workbook that cannot be
+        read raises here every time: as None, it would make a run without a scope cover the
+        whole Corpus."""
         if self._ground_truth is _UNSET:
             source = self.ground_truth_source
-            if isinstance(source, Path):
+            if source == "stored":
+                source = self._stored_ground_truth()
+            elif isinstance(source, Path):
                 source = load_ground_truth(source) if source.exists() else None
             self._ground_truth = source
         return self._ground_truth
 
-    def ground_truth_file(self) -> GroundTruthFile:
-        """The workbook behind the Ground Truth, to replace, restore or delete it."""
-        source = self.ground_truth_source
-        if not isinstance(source, Path):
-            raise NotConfigured("This Workspace's Ground Truth is not read from a file")
-        return GroundTruthFile(source)
+    def _stored_ground_truth(self) -> GroundTruth | None:
+        documents = {
+            stored.doi: stored.ground_truth for stored in self.ground_truth_store().read_all()
+        }
+        return GroundTruth(source="Neo4j", documents=documents) if documents else None
 
     @property
     def doi_overrides(self) -> dict[str, str]:
@@ -370,8 +398,9 @@ class Workspace:
         return self._chunk_versions
 
     def ground_truth_dois(self) -> set[str]:
-        """The Documents with Ground Truth; none when there is none or it can't be read, so an
-        unreadable workbook doesn't hide the Documents."""
+        """The Documents with Ground Truth, for the Document list; none when there is none or it
+        can't be read, so an unreachable Neo4j or an unreadable workbook doesn't hide the
+        Documents."""
         try:
             truth = self.ground_truth
         except Exception:
@@ -392,7 +421,7 @@ class Workspace:
             source_root=self.source_root,
             extracted_root=self.extracted_root,
             doi_overrides=self.doi_overrides,
-            ground_truth_dois=self.ground_truth_dois(),
+            ground_truth_dois=self.ground_truth_dois,
             outcomes=self.text_extraction_outcomes(),
             chunk_records=self.chunk_store,
             default_chunk_set_id=self.default_chunk_set_id,
@@ -438,6 +467,13 @@ class Workspace:
         if self._chunk_store is None:
             self._chunk_store = self.storage.chunk_store()
         return self._chunk_store
+
+    def ground_truth_store(self) -> GroundTruthStore:
+        """Where Ground Truth is imported to and deleted from, whatever this Workspace's own
+        `ground_truth` is."""
+        if self._ground_truth_store is None:
+            self._ground_truth_store = self.storage.ground_truth_store()
+        return self._ground_truth_store
 
     def default_chunk_set_id(self) -> str:
         """The id of the default Chunk version's set with the current embedding model.
@@ -542,7 +578,7 @@ class Workspace:
     def benchmark_service(self) -> BenchmarkService:
         truth = self.ground_truth
         if truth is None:
-            raise FileNotFoundError(f"no Ground Truth at {self.ground_truth_source}")
+            raise NotFound("There is no Ground Truth to score against: import a file first")
         flags = self.renditions().possibly_incomplete()
         return BenchmarkService(
             self.analysis_store(),
@@ -567,7 +603,12 @@ class Workspace:
     def close(self) -> None:
         """Close the stores this Workspace opened, not a borrowed Prompt Set repository. Safe to
         call more than once."""
-        for name in ("_analysis_store", "_chunk_store", "_owned_prompt_sets"):
+        for name in (
+            "_analysis_store",
+            "_chunk_store",
+            "_ground_truth_store",
+            "_owned_prompt_sets",
+        ):
             store = getattr(self, name)
             setattr(self, name, None)
             close = getattr(store, "close", None)

@@ -580,17 +580,34 @@ def service(name, state="up"):
     return health.ServiceHealth(name, "http://x", None, state, "detail")
 
 
-GROUND_TRUTH_STATUS = {
-    "path": "/app/data/ground_truth/ground_truth.xlsx",
-    "present": True,
-    "current": {"uploaded_at": "2026-12-10T09:00:00+00:00", "size_bytes": 1000},
-    "previous": {"uploaded_at": "2026-12-01T09:00:00+00:00", "size_bytes": 900},
-    "error": None,
-    "paper_count": 27,
-    "row_count": 80,
-    "covered_properties": ["overpotential", "stability"],
-    "orphan_rows": [3],
-    "unparsed_cell_count": 2,
+NO_PDF = "10.1000/no-pdf"
+GROUND_TRUTH = {
+    "document_count": 2,
+    "material_count": 80,
+    "documents": [
+        {
+            "doi": NO_PDF,
+            "material_count": 3,
+            "covered_properties": ["overpotential"],
+            "source_file": "other.csv",
+            "imported_at": "2026-12-20T09:00:00+00:00",
+        },
+        {
+            "doi": DOI_A,
+            "material_count": 77,
+            "covered_properties": ["overpotential", "stability"],
+            "source_file": "first.xlsx",
+            "imported_at": "2026-12-10T09:00:00+00:00",
+        },
+    ],
+}
+IMPORTED = {
+    "added": [],
+    "skipped": [],
+    "replaced": [],
+    "conflicts": [],
+    "orphan_rows": [],
+    "unparsed_cell_count": 0,
 }
 
 
@@ -632,14 +649,10 @@ class DocumentPageTest(SimpleTestCase):
                 },
             ),
             ("GET", f"/documents/{DOI_A}/renditions/ocr"): (200, "# Page text\n\n## Page 1\n"),
-            ("GET", "/ground-truth"): (200, GROUND_TRUTH_STATUS),
-            ("PUT", "/ground-truth"): (200, {**GROUND_TRUTH_STATUS, "paper_count": 9}),
-            ("POST", "/ground-truth/restore"): (200, GROUND_TRUTH_STATUS),
-            ("DELETE", "/ground-truth"): (
-                200,
-                {"removed": ["ground_truth.xlsx", "ground_truth.previous.xlsx"]},
-            ),
-            ("GET", "/ground-truth/file"): (200, "workbook bytes"),
+            ("GET", "/ground-truth"): (200, GROUND_TRUTH),
+            ("POST", "/ground-truth/import"): (200, IMPORTED),
+            ("DELETE", "/ground-truth"): (200, {"removed": 2}),
+            ("DELETE", f"/ground-truth/{NO_PDF}"): (200, {"doi": NO_PDF}),
         }
         routes.update(overrides or {})
         self.calls, self.requests = [], []
@@ -1086,70 +1099,169 @@ class DocumentPageTest(SimpleTestCase):
         )
         self.assertContains(response, "Indexing is running")
 
-    def test_ground_truth_card_shows_status_and_actions(self):
-        self.backend()
+    def ground_truth_card(self):
         content = self.client.get(reverse("document")).content.decode()
-        self.assertIn("27 papers", content)
-        self.assertIn("80 material rows", content)
-        self.assertIn("overpotential, stability", content)
-        self.assertIn("Rows above the first DOI are ignored: 3", content)
-        self.assertIn("Restore previous", content)
-        self.assertIn(reverse("ground_truth_download"), content)
-        self.assertIn(">Replace<", content)
+        return content.split('id="ground-truth"', 1)[1].split("</section>", 1)[0]
 
-    def test_ground_truth_card_without_a_file(self):
-        absent = {"path": "/x.xlsx", "present": False, "current": None, "previous": None}
-        self.backend({("GET", "/ground-truth"): (200, absent)})
-        content = self.client.get(reverse("document")).content.decode()
-        self.assertIn("Benchmarks are unavailable", content)
-        self.assertNotIn("Restore previous", content)
-        self.assertNotIn(reverse("ground_truth_download"), content)
-        self.assertIn(">Upload<", content)
-
-    def test_ground_truth_upload(self):
-        self.backend()
-        upload = SimpleUploadedFile("Literature_search.xlsx", b"PK\x03\x04data")
-        response = self.client.post(
+    def import_file(self, **fields):
+        upload = SimpleUploadedFile("mine.csv", b"doi,material")
+        return self.client.post(
             reverse("document"),
-            {"action": "ground_truth_upload", "ground_truth": upload},
+            {"action": "ground_truth_import", "ground_truth": upload, **fields},
             follow=True,
         )
-        self.assertContains(response, "Literature_search.xlsx stored as the Ground Truth: 9 papers")
-        self.assertContains(response, "kept as the previous one")
 
-    def test_rejected_ground_truth_upload_keeps_the_current_one(self):
-        self.backend({("PUT", "/ground-truth"): (400, {"detail": "missing column 'doi'"})})
-        upload = SimpleUploadedFile("bad.xlsx", b"PK")
-        response = self.client.post(
-            reverse("document"),
-            {"action": "ground_truth_upload", "ground_truth": upload},
-            follow=True,
-        )
-        self.assertContains(response, "the current one stays")
+    def test_the_ground_truth_card_lists_every_document_also_one_without_a_pdf(self):
+        self.backend()
+        card = self.ground_truth_card()
+        self.assertIn("2 Documents · 80 materials", card)
+        row = card.split(f">{NO_PDF}</td>", 1)[1].split("</tr>", 1)[0]
+        for text in (">3<", "overpotential", "other.csv", "2026-12-20T09:00:00"):
+            self.assertIn(text, row)
+        self.assertIn('name="action" value="ground_truth_delete"', row)
+        self.assertIn(f'name="doi" value="{NO_PDF}"', row)
+        self.assertIn(f">{DOI_A}</td>", card)
+
+    def test_replacing_conflicting_documents_is_off_by_default(self):
+        self.backend()
+        box = re.search(r'<input[^>]*name="replace"[^>]*>', self.ground_truth_card())
+        self.assertNotIn("checked", box[0])
+
+    def test_every_ground_truth_delete_asks_for_confirmation(self):
+        self.backend()
+        forms = self.ground_truth_card().split("<form")[1:]
+        deletes = [form for form in forms if 'value="ground_truth_delete' in form]
+        self.assertEqual(len(deletes), 3)  # one per Document, and all
+        for form in deletes:
+            self.assertIn("return confirm(", form.split(">", 1)[0])
+
+    def test_the_ground_truth_table_has_paging_controls(self):
+        self.backend()
+        card = self.ground_truth_card()
+        self.assertEqual(card.count('data-pages="ground-truth"'), 1)
+        pager = card.split('<span id="ground-truth-pager"', 1)[1]
+        self.assertIn("Documents per page", pager.split("</span>", 1)[0])
+
+    def test_the_ground_truth_card_with_nothing_stored(self):
+        nothing = {"document_count": 0, "material_count": 0, "documents": []}
+        self.backend({("GET", "/ground-truth"): (200, nothing)})
+        card = self.ground_truth_card()
+        self.assertIn("Benchmarks are unavailable", card)
+        self.assertNotIn("ground_truth_delete", card)
+        self.assertIn("ground_truth_import", card)
+
+    def test_the_ground_truth_card_says_why_it_cannot_be_read(self):
+        self.backend({("GET", "/ground-truth"): (503, {"detail": "Neo4j cannot be reached"})})
+        card = self.ground_truth_card()
+        self.assertIn("Neo4j cannot be reached", card)
+        self.assertNotIn("Benchmarks are unavailable", card)
+
+    def test_a_ground_truth_import_says_what_it_did(self):
+        result = {**IMPORTED, "added": ["10.1/a", "10.1/b"], "skipped": ["10.1/c"]}
+        self.backend({("POST", "/ground-truth/import"): (200, result)})
+        response = self.import_file()
+        self.assertContains(response, "mine.csv imported: 2 Documents added, 1 skipped")
+        self.assertContains(response, "0 replaced")
+        self.assertNotContains(response, 'class="warning"')
+        [sent] = [kwargs for _, path, kwargs in self.requests if path == "/ground-truth/import"]
+        self.assertEqual(sent["files"]["file"][:2], ("mine.csv", b"doi,material"))
+        self.assertEqual(sent["data"], {"replace": "false"})
+
+    def test_a_ticked_box_replaces_conflicting_documents(self):
+        self.backend()
+        self.import_file(replace="1")
+        [sent] = [kwargs for _, path, kwargs in self.requests if path == "/ground-truth/import"]
+        self.assertEqual(sent["data"], {"replace": "true"})
+
+    def test_a_conflict_is_a_warning_with_the_stored_file_and_date_and_how_to_replace(self):
+        conflict = {
+            "doi": DOI_A,
+            "source_file": "first.xlsx",
+            "imported_at": "2026-12-10T09:00:00+00:00",
+        }
+        result = {**IMPORTED, "added": [DOI_B], "conflicts": [conflict]}
+        self.backend({("POST", "/ground-truth/import"): (200, result)})
+        content = self.import_file().content.decode()
+        warning = content.split('<p class="warning">', 1)[1].split("</p>", 1)[0]
+        self.assertIn(f"{DOI_A} (from first.xlsx, imported 2026-12-10T09:00:00)", warning)
+        self.assertIn("Replace conflicting Documents", warning)
+        self.assertIn("1 Document added", content)
+
+    def test_an_import_names_the_rows_left_out_and_the_cells_that_are_no_numbers(self):
+        result = {**IMPORTED, "orphan_rows": [2, 3], "unparsed_cell_count": 4}
+        self.backend({("POST", "/ground-truth/import"): (200, result)})
+        response = self.import_file()
+        self.assertContains(response, "Rows above the first DOI were left out: 2, 3.")
+        self.assertContains(response, "4 cells are not numbers")
+
+    def test_a_refused_ground_truth_file_shows_the_reason(self):
+        refused = (400, {"detail": "mine.csv: missing column 'doi'"})
+        self.backend({("POST", "/ground-truth/import"): refused})
+        response = self.import_file()
+        self.assertContains(response, "Ground Truth not imported")
         self.assertContains(response, "missing column")
+        self.assertNotContains(response, "Documents added")
 
-    def test_ground_truth_restore_and_delete(self):
+    def test_an_import_without_a_file_is_not_sent(self):
         self.backend()
         response = self.client.post(
-            reverse("document"), {"action": "ground_truth_restore"}, follow=True
+            reverse("document"), {"action": "ground_truth_import"}, follow=True
         )
-        self.assertContains(response, "Previous Ground Truth restored")
+        self.assertContains(response, "Choose a Ground Truth file")
+        self.assertNotIn("/ground-truth/import", [path for _, path, _ in self.calls])
+
+    def deleted(self):
+        return [path for method, path, _ in self.calls if method == "DELETE"]
+
+    def test_delete_one_documents_ground_truth(self):
+        self.backend()
         response = self.client.post(
-            reverse("document"), {"action": "ground_truth_delete"}, follow=True
+            reverse("document"), {"action": "ground_truth_delete", "doi": NO_PDF}, follow=True
         )
-        self.assertContains(response, "ground_truth.previous.xlsx")
+        self.assertContains(response, f"Ground Truth of {NO_PDF} deleted")
+        self.assertEqual(self.deleted(), [f"/ground-truth/{NO_PDF}"])
+
+    def test_delete_without_a_doi_deletes_nothing(self):
+        self.backend()
+        response = self.client.post(
+            reverse("document"), {"action": "ground_truth_delete", "doi": " "}, follow=True
+        )
+        self.assertContains(response, "No Document given")
+        self.assertEqual(self.deleted(), [])
+
+    def test_a_doi_with_dot_segments_stays_on_the_ground_truth_route(self):
+        # An HTTP client resolves a plain `..`, and the request would delete a Document.
+        doi = "10.1000/../../documents/10.1039/victim"
+        path = "/ground-truth/10.1000/%2E%2E/%2E%2E/documents/10.1039/victim"
+        self.backend({("DELETE", path): (400, {"detail": "not a DOI"})})
+        response = self.client.post(
+            reverse("document"), {"action": "ground_truth_delete", "doi": doi}, follow=True
+        )
+        self.assertContains(response, "not a DOI")
+        self.assertEqual(self.deleted(), [path])
+
+    def test_delete_the_whole_ground_truth(self):
+        self.backend()
+        response = self.client.post(
+            reverse("document"), {"action": "ground_truth_delete_all"}, follow=True
+        )
+        self.assertContains(response, "Ground Truth of 2 Documents deleted")
         self.assertContains(response, "Property Findings are kept")
+        self.assertEqual(self.deleted(), ["/ground-truth"])
 
-    def test_ground_truth_download(self):
-        self.backend()
-        response = self.client.get(reverse("ground_truth_download"))
-        self.assertEqual(response.content, b"workbook bytes")
-        self.assertIn("ground_truth.xlsx", response["Content-Disposition"])
-
-    def test_ground_truth_download_when_missing(self):
-        self.backend({("GET", "/ground-truth/file"): (404, {"detail": "No Ground Truth"})})
-        response = self.client.get(reverse("ground_truth_download"))
-        self.assertEqual(response.status_code, 404)
+    def test_a_failed_ground_truth_delete_shows_the_reason(self):
+        gone = (404, {"detail": "No Ground Truth there"})
+        self.backend(
+            {("DELETE", "/ground-truth"): gone, ("DELETE", f"/ground-truth/{NO_PDF}"): gone}
+        )
+        for form in (
+            {"action": "ground_truth_delete_all"},
+            {"action": "ground_truth_delete", "doi": NO_PDF},
+        ):
+            with self.subTest(form["action"]):
+                response = self.client.post(reverse("document"), form, follow=True)
+                self.assertContains(response, "No Ground Truth there")
+                self.assertNotContains(response, "Findings are kept.</p>")
 
     def test_rendition_page_shows_markdown(self):
         self.backend()

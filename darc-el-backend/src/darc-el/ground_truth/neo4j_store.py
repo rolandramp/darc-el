@@ -76,8 +76,10 @@ class Neo4jGroundTruthStore(Neo4jStore):
         self._now = now
 
     def read_all(self) -> list[StoredGroundTruth]:
+        # Not execute_read: that tries again for 30 s when Neo4j is out of reach, and every
+        # Document list and every start of a run would wait for it.
         with reachable(), self._session() as session:
-            return session.execute_read(_read)
+            return _read(session)
 
     def import_file(
         self, content: GroundTruthFileContent, *, replace: bool = False
@@ -135,5 +137,6 @@ def _delete(tx: Any, dois: list[str]) -> int:
     return deleted
 
 
-def _read(tx: Any) -> list[StoredGroundTruth]:
-    return [node_to_stored(row["g"]) for row in tx.run(_READ)]
+def _read(runner: Any) -> list[StoredGroundTruth]:
+    """`runner` is a transaction or a session."""
+    return [node_to_stored(row["g"]) for row in runner.run(_READ)]

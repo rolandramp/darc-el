@@ -34,6 +34,7 @@ router = APIRouter()
         502: {
             "description": "Neo4j could not be set up, or the retrieval method is not configured."
         },
+        503: {"description": "Neo4j cannot be reached."},
     },
 )
 async def start_pipeline(request: Request, payload: PipelineRequest) -> dict[str, Any]:

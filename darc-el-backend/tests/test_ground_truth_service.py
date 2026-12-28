@@ -4,9 +4,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from unittest.mock import patch
 
-from fastapi.testclient import TestClient
 from ground_truth import (
     MAX_UPLOAD_BYTES,
     GroundTruthFile,
@@ -18,9 +16,6 @@ from ground_truth import (
 from infra.errors import NotFound
 from openpyxl import Workbook
 from vocabulary import Property, Quantity
-
-import main
-from tests.paths import REPO_ROOT
 
 HEADER = (
     "doi",
@@ -520,77 +515,6 @@ class GroundTruthFileTest(GroundTruthFileFixture):
         self.assertFalse(self.store.status().present)
         with self.assertRaises(NotFound):
             self.store.delete()
-
-
-class GroundTruthRoutesTest(GroundTruthFileFixture):
-    def setUp(self):
-        super().setUp()
-        main.initialize_app_state(
-            main.app, main.load_llm_registry_config(str(REPO_ROOT / "config" / "llm_models.yaml"))
-        )
-        root = self.path.parents[1]
-        for target in (
-            patch.dict(
-                "os.environ",
-                {
-                    "EXTRACTION_SOURCE_ROOT": str(root),
-                    "EXTRACTION_OUTPUT_ROOT": str(root.parent / "extracted"),
-                    "DOI_OVERRIDES_PATH": str(root / "none.yaml"),
-                    "GROUND_TRUTH_PATH": str(self.path),
-                },
-            ),
-            patch("main.load_dotenv"),
-        ):
-            target.start()
-            self.addCleanup(target.stop)
-
-    def upload(self, client, data, name="mine.xlsx"):
-        return client.put("/ground-truth", files={"file": (name, data, "application/octet-stream")})
-
-    def test_upload_download_restore_delete(self):
-        with TestClient(main.app) as client:
-            self.assertFalse(client.get("/ground-truth").json()["present"])
-            self.assertEqual(client.get("/ground-truth/file").status_code, 404)
-
-            first = workbook_bytes()
-            response = self.upload(client, first)
-            self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(response.json()["paper_count"], 2)
-
-            download = client.get("/ground-truth/file")
-            self.assertEqual(download.content, first)
-            self.assertIn("ground_truth.xlsx", download.headers["content-disposition"])
-
-            self.upload(client, workbook_bytes(ONE_PAPER))
-            self.assertEqual(client.get("/ground-truth").json()["paper_count"], 1)
-            restored = client.post("/ground-truth/restore").json()
-            self.assertEqual(restored["paper_count"], 2)
-
-            removed = client.delete("/ground-truth").json()["removed"]
-            self.assertEqual(len(removed), 2)
-            self.assertEqual(client.delete("/ground-truth").status_code, 404)
-            self.assertEqual(client.post("/ground-truth/restore").status_code, 404)
-
-    def test_bad_upload_is_400_and_keeps_the_current_version(self):
-        with TestClient(main.app) as client:
-            self.upload(client, workbook_bytes())
-            response = self.upload(client, b"nope", name="truth.xlsx")
-            self.assertEqual(response.status_code, 400)
-            self.assertIn("not an .xlsx", response.json()["detail"])
-            self.assertEqual(client.get("/ground-truth").json()["paper_count"], 2)
-
-    def test_documents_see_a_new_ground_truth_without_restart(self):
-        self.path.parents[1].mkdir(parents=True)
-        (self.path.parents[1] / "10.1000_one.pdf").write_bytes(b"%PDF-1.7\n")
-        with (
-            TestClient(main.app) as client,
-            patch("workspace.Neo4jStorage.chunk_store", side_effect=RuntimeError("no Neo4j")),
-        ):
-            documents = client.get("/documents").json()["documents"]
-            self.assertFalse(documents[0]["in_ground_truth"])
-            self.upload(client, workbook_bytes(ONE_PAPER))
-            documents = client.get("/documents").json()["documents"]
-            self.assertTrue(documents[0]["in_ground_truth"])
 
 
 if __name__ == "__main__":

@@ -39,8 +39,7 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
 - `docker-compose.yml` builds and runs backend + UI together with Neo4j and LLM providers
 - `config/` holds the model registry (`llm_models.yaml`), the DOI overrides for Property
   Analysis and the prompt history (`prompts/prompt-sets.zip`) that fills a fresh Neo4j database
-- `data/` holds the PDFs and the Ground Truth (`ground_truth/ground_truth.xlsx`, also managed
-  from the UI's Documents page); `extracted/` the
+- `data/` holds the PDFs; `extracted/` the
   Markdown Renditions, run exports and benchmark reports (both are git-ignored)
 - `.env` stores runtime environment variables
 - `.env.example` provides a safe template without secrets
@@ -158,7 +157,7 @@ Neo4j + CSV)]
     R --> F
     F --> B[Benchmark
 vs. Ground Truth
-ground_truth.xlsx]
+Neo4j]
 ```
 
 - **Two methods, same prompts.** Each Property has one Prompt Set: instructions,

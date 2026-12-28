@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import httpx2
 import openai
+from ground_truth import InMemoryGroundTruthStore
 from indexing import ChunkSet, ChunkVersion, ChunkVersions
 
 # Model Parameters for tests, as a registry entry would give them.
@@ -164,6 +165,23 @@ class FixedChunkRecords:
         return 0
 
 
+class ClosingGroundTruth(InMemoryGroundTruthStore):
+    """Counts how often it is closed; `error`, when set, is what reading it raises."""
+
+    def __init__(self):
+        super().__init__()
+        self.closed = 0
+        self.error = None
+
+    def read_all(self):
+        if self.error is not None:
+            raise self.error
+        return super().read_all()
+
+    def close(self):
+        self.closed += 1
+
+
 class BrokenStorage:
     """Storage whose stores cannot be set up, like Neo4j being down."""
 
@@ -171,6 +189,9 @@ class BrokenStorage:
         raise RuntimeError("neo4j down")
 
     def chunk_store(self) -> Any:
+        raise RuntimeError("neo4j down")
+
+    def ground_truth_store(self) -> Any:
         raise RuntimeError("neo4j down")
 
 

@@ -15,6 +15,9 @@ from .errors import ServiceUnavailable, Unavailable
 
 DEFAULT_URI = "bolt://darc-el-neo4j-kg:7687"
 DEFAULT_USER = "neo4j"
+# Seconds to get a working connection. The driver's 60 outlast the UI, which waits 20 s, when
+# Neo4j accepts connections but does not answer.
+CONNECTION_TIMEOUT = 5.0
 
 
 class Neo4jConnection(BaseModel):
@@ -54,7 +57,11 @@ class Neo4jConnection(BaseModel):
     def create_driver(self) -> Any:
         from neo4j import GraphDatabase
 
-        return GraphDatabase.driver(self.uri, auth=(self.user, self.password))
+        return GraphDatabase.driver(
+            self.uri,
+            auth=(self.user, self.password),
+            connection_acquisition_timeout=CONNECTION_TIMEOUT,
+        )
 
     def ensure_schema(self, session: Any) -> None:
         if self.apply_schema:
@@ -137,6 +144,10 @@ _lock = threading.Lock()
 
 def ensure_schema(session: Any, database_key: str) -> None:
     """Apply the constraints once per database per process."""
+    if database_key in _applied:
+        return
+    # Outside the lock: requests that wait for a Neo4j that does not answer wait side by side.
+    session.run("RETURN 1").consume()
     with _lock:
         if database_key in _applied:
             return

@@ -19,6 +19,7 @@ from corpus import (
     with_frontmatter,
 )
 from fastapi.testclient import TestClient
+from ground_truth import InMemoryGroundTruthStore
 from indexing import (
     ChunkSet,
     IndexRecord,
@@ -99,7 +100,7 @@ class CorpusFixture(unittest.TestCase):
         return CorpusService(
             self.source,
             self.extracted,
-            ground_truth_dois=[DOI_B],
+            ground_truth_dois=lambda: {DOI_B},
             outcomes=outcomes if outcomes is not None else TextExtractionOutcomes(self.extracted),
             chunk_records=lambda: chunks,
             default_chunk_set_id=lambda: WINDOW_SET.id,
@@ -281,6 +282,7 @@ class ListDocumentsTest(CorpusFixture):
         corpus = CorpusService(
             self.source,
             self.extracted,
+            ground_truth_dois=set,
             outcomes=InMemoryTextExtractionOutcomes(),
             chunk_records=unreachable,
             default_chunk_set_id=lambda: WINDOW_SET.id,
@@ -595,12 +597,14 @@ class DocumentRoutesTest(CorpusFixture):
                     "EXTRACTION_SOURCE_ROOT": str(self.source),
                     "EXTRACTION_OUTPUT_ROOT": str(self.extracted),
                     "DOI_OVERRIDES_PATH": str(self.source / "none.yaml"),
-                    "GROUND_TRUTH_PATH": str(self.source / "none.xlsx"),
                     "CHUNKING_PATH": str(REPO_ROOT / "config" / "chunking.yaml"),
                 },
             ),
             patch("main.load_dotenv"),
             patch.object(Neo4jStorage, "chunk_store", return_value=self.chunk_store),
+            patch.object(
+                Neo4jStorage, "ground_truth_store", side_effect=lambda: InMemoryGroundTruthStore()
+            ),
             patch.object(workspace, "MarkdownExtractionService", side_effect=self.build_extractor),
         ):
             target.start()

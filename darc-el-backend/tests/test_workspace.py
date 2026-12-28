@@ -5,8 +5,9 @@ from unittest.mock import patch
 
 from analysis import InMemoryAnalysisStore
 from corpus import SourceText
+from ground_truth import InMemoryGroundTruthStore, read_ground_truth_file
 from indexing import ChunkVersions, InMemoryChunkStore, RenditionChunk
-from infra.errors import NotConfigured
+from infra.errors import NotConfigured, NotFound, ServiceUnavailable
 from text_extraction import BatchExtractionReport, ExtractionMethod, FileOutcome
 from vocabulary import AnalysisMethod, Property, Rendition
 from workspace import LlmModels, MemoryStorage, Workspace
@@ -17,6 +18,7 @@ from tests.fakes import (
     WINDOW,
     WINDOW_SET,
     BrokenStorage,
+    ClosingGroundTruth,
     FakeChatClient,
     FakeModels,
     InMemoryPromptSetRepository,
@@ -137,18 +139,20 @@ class WorkspaceTest(WorkspaceFixture):
             "EXTRACTION_OUTPUT_ROOT": str(self.extracted),
             "DOI_OVERRIDES_PATH": str(overrides),
             "CHUNKING_PATH": str(REPO_ROOT / "config" / "chunking.yaml"),
-            "GROUND_TRUTH_PATH": str(self.root / "missing.xlsx"),
         }
+        truth = InMemoryGroundTruthStore()
+        data = b"doi,material\n10.1000/stored,Pt"
+        truth.import_file(read_ground_truth_file("a.csv", data))
+        stored = patch("workspace.Neo4jStorage.ground_truth_store", return_value=truth)
         with patch.dict("os.environ", env):
             workspace = Workspace.from_env(llm_client_service=None)
         self.assertEqual(workspace.source_root, self.source.resolve())
         self.assertEqual(workspace.renditions().root, self.extracted.resolve())
         self.assertEqual(workspace.doi_overrides, {"odd_name": "10.1000/odd"})
         self.assertEqual(workspace.chunk_versions.get().name, "window-1200-150")
-        self.assertIsNone(workspace.ground_truth)
-        corpus = workspace.corpus()
-        self.assertEqual(list(corpus.pdfs()), ["10.1039/d3mh02090h"])
-        self.assertEqual(corpus.ground_truth_dois, set())
+        with stored:
+            self.assertEqual(workspace.ground_truth.dois(), ["10.1000/stored"])
+        self.assertEqual(list(workspace.corpus().pdfs()), ["10.1039/d3mh02090h"])
 
     def test_the_default_chunk_version_is_indexed_and_recorded(self):
         structure = WINDOW.model_copy(update={"name": "s", "cutter": "structure", "size": 900})
@@ -262,8 +266,9 @@ class WorkspaceTest(WorkspaceFixture):
         self.assertEqual((self.store.closed, self.chunks.closed), (0, 0))
 
     def test_benchmark_needs_ground_truth(self):
-        with self.assertRaises(FileNotFoundError):
-            self.workspace(ground_truth=None).benchmark_service()
+        for source in (None, "stored"):
+            with self.subTest(source), self.assertRaisesRegex(NotFound, "There is no Ground Truth"):
+                self.workspace(ground_truth=source).benchmark_service()
 
     def test_text_extraction_service_asks_for_ocr_only_when_needed(self):
         workspace = self.workspace()
@@ -284,6 +289,87 @@ def _overpotential_prompt_set():
     return PromptSet(
         property=Property.OVERPOTENTIAL, version=1, instructions="Find it.", examples=[]
     )
+
+
+class StoredGroundTruthTest(WorkspaceFixture):
+    """A Workspace whose Ground Truth is the stored one, as the server's is."""
+
+    DOI = "10.1039/d3mh02090h"
+
+    def setUp(self):
+        super().setUp()
+        self.truth = ClosingGroundTruth()
+        self.storage = MemoryStorage(self.store, self.chunks, ground_truth=self.truth)
+
+    def stored(self):
+        return self.workspace(ground_truth="stored", storage=self.storage)
+
+    def import_rows(self, *rows):
+        data = "\n".join(["doi,material,overpotential (mV)", *rows]).encode()
+        self.truth.import_file(read_ground_truth_file("a.csv", data))
+
+    def test_it_is_what_was_imported(self):
+        self.import_rows(f"{self.DOI},Pt,270")
+        truth = self.stored().ground_truth
+        self.assertEqual(truth.dois(), [self.DOI])
+        self.assertEqual([row.material for row in truth.materials(self.DOI)], ["Pt"])
+        self.assertEqual(truth.source, "Neo4j")
+
+    def test_nothing_stored_is_no_ground_truth(self):
+        self.assertIsNone(self.stored().ground_truth)
+
+    def test_a_workspace_keeps_what_it_read_and_the_next_one_reads_again(self):
+        self.import_rows(f"{self.DOI},Pt,270")
+        running = self.stored()
+        self.assertEqual(running.ground_truth.dois(), [self.DOI])
+        self.truth.delete_all()
+        self.assertEqual(running.ground_truth.dois(), [self.DOI])
+        self.assertIsNone(self.stored().ground_truth)
+
+    def test_a_store_that_cannot_be_read_is_an_error_and_never_no_ground_truth(self):
+        self.truth.error = ServiceUnavailable("Neo4j cannot be reached")
+        workspace = self.stored()
+        services = (
+            workspace.analysis_run_service,
+            workspace.prompt_trial_service,
+            workspace.benchmark_service,
+            workspace.pipeline,
+        )
+        for service in services:
+            with self.subTest(service.__name__), self.assertRaises(ServiceUnavailable):
+                service()
+
+    def test_only_the_document_list_goes_without_it_when_it_cannot_be_read(self):
+        self.truth.error = ServiceUnavailable("Neo4j cannot be reached")
+        listing = self.stored().corpus().list_documents()
+        self.assertEqual([d.in_ground_truth for d in listing.documents], [False])
+
+    def test_the_document_list_marks_the_documents_that_have_it(self):
+        self.import_rows(f"{self.DOI},Pt,270")
+        listing = self.stored().corpus().list_documents()
+        self.assertEqual([d.in_ground_truth for d in listing.documents], [True])
+
+    def test_the_corpus_reads_it_for_the_document_list_only(self):
+        # A Rendition, an upload and a delete work on files: a slow Neo4j must not hold them up.
+        with patch.object(self.truth, "read_all", wraps=self.truth.read_all) as read:
+            corpus = self.stored().corpus()
+            corpus.rendition_path(self.DOI, Rendition.OCR)
+            self.assertEqual(read.call_count, 0)
+            corpus.list_documents()
+            self.assertEqual(read.call_count, 1)
+
+    def test_its_store_is_shared_and_closed_once(self):
+        with self.stored() as workspace:
+            self.assertIs(workspace.ground_truth_store(), self.truth)
+            self.assertIsNone(workspace.ground_truth)
+        workspace.close()
+        self.assertEqual(self.truth.closed, 1)
+
+    def test_a_workspace_without_ground_truth_never_opens_its_store(self):
+        self.truth.error = ServiceUnavailable("Neo4j cannot be reached")
+        with self.workspace(ground_truth=None, storage=self.storage) as workspace:
+            self.assertIsNone(workspace.ground_truth)
+        self.assertEqual(self.truth.closed, 0)
 
 
 class LlmModelsTest(unittest.TestCase):

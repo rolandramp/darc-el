@@ -44,7 +44,8 @@ Slices depend on each other in one direction only:
 - `infra` imports no slice
 - `vocabulary` imports nothing from the project
 
-When a slice needs data from a slice above it, the Workspace passes it in as plain values.
+When a slice needs data from a slice above it, the Workspace passes it in as plain values, or as a
+function that returns them when reading them can be slow or fail.
 
 ## Run locally
 
@@ -111,7 +112,7 @@ Property Analysis (see [Property Analysis](#property-analysis)):
 - `GET /chunk-versions` lists the [Chunk versions](#chunk-versions) with their values, and the default.
 - `POST /renditions/index`, `GET /renditions/index/status` cut, embed and store Rendition Chunks for the Retrieval Method, in the background.
 - `POST /benchmark` scores runs against the Ground Truth.
-- `GET`, `PUT`, `DELETE /ground-truth`, `GET /ground-truth/file`, `POST /ground-truth/restore` show, upload or replace, download, delete and restore the Ground Truth workbook.
+- `POST /ground-truth/import` imports a Ground Truth file; `GET /ground-truth`, `DELETE /ground-truth` and `DELETE /ground-truth/{doi}` list the Ground Truth, delete all of it or one Document's (see [Managing the Ground Truth](#inputs)).
 - `POST /pipeline`, `GET /pipeline/status`, `POST /pipeline/cancel` run everything from PDFs to the Benchmark.
 
 ## Model Registry
@@ -296,8 +297,8 @@ per Rendition and Chunk set, the Property Findings, the Analysis Runs, the Promp
 the Ground Truth. The PDFs and the Markdown Renditions live in files. A `Document` node is created
 when it is first indexed or analysed, or when Ground Truth is imported for it.
 
-The Ground Truth store is not connected yet: the server and the CLI still read the workbook (see
-[Managing the Ground Truth](#inputs)), and nothing writes `GroundTruth` nodes.
+The server reads the Ground Truth from here; the CLI still reads the workbook (see
+[Managing the Ground Truth](#inputs)).
 
 ```mermaid
 erDiagram
@@ -833,23 +834,36 @@ quote is then searched in the text: a value whose quote is not found word for wo
 | --- | --- | --- | --- |
 | PDFs | `data/*.pdf` | `/app/data` | `EXTRACTION_SOURCE_ROOT` |
 | Markdown Renditions | `extracted/{pypdf,ocr/plain,ocr/figures}/<stem>.md` | `/app/extracted` | `EXTRACTION_OUTPUT_ROOT` |
-| Ground Truth | `data/ground_truth/ground_truth.xlsx` | `/app/data/ground_truth/ground_truth.xlsx` | `GROUND_TRUTH_PATH` |
+| Ground Truth | Neo4j, filled by importing files; the CLI reads `data/ground_truth/ground_truth.xlsx` | — | CLI: `--ground-truth` |
 | Prompt Sets | Neo4j; a fresh database is seeded from `config/prompts/prompt-sets.zip` | `/app/config/prompts/prompt-sets.zip` (seed only; replacing it changes nothing once seeded) | — |
 | DOI overrides | `config/doi_overrides.yaml` | `/app/config/doi_overrides.yaml` (mounted) | `DOI_OVERRIDES_PATH` |
 | Chunk versions | `config/chunking.yaml` | `/app/config/chunking.yaml` (mounted) | `CHUNKING_PATH` |
 
-**Managing the Ground Truth.** `GET /ground-truth` tells whether the workbook is there and
-what it holds; `PUT /ground-truth` uploads or replaces it (`.xlsx`, at most 10 MB, stored under
-its fixed name). An upload is read in full first: one that is not a readable Ground Truth is
-rejected and the current one stays. The version it replaces is kept as
-`ground_truth.previous.xlsx`; `POST /ground-truth/restore` swaps the two, so a restore can be
-undone. `GET /ground-truth/file` downloads the workbook, `DELETE /ground-truth` removes it and
-its previous version. Changes apply from the next request; runs already going on keep the
-version they loaded. Before this, the workbook was `data/Literature_search.xlsx`: move it to
-`data/ground_truth/ground_truth.xlsx` (the old path is no longer read).
+**Managing the Ground Truth.** The Ground Truth lives in Neo4j and is filled by importing files, on the
+UI's Documents page or with `POST /ground-truth/import` (form field `file`, `.xlsx` or `.csv`). The file
+is read in full first, so an unreadable one is refused (400) and changes nothing. Then, per Document of
+the file:
 
-**Ground Truth sheet.** The format of a Ground Truth file, `.xlsx` or `.csv`. The upload above still
-takes only `.xlsx`; the reader for both is `read_ground_truth_file`.
+- not stored yet: added;
+- stored with the same Properties and rows, in any order: skipped;
+- stored with other content: a conflict. The stored values stay, and the answer names the DOI with the
+  file and date they came from. With `replace=true` the file's values overwrite them.
+
+Documents that the file does not hold stay as they are. To undo a replace, import the older file with
+`replace=true`. `GET /ground-truth` lists what is stored, `DELETE /ground-truth/{doi}` deletes one
+Document's Ground Truth and `DELETE /ground-truth` all of it. Changes apply from the next request; runs
+already going on keep what they loaded.
+
+With nothing stored, `POST /benchmark` answers 404, the pipeline skips the Benchmark, and a run without a
+scope covers the whole Corpus. Neo4j out of reach is an error instead (503) and starts nothing; only
+the Document list still loads, with `in_ground_truth` false for every Document.
+
+**Upgrading from 0.9.0 or earlier.** The server no longer reads `data/ground_truth/ground_truth.xlsx`:
+import it once on the Documents page. Until then there is no Ground Truth, so Benchmarks are unavailable
+and a run without a scope covers the whole Corpus. Keep the file, and `ground_truth.previous.xlsx`, as a
+backup if you like. The `analyze` CLI still reads the workbook (`--ground-truth`), not Neo4j.
+
+**Ground Truth sheet.** The format of a Ground Truth file, `.xlsx` or `.csv`.
 
 - The first row is the header. Columns are found by header name, in any case and order; others are
   ignored. `doi` and `material` are required. The rest: `Overpotential (mV)`,
@@ -1346,7 +1360,7 @@ and `expected_matched`, `found_values`, `found_matched` and `found_unscorable`, 
 | `text_extraction/` | Text Extraction: pypdf, OCR and reading figures, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation, and the `/extract` and `/ocr` routes |
 | `indexing/` | Indexing: Chunk cutting, the embedding model, the indexer, the chunk store (Neo4j and in memory), its Background Operation and `/renditions/index` routes |
 | `analysis/` | Analysis: the models (answers, Findings, runs, Finding keys), Prompt Sets (checking, fingerprints, the versioned repository in Neo4j and in memory, seeding), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, the retrieval check, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |
-| `ground_truth/` | Ground Truth: the expected values and the assessed Properties per Document, reading `.xlsx` and `.csv` files, the store and its import rules (Neo4j and in memory), the workbook file and its previous version (replace, restore, delete), and the `/ground-truth` routes |
+| `ground_truth/` | Ground Truth: the expected values and the assessed Properties per Document, reading `.xlsx` and `.csv` files, the store and its import rules (Neo4j and in memory), the workbook file that the CLI still reads, and the `/ground-truth` routes |
 | `benchmark/` | Benchmark: scoring Findings against the Ground Truth, the summaries, the CSV and text output, and the `/benchmark` route |
 | `corpus_analysis/` | Corpus Analysis: the Reporting Matrix, readiness, export, and the `/corpus` and `/corpus/export` routes |
 | `pipeline/` | Pipeline: the stage order from Text Extraction to the Benchmark, cancelling between stages, the stage reports, its Background Operation and the `/pipeline` routes |
@@ -1397,7 +1411,8 @@ make test-stack-down            # stop it and delete its data
 **Checking a change by hand.** `make test-stack-up` builds this checkout's backend and UI and
 starts them with the throwaway Neo4j: UI on http://localhost:18081, backend on
 http://localhost:18000, Neo4j Browser on http://localhost:17474. It seeds the Prompt Sets into the
-empty database on first use. The live stack keeps running beside it. `./data`, `./extracted` and
+empty database on first use, but there is no Ground Truth until you import a file on its Documents page
+(`data/ground_truth/ground_truth.xlsx`, say). The live stack keeps running beside it. `./data`, `./extracted` and
 `./config` are still the repo's folders, so Document uploads and Model Registry saves there change
 the live install too. `make test-stack-down` removes it.
 

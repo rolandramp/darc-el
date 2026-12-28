@@ -2,6 +2,7 @@
 a throwaway database (it is wiped), against Neo4j."""
 
 import os
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
@@ -225,6 +226,19 @@ class UnreachableNeo4jTest(unittest.TestCase):
         for name, call in calls.items():
             with self.subTest(name), self.assertRaises(ServiceUnavailable):
                 call()
+
+    def test_a_read_fails_at_once_also_when_the_schema_is_applied_already(self):
+        # A server that lost Neo4j after its first use. The driver's managed transactions try
+        # again for 30 s, longer than the UI waits for the Document list.
+        connection = Neo4jConnection(
+            uri="bolt://127.0.0.1:1", password="unused", apply_schema=False
+        )
+        store = Neo4jGroundTruthStore(connection)
+        self.addCleanup(store.close)
+        started = time.monotonic()
+        with self.assertRaises(ServiceUnavailable):
+            store.read_all()
+        self.assertLess(time.monotonic() - started, 10)
 
 
 @unittest.skipUnless(NEO4J_TEST_URI, "NEO4J_TEST_URI names no throwaway Neo4j")
