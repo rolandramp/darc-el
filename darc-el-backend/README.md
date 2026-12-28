@@ -1226,7 +1226,13 @@ missing pages. The scores are the same either way.
 A Document without a Finding for the Property (its analysis failed) is counted in `missing` and left
 out of every other metric; it is not counted as "not reported". There is no overall score.
 
-**Is the Property reported?** For every Property with a Ground Truth column. Each Document counts once;
+The Ground Truth records per Document which Properties were assessed (covered). A Document that does not
+cover the Property has the status `no_ground_truth`: it counts in `documents`, `found_rate` and
+`unverified_rate`, which need no Ground Truth, and in no other score. So precision, recall, F1, accuracy
+and the value scores of one row can rest on fewer Documents than `documents - missing`. In the workbook, a
+column covers its Property for every Document.
+
+**Is the Property reported?** For every Document that covers the Property. Each counts once;
 it is reported in the Ground Truth when a cell of the Property is not blank:
 
 | | Ground Truth: reported | Ground Truth: blank |
@@ -1241,20 +1247,20 @@ Documents before dividing, so a Document with many values weighs more.
 
 | CSV column | UI | Meaning |
 | --- | --- | --- |
-| `ground_truth` | | Whether the Ground Truth has a column for the Property. |
+| `ground_truth` | | Whether at least one scored Document covers the Property. |
 | `documents` | Docs | Scored Documents, the missing ones included. |
 | `missing` | Missing | Documents without a Finding for the Property. |
 | `precision` | P | `tp / (tp + fp)`: how often "reported" is right. |
 | `recall` | R | `tp / (tp + fn)`: how many of the reporting Documents were recognised. |
 | `f1` | F1 | `2 * precision * recall / (precision + recall)` |
-| `accuracy` | Acc | `(tp + tn) / (tp + fp + fn + tn)` |
-| `found_rate` | Found | Documents where the run says reported / Documents with a Finding. Says nothing about correctness and needs no Ground Truth column. Not to be confused with `values_found`, which counts values. |
+| `accuracy` | Acc | `(tp + tn) / (tp + fp + fn + tn)`: how often the run is right, over the Documents that cover the Property and have a Finding. |
+| `found_rate` | Found | Documents where the run says reported / Documents with a Finding. Says nothing about correctness and needs no Ground Truth, so Documents that do not cover the Property count too. Not to be confused with `values_found`, which counts values. |
 | `value_precision` | Value P | `values_matched / (values_found - values_unscorable)`: how many of the found values are right. |
 | `value_recall` | Value R | `values_expected_found / values_expected`: how many of the Ground Truth values were found. |
 | `values_found`, `values_matched` | | Found values, and those that match a Ground Truth value. |
 | `values_unscorable` | | Found values without a number or with a missing or unknown unit, which cannot be compared. |
 | `values_expected`, `values_expected_found` | | Distinct Ground Truth values per Document and quantity, and those that a found value matches. |
-| `unverified_rate` | Unverified | `evidence_unverified / evidence`: share of the evidence quotes not found word for word in the text the model was shown, ignoring differences in whitespace, dashes, LaTeX and punctuation. Only the quote is checked, not whether the value is right. Needs no Ground Truth column. |
+| `unverified_rate` | Unverified | `evidence_unverified / evidence`: share of the evidence quotes not found word for word in the text the model was shown, ignoring differences in whitespace, dashes, LaTeX and punctuation. Only the quote is checked, not whether the value is right. Needs no Ground Truth, so Documents that do not cover the Property count too. |
 | `evidence`, `evidence_unverified` | | Evidence quotes, and those not found in the text. |
 
 Example: the Ground Truth of a Document has 270, 320 and 350 mV; the run found 0.272 V, 400 mV and "300"
@@ -1287,7 +1293,7 @@ and `expected_matched`, `found_values`, `found_matched` and `found_unscorable`, 
 | `text_extraction/` | Text Extraction: pypdf, OCR and reading figures, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation, and the `/extract` and `/ocr` routes |
 | `indexing/` | Indexing: Chunk cutting, the embedding model, the indexer, the chunk store (Neo4j and in memory), its Background Operation and `/renditions/index` routes |
 | `analysis/` | Analysis: the models (answers, Findings, runs, Finding keys), Prompt Sets (checking, fingerprints, the versioned repository in Neo4j and in memory, seeding), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, the retrieval check, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |
-| `ground_truth/` | Ground Truth: reading the workbook, the expected values, the workbook file and its previous version (replace, restore, delete), and the `/ground-truth` routes |
+| `ground_truth/` | Ground Truth: the expected values and the assessed Properties per Document, reading the workbook, the workbook file and its previous version (replace, restore, delete), and the `/ground-truth` routes |
 | `benchmark/` | Benchmark: scoring Findings against the Ground Truth, the summaries, the CSV and text output, and the `/benchmark` route |
 | `corpus_analysis/` | Corpus Analysis: the Reporting Matrix, readiness, export, and the `/corpus` and `/corpus/export` routes |
 | `pipeline/` | Pipeline: the stage order from Text Extraction to the Benchmark, cancelling between stages, the stage reports, its Background Operation and the `/pipeline` routes |

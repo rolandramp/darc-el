@@ -19,6 +19,8 @@ from infra.doi import normalize_doi
 from pydantic import BaseModel, Field
 from vocabulary import PROPERTY_QUANTITIES, Property, Quantity
 
+from .models import DocumentGroundTruth, GroundTruth, MaterialRow
+
 GROUND_TRUTH_PATH_ENV = "GROUND_TRUTH_PATH"
 DEFAULT_GROUND_TRUTH_PATH = "/app/data/ground_truth/ground_truth.xlsx"
 
@@ -41,63 +43,14 @@ def resolve_ground_truth_path() -> Path:
     return Path(os.getenv(GROUND_TRUTH_PATH_ENV, "").strip() or DEFAULT_GROUND_TRUTH_PATH)
 
 
-class MaterialRow(BaseModel):
-    row_number: int = Field(description="1-based spreadsheet row, for tracing back.")
-    material: str | None = None
-    values: dict[Quantity, float] = Field(default_factory=dict)
-    unparsed: dict[Quantity, str] = Field(
-        default_factory=dict,
-        description="Non-blank cells that are not a number: reported, but no comparable value.",
-    )
-    economic_viability: str | None = None
+class WorkbookContent(BaseModel):
+    """The Ground Truth in a workbook, and what only matters when reading the file."""
 
-    def reports(self, quantity: Quantity) -> bool:
-        return quantity in self.values or quantity in self.unparsed
-
-
-class ExpectedFinding(BaseModel):
-    """What the Ground Truth says about one Property in one Document."""
-
-    doi: str
-    property: Property
-    known: bool = Field(description="False when the spreadsheet has no column for the Property.")
-    reported: bool | None = None
-    values: dict[Quantity, list[float]] = Field(default_factory=dict)
-
-
-class GroundTruth(BaseModel):
-    source: str
-    papers: dict[str, list[MaterialRow]]
-    covered_properties: set[Property]
+    ground_truth: GroundTruth
+    covered_properties: set[Property] = Field(description="The Properties it has columns for.")
     orphan_rows: list[int] = Field(
-        default_factory=list, description="Rows with data above the first DOI row."
+        description="Rows with data above the first DOI row (1-based): left out."
     )
-
-    def dois(self) -> list[str]:
-        return list(self.papers)
-
-    def expected(self, doi: str, prop: Property) -> ExpectedFinding:
-        doi = normalize_doi(doi)
-        rows = self.papers[doi]
-        if prop not in self.covered_properties:
-            return ExpectedFinding(doi=doi, property=prop, known=False)
-        if prop is Property.ECONOMIC_VIABILITY:
-            reported = any(row.economic_viability for row in rows)
-            return ExpectedFinding(doi=doi, property=prop, known=True, reported=reported)
-        values: dict[Quantity, list[float]] = {}
-        reported = False
-        for quantity in PROPERTY_QUANTITIES[prop]:
-            for row in rows:
-                if row.reports(quantity):
-                    reported = True
-                if quantity in row.values:
-                    values.setdefault(quantity, []).append(row.values[quantity])
-        return ExpectedFinding(doi=doi, property=prop, known=True, reported=reported, values=values)
-
-    def missing_from(self, available_dois: set[str]) -> list[str]:
-        """Ground Truth Documents that have no counterpart in `available_dois`."""
-        available = {normalize_doi(d) for d in available_dois}
-        return [doi for doi in self.papers if doi not in available]
 
 
 def _normalize_header(value: Any) -> str:
@@ -126,8 +79,7 @@ def _number(value: Any) -> float | str | None:
         return text
 
 
-def parse_ground_truth_rows(rows: list[tuple[Any, ...]], source: str = "") -> GroundTruth:
-    """Build the Ground Truth from spreadsheet rows; the first row is the header."""
+def _read_rows(rows: list[tuple[Any, ...]], source: str) -> WorkbookContent:
     if not rows:
         raise ValueError(f"{source or 'Ground Truth'}: the sheet is empty")
     header = {_normalize_header(name): index for index, name in enumerate(rows[0]) if name}
@@ -148,7 +100,7 @@ def parse_ground_truth_rows(rows: list[tuple[Any, ...]], source: str = "") -> Gr
     def cell(row: tuple[Any, ...], index: int | None) -> Any:
         return row[index] if index is not None and index < len(row) else None
 
-    papers: dict[str, list[MaterialRow]] = {}
+    documents: dict[str, DocumentGroundTruth] = {}
     current: str | None = None
     orphans: list[int] = []
     for row_number, row in enumerate(rows[1:], start=2):
@@ -157,9 +109,8 @@ def parse_ground_truth_rows(rows: list[tuple[Any, ...]], source: str = "") -> Gr
         raw_doi = _text(cell(row, header[DOI_COLUMN]))
         if raw_doi:
             current = normalize_doi(raw_doi)
-            papers.setdefault(current, [])
+            documents.setdefault(current, DocumentGroundTruth(covered_properties=covered))
         material_row = MaterialRow(
-            row_number=row_number,
             material=_text(cell(row, header[MATERIAL_COLUMN])),
             economic_viability=_text(cell(row, economic_column)),
         )
@@ -172,14 +123,21 @@ def parse_ground_truth_rows(rows: list[tuple[Any, ...]], source: str = "") -> Gr
         if current is None:
             orphans.append(row_number)
             continue
-        papers[current].append(material_row)
+        documents[current].materials.append(material_row)
 
-    return GroundTruth(
-        source=source, papers=papers, covered_properties=covered, orphan_rows=orphans
+    return WorkbookContent(
+        ground_truth=GroundTruth(source=source, documents=documents),
+        covered_properties=covered,
+        orphan_rows=orphans,
     )
 
 
-def load_ground_truth(path: str | Path, sheet: str | None = None) -> GroundTruth:
+def parse_ground_truth_rows(rows: list[tuple[Any, ...]], source: str = "") -> GroundTruth:
+    """Build the Ground Truth from spreadsheet rows; the first row is the header."""
+    return _read_rows(rows, source).ground_truth
+
+
+def read_workbook(path: str | Path, sheet: str | None = None) -> WorkbookContent:
     from openpyxl import load_workbook
 
     path = Path(path)
@@ -189,4 +147,8 @@ def load_ground_truth(path: str | Path, sheet: str | None = None) -> GroundTruth
         rows = [tuple(row) for row in worksheet.iter_rows(values_only=True)]
     finally:
         workbook.close()
-    return parse_ground_truth_rows(rows, source=str(path))
+    return _read_rows(rows, source=str(path))
+
+
+def load_ground_truth(path: str | Path, sheet: str | None = None) -> GroundTruth:
+    return read_workbook(path, sheet).ground_truth

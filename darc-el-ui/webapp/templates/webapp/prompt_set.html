@@ -253,7 +253,7 @@
     <div class="finding-value">
         <strong>Finding: {% if trial_result.finding.reported %}<span class="status-badge status-ok">reported</span>{% else %}<span class="status-badge status-warn">not reported</span>{% endif %}</strong>
         {% if trial_result.expected %}
-        <span class="muted">Ground Truth: {% if not trial_result.expected.known %}no column for this Property{% elif trial_result.expected.reported %}reported{% else %}not reported{% endif %}{% for quantity, numbers in trial_result.expected.values.items %} · {{ quantity }} {{ numbers|join:", " }}{% endfor %}</span>
+        <span class="muted">Ground Truth: {% if not trial_result.expected.known %}this Property was not assessed for this Document{% elif trial_result.expected.reported %}reported{% else %}not reported{% endif %}{% for quantity, numbers in trial_result.expected.values.items %} · {{ quantity }} {{ numbers|join:", " }}{% endfor %}</span>
         {% else %}
         <span class="muted">Not in the Ground Truth.</span>
         {% endif %}

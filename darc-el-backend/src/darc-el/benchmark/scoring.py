@@ -12,7 +12,8 @@ that any of the runs used, the same for all runs so that their scores stay compa
   Truth values per Document and quantity;
 - the share of evidence quotes not found verbatim in the text (unverified rate).
 A Document x Property without a Finding in the run (it failed) counts as missing,
-not as "not reported". A Property without a Ground Truth column only gets a found rate.
+not as "not reported". The Ground Truth says per Document which Properties were assessed. A
+Document for which the Property was not counts only for the found rate and the unverified rate.
 A run with no scored Documents gets no rows; when none of the runs has any, there is nothing
 to benchmark (`NoGroundTruthInScope`).
 """
@@ -72,7 +73,10 @@ class DocumentScore(RecordedParameters, _ScoredRun):
     figure_documents: int = Field(
         default=0, description="The run's Documents whose text held values read from figures."
     )
-    status: str = Field(description="scored, missing (no Finding in the run) or no_ground_truth")
+    status: str = Field(
+        description="scored, missing (no Finding in the run) or no_ground_truth (the Property was "
+        "not assessed for the Document)"
+    )
     expected_reported: bool | None = None
     found_reported: bool | None = None
     expected_values: int = 0
@@ -97,7 +101,9 @@ class BenchmarkRow(RecordedParameters, _ScoredRun):
     )
     prompt_version: str
     property: Property
-    ground_truth: bool = Field(description="The Ground Truth has a column for the Property.")
+    ground_truth: bool = Field(
+        description="The Property was assessed for at least one of the scored Documents."
+    )
     documents: int
     missing: int
     tp: int = 0
@@ -190,6 +196,7 @@ def summarize(
     run: AnalysisRun, prop: Property, scores: list[DocumentScore], known: bool
 ) -> BenchmarkRow:
     present = [s for s in scores if s.status != "missing"]
+    compared = [s for s in present if s.status == "scored"]
     row = BenchmarkRow(
         run_id=run.id,
         method=run.method.value,
@@ -206,28 +213,27 @@ def summarize(
         missing=len(scores) - len(present),
     )
     row.found_rate = _ratio(sum(1 for s in present if s.found_reported), len(present))
-    if known:
-        for s in present:
-            if s.found_reported and s.expected_reported:
-                row.tp += 1
-            elif s.found_reported:
-                row.fp += 1
-            elif s.expected_reported:
-                row.fn += 1
-            else:
-                row.tn += 1
-        row.precision = _ratio(row.tp, row.tp + row.fp)
-        row.recall = _ratio(row.tp, row.tp + row.fn)
-        if row.precision is not None and row.recall is not None and row.precision + row.recall:
-            row.f1 = round(2 * row.precision * row.recall / (row.precision + row.recall), 4)
-        row.accuracy = _ratio(row.tp + row.tn, len(present))
-    if known and prop in VALUE_SCORED_PROPERTIES:
-        row.values_found = sum(s.found_values for s in present)
-        row.values_unscorable = sum(s.found_unscorable for s in present)
-        row.values_matched = sum(s.found_matched for s in present)
+    for s in compared:
+        if s.found_reported and s.expected_reported:
+            row.tp += 1
+        elif s.found_reported:
+            row.fp += 1
+        elif s.expected_reported:
+            row.fn += 1
+        else:
+            row.tn += 1
+    row.precision = _ratio(row.tp, row.tp + row.fp)
+    row.recall = _ratio(row.tp, row.tp + row.fn)
+    if row.precision is not None and row.recall is not None and row.precision + row.recall:
+        row.f1 = round(2 * row.precision * row.recall / (row.precision + row.recall), 4)
+    row.accuracy = _ratio(row.tp + row.tn, len(compared))
+    if prop in VALUE_SCORED_PROPERTIES:
+        row.values_found = sum(s.found_values for s in compared)
+        row.values_unscorable = sum(s.found_unscorable for s in compared)
+        row.values_matched = sum(s.found_matched for s in compared)
         row.value_precision = _ratio(row.values_matched, row.values_found - row.values_unscorable)
-        row.values_expected = sum(s.expected_values for s in present)
-        row.values_expected_found = sum(s.expected_matched for s in present)
+        row.values_expected = sum(s.expected_values for s in compared)
+        row.values_expected_found = sum(s.expected_matched for s in compared)
         row.value_recall = _ratio(row.values_expected_found, row.values_expected)
     row.evidence = sum(s.evidence for s in present)
     row.evidence_unverified = sum(s.evidence_unverified for s in present)
@@ -271,23 +277,16 @@ class BenchmarkService:
         in_scope = False
         for run in runs:
             findings = {(f.doi, f.property): f for f in self.store.run_findings(run.id)}
-            scored = [
-                doi for doi in run.dois if doi in self.ground_truth.papers and doi not in excluded
-            ]
+            scored = [doi for doi in run.dois if doi in self.ground_truth and doi not in excluded]
             if not scored:
                 continue
             in_scope = True
             for prop in run.properties:
-                known = prop in self.ground_truth.covered_properties
+                expected = [self.ground_truth.expected(doi, prop) for doi in scored]
+                known = any(e.known for e in expected)
                 scores = [
-                    score_document(
-                        run,
-                        prop,
-                        doi,
-                        self.ground_truth.expected(doi, prop),
-                        findings.get((doi, prop)),
-                    )
-                    for doi in scored
+                    score_document(run, prop, doi, e, findings.get((doi, prop)))
+                    for doi, e in zip(scored, expected, strict=True)
                 ]
                 documents.extend(scores)
                 rows.append(summarize(run, prop, scores, known))

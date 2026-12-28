@@ -2195,6 +2195,16 @@ class PromptsPageTest(SimpleTestCase):
         self.assertNotIn("version", sent)
         self.assertEqual((sent["rendition"], sent["method"]), ("pypdf", "retrieval"))
 
+    def test_trial_says_when_the_property_was_not_assessed_for_the_document(self):
+        expected = {**self.TRIAL_RESULT["expected"], "known": False, "reported": None, "values": {}}
+        result = {**self.TRIAL_RESULT, "expected": expected}
+        self.backend({("POST", "/analysis/trial"): (200, result)})
+        response = self.client.post(
+            reverse("prompt_set_trial", args=["stability"]),
+            {"doi": "10.1/a", "version": "", "rendition": "ocr", "method": "prompted"},
+        )
+        self.assertContains(response, "not assessed for this Document")
+
     def test_failed_trial_shows_why(self):
         self.backend({("POST", "/analysis/trial"): NEO4J_DOWN})
         response = self.client.post(

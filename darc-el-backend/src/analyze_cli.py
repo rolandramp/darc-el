@@ -476,7 +476,7 @@ def cmd_documents(args: argparse.Namespace, workspace) -> int:
             ("yes" if doi in available[r] else "-").ljust(widths[r]) for r in Rendition
         )
         if truth:
-            line += str(len(truth.papers[doi]))
+            line += str(len(truth.materials(doi)))
         print(line)
     return 0
 

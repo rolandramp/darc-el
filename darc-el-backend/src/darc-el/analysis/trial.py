@@ -136,7 +136,7 @@ class PromptTrialService:
         )
 
     def _expected(self, doi: str, prop: Property) -> ExpectedFinding | None:
-        if self.ground_truth is None or doi not in self.ground_truth.papers:
+        if self.ground_truth is None or doi not in self.ground_truth:
             return None
         return self.ground_truth.expected(doi, prop)
 
@@ -195,7 +195,7 @@ def format_trial(result: PromptTrialResult) -> str:
     if expected is None:
         lines.append("EXPECTED  (not in the Ground Truth)")
     elif not expected.known:
-        lines.append("EXPECTED  (the Ground Truth has no column for this Property)")
+        lines.append("EXPECTED  (this Property was not assessed for this Document)")
     else:
         lines.append(f"EXPECTED  reported={expected.reported}")
         for quantity, numbers in expected.values.items():

@@ -157,12 +157,12 @@ class PromptTrialServiceTest(TrialFixture):
             )
         self.assertEqual(self.client.calls, [])
 
-    def test_property_without_ground_truth_column(self):
+    def test_property_not_assessed_for_the_document(self):
         result = self.service().run(
             PromptTrialRequest(doi="10.1039/d3mh02090h", property=Property.ACTIVATION_ENERGY)
         )
         self.assertFalse(result.expected.known)
-        self.assertIn("no column", format_trial(result))
+        self.assertIn("not assessed for this Document", format_trial(result))
 
     def test_retrieval_not_available_yet(self):
         with self.assertRaises(ValueError):
@@ -369,6 +369,8 @@ class AnalyzeCliTest(TrialFixture):
         ]
         self.assertTrue(rows[1].startswith("10.1039/d3mh02090h"))
         self.assertIn("yes", rows[1])
+        self.assertTrue(rows[0].endswith("materials"))
+        self.assertEqual(rows[1].split()[-1], "2")
 
 
 if __name__ == "__main__":

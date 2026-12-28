@@ -54,11 +54,22 @@ class ParseGroundTruthTest(unittest.TestCase):
 
     def test_rows_belong_to_the_doi_above(self):
         self.assertEqual(self.truth.dois(), ["10.1039/d3mh02090h", "10.1016/j.checat.2022.09.019"])
-        materials = [r.material for r in self.truth.papers["10.1039/d3mh02090h"]]
+        materials = [r.material for r in self.truth.materials("10.1039/d3mh02090h")]
         self.assertEqual(materials, ["A", "B", "NIF"])
         self.assertEqual(
-            [r.material for r in self.truth.papers["10.1016/j.checat.2022.09.019"]], ["C", "D"]
+            [r.material for r in self.truth.materials("10.1016/j.checat.2022.09.019")],
+            ["C", "D"],
         )
+
+    def test_a_document_is_found_by_any_spelling_of_its_doi(self):
+        for doi in ("10.1039/d3mh02090h", "https://doi.org/10.1039/D3MH02090H"):
+            with self.subTest(doi):
+                self.assertIn(doi, self.truth)
+                self.assertEqual(len(self.truth.materials(doi)), 3)
+        self.assertNotIn("10.1000/other", self.truth)
+
+    def test_text_that_is_no_doi_is_not_in_it(self):
+        self.assertFalse("supplement-1" in self.truth)
 
     def test_values_collected_over_all_materials(self):
         expected = self.truth.expected("10.1039/D3MH02090H", Property.OVERPOTENTIAL)
@@ -84,7 +95,7 @@ class ParseGroundTruthTest(unittest.TestCase):
         self.assertTrue(expected.reported)
         self.assertEqual(expected.values, {})
         self.assertEqual(
-            self.truth.papers["10.1016/j.checat.2022.09.019"][1].unparsed,
+            self.truth.materials("10.1016/j.checat.2022.09.019")[1].unparsed,
             {Quantity.OVERPOTENTIAL_MV: "~300"},
         )
 
@@ -109,10 +120,9 @@ class ParseGroundTruthTest(unittest.TestCase):
         truth = parse_ground_truth_rows([HEADER, row("10.1000/a", "A", ev="Ni-based, cheap")])
         self.assertTrue(truth.expected("10.1000/a", Property.ECONOMIC_VIABILITY).reported)
 
-    def test_rows_above_first_doi_are_orphans(self):
+    def test_rows_above_first_doi_are_left_out(self):
         truth = parse_ground_truth_rows([HEADER, row(None, "X", eta=1), row("10.1000/a", "A")])
-        self.assertEqual(truth.orphan_rows, [2])
-        self.assertEqual(len(truth.papers["10.1000/a"]), 1)
+        self.assertEqual([r.material for r in truth.materials("10.1000/a")], ["A"])
 
     def test_missing_required_column_fails(self):
         with self.assertRaises(ValueError):
@@ -176,6 +186,21 @@ class GroundTruthFileTest(GroundTruthFileFixture):
         self.assertEqual(status.unparsed_cell_count, 1)
         self.assertIn(Property.OVERPOTENTIAL, status.covered_properties)
         self.assertIsNone(status.previous)
+
+    def test_status_names_the_rows_above_the_first_doi_and_leaves_them_out(self):
+        rows = [HEADER, row(None, "X", eta="~1"), row("10.1000/a", "A")]
+        status = self.store.replace("a.xlsx", workbook_bytes(rows))
+        self.assertEqual(status.orphan_rows, [2])
+        self.assertEqual((status.paper_count, status.row_count), (1, 1))
+        self.assertEqual(status.unparsed_cell_count, 0)
+
+    def test_status_names_the_properties_with_a_column_also_without_documents(self):
+        status = self.store.replace("a.xlsx", workbook_bytes([HEADER]))
+        self.assertEqual(status.paper_count, 0)
+        self.assertEqual(
+            status.covered_properties,
+            [Property.ECONOMIC_VIABILITY, Property.OVERPOTENTIAL, Property.STABILITY],
+        )
 
     def test_replacing_keeps_the_previous_version(self):
         self.store.replace("a.xlsx", workbook_bytes())

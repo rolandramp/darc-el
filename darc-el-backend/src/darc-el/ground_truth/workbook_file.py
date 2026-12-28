@@ -15,7 +15,7 @@ from infra.errors import NotFound
 from pydantic import BaseModel, Field
 from vocabulary import Property
 
-from .workbook import load_ground_truth
+from .workbook import load_ground_truth, read_workbook
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -76,15 +76,16 @@ class GroundTruthFile:
         if not status.present:
             return status
         try:
-            truth = load_ground_truth(self.path)
+            content = read_workbook(self.path)
         except Exception as exc:  # report it; the Documents page must still load
             status.error = str(exc) or type(exc).__name__
             return status
-        rows = [row for material_rows in truth.papers.values() for row in material_rows]
-        status.paper_count = len(truth.papers)
+        truth = content.ground_truth
+        rows = [row for doi in truth.dois() for row in truth.materials(doi)]
+        status.paper_count = len(truth.dois())
         status.row_count = len(rows)
-        status.covered_properties = sorted(truth.covered_properties, key=lambda p: p.value)
-        status.orphan_rows = truth.orphan_rows
+        status.covered_properties = sorted(content.covered_properties, key=lambda p: p.value)
+        status.orphan_rows = content.orphan_rows
         status.unparsed_cell_count = sum(len(row.unparsed) for row in rows)
         return status
 
