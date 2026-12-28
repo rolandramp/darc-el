@@ -292,15 +292,19 @@ time and memory: a 234 MB stream of 58M tokens takes about two minutes to read.
 
 Inside Docker the backend connects to `bolt://darc-el-neo4j-kg:7687`, with the credentials
 in `NEO4J_USER` and `NEO4J_PASS`. Neo4j holds the Rendition Chunks, the Indexing outcome
-per Rendition and Chunk set, the Property Findings, the Analysis Runs and the Prompt Set Versions. The PDFs, the Markdown
-Renditions and the Ground Truth live in files. A `Document` node is created when it is first
-indexed or analysed.
+per Rendition and Chunk set, the Property Findings, the Analysis Runs, the Prompt Set Versions and
+the Ground Truth. The PDFs and the Markdown Renditions live in files. A `Document` node is created
+when it is first indexed or analysed, or when Ground Truth is imported for it.
+
+The Ground Truth store is not connected yet: the server and the CLI still read the workbook (see
+[Managing the Ground Truth](#inputs)), and nothing writes `GroundTruth` nodes.
 
 ```mermaid
 erDiagram
     Document ||--o{ DocumentChunk : HAS_CHUNK
     Document ||--o{ RenditionIndex : HAS_INDEX
     Document ||--o{ PropertyFinding : HAS_FINDING
+    Document ||--o| GroundTruth : HAS_GROUND_TRUTH
     AnalysisRun }o--o{ PropertyFinding : INCLUDES
     AnalysisRun }o--o{ PromptSetVersion : USED_PROMPT
     PromptSet ||--|{ PromptSetVersion : HAS_VERSION
@@ -358,6 +362,13 @@ erDiagram
         string prompt_numbers_json
         string outcomes_json
     }
+    GroundTruth {
+        string doi UK
+        list covered_properties
+        string rows_json
+        string source_file
+        string imported_at
+    }
     PromptSet {
         string property UK
     }
@@ -377,6 +388,7 @@ The diagram shows the main properties; [Properties](#properties) lists all of th
 (:Document {doi})-[:HAS_CHUNK]->(:DocumentChunk {rendition, chunk_set, index, page})
 (:Document {doi})-[:HAS_INDEX]->(:RenditionIndex {rendition, chunk_set})
 (:Document {doi})-[:HAS_FINDING]->(:PropertyFinding {key})<-[:INCLUDES]-(:AnalysisRun {id})
+(:Document {doi})-[:HAS_GROUND_TRUTH]->(:GroundTruth {doi})
 (:PromptSet {property})-[:HAS_VERSION]->(:PromptSetVersion {property, number})
 (:AnalysisRun {id})-[:USED_PROMPT {property}]->(:PromptSetVersion {property, number})
 ```
@@ -401,6 +413,7 @@ runs reuse stored Findings (see [Analysis Runs](#analysis-runs-the-benchmark-and
 | `document_doi` | `Document.doi` | unique |
 | `property_finding_key` | `PropertyFinding.key` | unique |
 | `analysis_run_id` | `AnalysisRun.id` | unique |
+| `ground_truth_doi` | `GroundTruth.doi` | unique |
 | `prompt_set_property` | `PromptSet.property` | unique |
 | `prompt_set_version_number` | `(PromptSetVersion.property, PromptSetVersion.number)` | unique |
 
@@ -419,9 +432,9 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | Property | Type | Meaning |
 | --- | --- | --- |
 | `doi` | string | The Document's DOI, lowercase (`10.1039/d3mh02090h`). Unique. |
-| `file_name` | string | Its PDF in the corpus folder (`10.1039_D3MH02090H.pdf`). Set on create. |
-| `source_type` | string | Always `pdf`. Set on create, but absent when the node was created by a failed Indexing. *Written, not read.* |
-| `updated_at` | datetime | When the node was created. *Written, not read.* |
+| `file_name` | string | Its PDF in the corpus folder (`10.1039_D3MH02090H.pdf`). Set on create, but absent when the node was created by a Ground Truth Import: such a Document may have no PDF. *Written, not read.* |
+| `source_type` | string | Always `pdf`. Set on create, but absent when the node was created by a failed Indexing or a Ground Truth Import. *Written, not read.* |
+| `updated_at` | datetime | When the node was created. Absent when a Ground Truth Import created it. *Written, not read.* |
 
 **`DocumentChunk`** (one piece of a Markdown Rendition, see [The two Analysis Methods](#the-two-analysis-methods))
 
@@ -503,6 +516,17 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | --- | --- | --- |
 | `property` | string | The Property, e.g. `stability`. Unique. |
 
+**`GroundTruth`** (the [Ground Truth](#inputs) of one Document; model: `StoredGroundTruth` in
+[`src/darc-el/ground_truth/store.py`](src/darc-el/ground_truth/store.py))
+
+| Property | Type | Meaning |
+| --- | --- | --- |
+| `doi` | string | The Document's DOI, repeated on the node. Unique. |
+| `covered_properties` | list of string | The Properties assessed for the Document. Only for these does a missing value mean "not reported". |
+| `rows_json` | string (JSON) | List of `MaterialRow`, in file order: material, values by quantity, entries that are not a number (`unparsed`), economic viability. |
+| `source_file` | string | Name of the file it was imported from. |
+| `imported_at` | string (ISO time) | When it was imported. |
+
 **`PromptSetVersion`** (immutable; model: `PromptSetVersion` in [`src/darc-el/analysis/prompt_sets.py`](src/darc-el/analysis/prompt_sets.py))
 
 | Property | Type | Meaning |
@@ -523,10 +547,18 @@ Properties marked *written, not read* are set by the backend, but no code reads 
   Finding's properties, and adds `INCLUDES` from the run. A run that **reuses** a stored
   Finding only adds `INCLUDES`.
 - **`DELETE /documents/{doi}`** deletes the Document's chunks and `RenditionIndex` nodes of every set, then
-  the `Document` node if it has no relationships left. A Document with Findings is kept, with
-  its Findings.
+  the `Document` node if it has no relationships left. A Document with Findings or Ground Truth is
+  kept, with both.
 - **`DELETE /analysis/runs/{id}`** deletes the run and the Findings that no other run
   includes. It then deletes those Findings' Documents if they have no relationships left.
+- **Importing Ground Truth** locks the `Document` nodes of the file in DOI order (creating missing
+  ones), compares the file with what is stored and writes, in one transaction. A new Document is
+  added. One stored with the same Properties and the same rows, in any order, is skipped and keeps
+  its file name and date. One stored with other content is a conflict: it stays as it is, unless the
+  import was told to replace such Documents. Documents that the file does not hold stay.
+- **Deleting Ground Truth**, of one Document or all, then deletes the `Document` nodes that have no
+  relationships left. Indexing, storing a Finding and importing Ground Truth lock the `Document` node
+  before they use it (`lock_document`), so one that is being deleted at that moment is created again.
 - **Saving a Prompt Set** (save, upload, restore) locks the Property's `PromptSet`, reads the
   latest number and creates the next `PromptSetVersion` in one transaction. Text equal to the
   latest version creates nothing. Versions are never changed or deleted.
@@ -1308,13 +1340,13 @@ and `expected_matched`, `found_values`, `found_matched` and `found_unscorable`, 
 | Module (`src/darc-el/`) | Role |
 | --- | --- |
 | `vocabulary/` | The shared enums: Property, Analysis Method, Rendition, Quantity |
-| `infra/` | Technical modules: LLM registry, Background Operation runner, base errors, atomic file writes, DOI, version, `/health` and `/llm/status` |
+| `infra/` | Technical modules: LLM registry, Background Operation runner, base errors, atomic file writes, DOI, the current time, version, `/health` and `/llm/status` |
 | `workspace.py` | Builds and wires everything for the server and both CLIs |
 | `corpus/` | Corpus: the Documents, upload, the Document list and delete, reading Markdown Renditions (pages, back matter, fingerprints), their folders, and the `/documents` and `/upload` routes |
 | `text_extraction/` | Text Extraction: pypdf, OCR and reading figures, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation, and the `/extract` and `/ocr` routes |
 | `indexing/` | Indexing: Chunk cutting, the embedding model, the indexer, the chunk store (Neo4j and in memory), its Background Operation and `/renditions/index` routes |
 | `analysis/` | Analysis: the models (answers, Findings, runs, Finding keys), Prompt Sets (checking, fingerprints, the versioned repository in Neo4j and in memory, seeding), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, the retrieval check, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |
-| `ground_truth/` | Ground Truth: the expected values and the assessed Properties per Document, reading `.xlsx` and `.csv` files, the workbook file and its previous version (replace, restore, delete), and the `/ground-truth` routes |
+| `ground_truth/` | Ground Truth: the expected values and the assessed Properties per Document, reading `.xlsx` and `.csv` files, the store and its import rules (Neo4j and in memory), the workbook file and its previous version (replace, restore, delete), and the `/ground-truth` routes |
 | `benchmark/` | Benchmark: scoring Findings against the Ground Truth, the summaries, the CSV and text output, and the `/benchmark` route |
 | `corpus_analysis/` | Corpus Analysis: the Reporting Matrix, readiness, export, and the `/corpus` and `/corpus/export` routes |
 | `pipeline/` | Pipeline: the stage order from Text Extraction to the Benchmark, cancelling between stages, the stage reports, its Background Operation and the `/pipeline` routes |
@@ -1350,7 +1382,7 @@ ahead of the editable install, which points at the main checkout:
 `"<main checkout>/darc-el-backend/.venv/Scripts/python" -m pytest -q`. The repo path contains a
 space: quote every path.
 
-**Neo4j tests.** The Analysis store, chunk store, Prompt Set repository and prompts CLI tests also run against Neo4j when
+**Neo4j tests.** The Analysis store, chunk store, Ground Truth store, Prompt Set repository and prompts CLI tests also run against Neo4j when
 `NEO4J_TEST_URI` (with `NEO4J_TEST_USER`, `NEO4J_TEST_PASS`) names a **throwaway** database; they
 wipe it. Otherwise they are skipped. Never point them at the live `darc-el-neo4j-kg`. The
 throwaway one comes from `compose.test.yml` (compose project `darc-el-test`, own volumes, host

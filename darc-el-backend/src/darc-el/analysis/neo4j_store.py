@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from infra.neo4j import Neo4jConnection
+from infra.neo4j import Neo4jStore, lock_document
 
 from .models import RECORDED_PARAMETERS, AnalysisRun, StoredFinding
 
@@ -129,26 +129,7 @@ def _used_prompts(run: AnalysisRun) -> list[dict[str, Any]]:
     ]
 
 
-class Neo4jAnalysisStore:
-    def __init__(self, connection: Neo4jConnection) -> None:
-        self.connection = connection
-        self._driver = None
-        self._schema_ready = False
-
-    def close(self) -> None:
-        if self._driver is not None:
-            self._driver.close()
-            self._driver = None
-
-    def _session(self):
-        if self._driver is None:
-            self._driver = self.connection.create_driver()
-        session = self._driver.session()
-        if not self._schema_ready:
-            self.connection.ensure_schema(session)
-            self._schema_ready = True
-        return session
-
+class Neo4jAnalysisStore(Neo4jStore):
     def save_run(self, run: AnalysisRun) -> None:
         with self._session() as session:
             session.execute_write(
@@ -167,27 +148,29 @@ class Neo4jAnalysisStore:
         return node_to_finding(record["f"]) if record else None
 
     def save_finding(self, run_id: str, finding: StoredFinding) -> None:
+        def write(tx: Any) -> None:
+            lock_document(tx, finding.doi)
+            tx.run(
+                """
+                MERGE (d:Document {doi: $doi})
+                ON CREATE SET d.file_name = $file_name,
+                              d.source_type = 'pdf',
+                              d.updated_at = datetime()
+                MERGE (f:PropertyFinding {key: $node.key})
+                SET f = $node
+                MERGE (d)-[:HAS_FINDING]->(f)
+                WITH f
+                MATCH (r:AnalysisRun {id: $run_id})
+                MERGE (r)-[:INCLUDES]->(f)
+                """,
+                node=finding_to_node(finding),
+                doi=finding.doi,
+                file_name=finding.file_name or pdf_file_name(finding.doi),
+                run_id=run_id,
+            ).consume()
+
         with self._session() as session:
-            session.execute_write(
-                lambda tx: tx.run(
-                    """
-                    MERGE (d:Document {doi: $doi})
-                    ON CREATE SET d.file_name = $file_name,
-                                  d.source_type = 'pdf',
-                                  d.updated_at = datetime()
-                    MERGE (f:PropertyFinding {key: $node.key})
-                    SET f = $node
-                    MERGE (d)-[:HAS_FINDING]->(f)
-                    WITH f
-                    MATCH (r:AnalysisRun {id: $run_id})
-                    MERGE (r)-[:INCLUDES]->(f)
-                    """,
-                    node=finding_to_node(finding),
-                    doi=finding.doi,
-                    file_name=finding.file_name or pdf_file_name(finding.doi),
-                    run_id=run_id,
-                ).consume()
-            )
+            session.execute_write(write)
 
     def include_finding(self, run_id: str, key: str) -> None:
         with self._session() as session:

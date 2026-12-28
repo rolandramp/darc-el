@@ -4,10 +4,10 @@ within one Document."""
 from __future__ import annotations
 
 import math
-from datetime import datetime, timezone
 from typing import Any, Literal, Protocol
 
 from corpus import SourceText
+from infra.clock import utc_now
 from pydantic import BaseModel, Field
 from vocabulary import Rendition
 
@@ -181,7 +181,7 @@ class InMemoryChunkStore:
         self.records[key] = IndexRecord(
             status=status,
             chunk_count=chunk_count,
-            indexed_at=datetime.now(timezone.utc).isoformat() if status == "indexed" else None,
+            indexed_at=utc_now() if status == "indexed" else None,
             source_hash=source_hash,
             error=error,
             chunk_version=chunk_set.version.name,

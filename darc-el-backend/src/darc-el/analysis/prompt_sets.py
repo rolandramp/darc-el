@@ -6,10 +6,10 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Iterable, Mapping
-from datetime import datetime, timezone
 from typing import Any, Protocol
 
 import yaml
+from infra.clock import utc_now
 from infra.doi import normalize_doi
 from infra.errors import Conflict, NotFound
 from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
@@ -361,7 +361,7 @@ def new_version(
         property=prop,
         number=number,
         text=text,
-        created_at=datetime.now(timezone.utc).isoformat(),
+        created_at=utc_now(),
         note=note,
         prompt_set=prompt_set,
     )

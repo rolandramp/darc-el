@@ -21,10 +21,10 @@ to benchmark (`NoGroundTruthInScope`).
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime, timezone
 
 from analysis import AnalysisRun, AnalysisStore, RecordedParameters, StoredFinding
 from ground_truth import ExpectedFinding, GroundTruth
+from infra.clock import utc_now
 from pydantic import BaseModel, Field
 from vocabulary import Property, Quantity
 
@@ -293,7 +293,7 @@ class BenchmarkService:
         if not in_scope:
             raise NoGroundTruthInScope()
         return BenchmarkReport(
-            created_at=datetime.now(timezone.utc).isoformat(),
+            created_at=utc_now(),
             ground_truth=self.ground_truth.source,
             tolerance=VALUE_TOLERANCE,
             excluded_dois=sorted(excluded),

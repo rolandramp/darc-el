@@ -15,12 +15,12 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
-from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from analysis import AnalysisRun, FindingOutcome
 from indexing import IndexOutcome
 from infra.background_operations import Launch, OperationInterface
+from infra.clock import utc_now
 from infra.errors import upstream
 from text_extraction import FileOutcome
 
@@ -38,9 +38,7 @@ class PipelineWorkspace(Protocol):
 
 
 def new_report() -> PipelineReport:
-    return PipelineReport(
-        id=uuid.uuid4().hex[:12], started_at=datetime.now(timezone.utc).isoformat()
-    )
+    return PipelineReport(id=uuid.uuid4().hex[:12], started_at=utc_now())
 
 
 def start(

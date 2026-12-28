@@ -7,12 +7,12 @@ setup wires to Text Extraction, so the Corpus imports no other slice.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import PlainTextResponse
 from infra.background_operations import OperationBusy
+from infra.clock import utc_now
 from infra.errors import DOMAIN_ERRORS, NotFound
 from vocabulary import Rendition
 
@@ -31,10 +31,6 @@ def default_upload_status() -> dict[str, object | None]:
         "item_count": None,
         "message": "No uploads have been requested yet.",
     }
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _set_upload_status(request: Request, **updates: object | None) -> None:
@@ -153,7 +149,7 @@ async def upload_documents(
     _set_upload_status(
         request,
         state="running",
-        updated_at=_now_iso(),
+        updated_at=utc_now(),
         item_count=len(files),
         message="Upload in progress.",
     )
@@ -195,7 +191,7 @@ async def upload_documents(
     else:
         state, message = "completed", f"Stored {len(stored)} file(s)."
     _set_upload_status(
-        request, state=state, updated_at=_now_iso(), item_count=len(stored), message=message
+        request, state=state, updated_at=utc_now(), item_count=len(stored), message=message
     )
     return {
         "status": state,

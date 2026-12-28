@@ -14,13 +14,11 @@ Property has no version. An import does not count as such a call.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from infra.errors import ServiceUnavailable, Unavailable
-from infra.neo4j import Neo4jConnection
+from infra.neo4j import Neo4jConnection, Neo4jStore, reachable
 from vocabulary import Property
 
 from .history_zip import read_seed
@@ -111,7 +109,7 @@ SET v = node
 """
 
 
-class Neo4jPromptSetRepository:
+class Neo4jPromptSetRepository(Neo4jStore):
     """The PromptSetRepository on Neo4j. Neo4j out of reach → ServiceUnavailable (503), any
     other Neo4j failure → Unavailable (502).
 
@@ -119,48 +117,13 @@ class Neo4jPromptSetRepository:
     """
 
     def __init__(self, connection: Neo4jConnection, seed_zip: str | Path | None = SEED_ZIP) -> None:
-        self.connection = connection
+        super().__init__(connection)
         self.seed_zip = None if seed_zip is None else Path(seed_zip)
-        self._driver = None
-        self._schema_ready = False
-
-    def close(self) -> None:
-        if self._driver is not None:
-            self._driver.close()
-            self._driver = None
-
-    def _session(self):
-        if self._driver is None:
-            self._driver = self.connection.create_driver()
-        session = self._driver.session()
-        if not self._schema_ready:
-            try:
-                self.connection.ensure_schema(session)
-            except BaseException:
-                session.close()
-                raise
-            self._schema_ready = True
-        return session
-
-    @contextmanager
-    def _reachable(self) -> Iterator[None]:
-        """Neo4j out of reach → ServiceUnavailable (503); any other failure of the driver or
-        the database → Unavailable (502). The block's own errors (an invalid text, a
-        conflict) pass through."""
-        from neo4j.exceptions import DatabaseUnavailable, DriverError, Neo4jError, SessionExpired
-        from neo4j.exceptions import ServiceUnavailable as Neo4jUnavailable
-
-        try:
-            yield
-        except (Neo4jUnavailable, SessionExpired, DatabaseUnavailable) as exc:
-            raise ServiceUnavailable(f"Neo4j cannot be reached: {exc}") from exc
-        except (DriverError, Neo4jError) as exc:
-            raise Unavailable(f"Neo4j failed: {exc}") from exc
 
     def _read(self, query: str, *, seed: bool = True, **params: Any) -> list[dict[str, Any]]:
         if seed:
             self.ensure_seeded()
-        with self._reachable(), self._session() as session:
+        with reachable(), self._session() as session:
             return session.execute_read(lambda tx: tx.run(query, **params).data())
 
     def ensure_seeded(self) -> None:
@@ -171,7 +134,7 @@ class Neo4jPromptSetRepository:
         key = (self.connection.uri, str(self.seed_zip.resolve()))
         if key in _seeded:
             return
-        with self._reachable(), self._session() as session:
+        with reachable(), self._session() as session:
             rows = session.execute_read(
                 lambda tx: tx.run(
                     "MATCH (s:PromptSet)-[:HAS_VERSION]->(:PromptSetVersion) "
@@ -259,7 +222,7 @@ class Neo4jPromptSetRepository:
         def write(tx: Any) -> SaveResult:
             return _write_version(tx, prop, text, prompt_set, note, base_version)
 
-        with self._reachable(), self._session() as session:
+        with reachable(), self._session() as session:
             return session.execute_write(write)
 
     def import_versions(self, versions: Iterable[PromptSetVersion]) -> list[ImportResult]:
@@ -281,7 +244,7 @@ class Neo4jPromptSetRepository:
                 tx.run(_CREATE_VERSION, node=version_to_node(version)).consume()
             return results
 
-        with self._reachable(), self._session() as session:
+        with reachable(), self._session() as session:
             return session.execute_write(write)
 
 

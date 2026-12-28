@@ -17,18 +17,15 @@ import threading
 import uuid
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from typing import Any, Protocol, TextIO, TypeVar
 
 from infra.errors import Conflict
 
+from .clock import utc_now
+
 RECENT_OUTCOME_LIMIT = 20
 
 logger = logging.getLogger(__name__)
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _new_id() -> str:
@@ -100,7 +97,7 @@ class Operation:
         self.id = operation_id
 
     def update(self, **fields: Any) -> None:
-        self._status.update(fields, updated_at=_now_iso())
+        self._status.update(fields, updated_at=utc_now())
 
     def progress(
         self, outcome: dict[str, Any], *, done: int, total: int | None, current: str
@@ -218,8 +215,8 @@ class Slot:
         status.update(
             operation_id=operation_id,
             state="running",
-            started_at=_now_iso(),
-            updated_at=_now_iso(),
+            started_at=utc_now(),
+            updated_at=utc_now(),
             finished_at=None,
             current=None,
         )
@@ -235,7 +232,7 @@ class Slot:
             except Exception as exc:
                 final = {"state": "failed", "message": f"{kind.label} failed: {exc}"}
             # One update, so a poll never sees a finished state without finished_at.
-            status.update(final, finished_at=_now_iso(), updated_at=_now_iso(), current=None)
+            status.update(final, finished_at=utc_now(), updated_at=utc_now(), current=None)
             for close in closers:
                 try:
                     close()

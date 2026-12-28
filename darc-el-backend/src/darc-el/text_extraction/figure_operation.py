@@ -8,11 +8,11 @@ One made from an earlier OCR is made again; where images failed, only those are 
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from corpus import RenditionStore, document_pdfs
 from infra.background_operations import Launch, OperationInterface
+from infra.clock import utc_now
 from infra.doi import normalize_doi
 from pydantic import BaseModel, Field
 from vocabulary import Rendition
@@ -22,10 +22,6 @@ from .models import BatchExtractionReport, ExtractionMethod, FigureCounts, FileO
 from .operation import ExtractionWorkspace
 
 FIGURES_KIND = "figures"
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 class FigureReadingRequest(BaseModel):
@@ -62,7 +58,7 @@ def start_figures(request: FigureReadingRequest) -> Callable[[FigureWorkspace], 
         def work(operation: OperationInterface) -> dict[str, Any]:
             outcomes: list[FileOutcome] = []
             aborted_reason: str | None = None
-            started_at = _now_iso()
+            started_at = utc_now()
 
             def stop_if_cancelled() -> None:
                 if operation.cancelled():
@@ -109,7 +105,7 @@ def start_figures(request: FigureReadingRequest) -> Callable[[FigureWorkspace], 
                 source_dir=str(workspace.source_root),
                 output_dir=str(extracted_root),
                 started_at=started_at,
-                finished_at=_now_iso(),
+                finished_at=utc_now(),
                 total=len(dois),
                 outcomes=outcomes,
             )

@@ -6,7 +6,6 @@ import re
 import time
 from collections.abc import Callable, Mapping
 from contextlib import AbstractContextManager
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +19,7 @@ from corpus import (
     with_frontmatter,
 )
 from infra import tracing
+from infra.clock import utc_now
 from infra.doi import doi_from_file_stem
 from infra.files import write_atomically
 from pydantic import BaseModel, ConfigDict, Field
@@ -41,10 +41,6 @@ ProgressCallback = Callable[[FileOutcome, int, int], None]
 BeforeFigure = Callable[[int, int], None]
 
 _BLANK_RUNS = re.compile(r"\n{3,}")
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _clean_text(text: str) -> str:
@@ -122,7 +118,7 @@ class MarkdownExtractionService(BaseModel):
             "method": method.value,
             **meta,
             "text_version": TEXT_VERSION,
-            "extracted_at": _now_iso(),
+            "extracted_at": utc_now(),
         }
         lines = ["---"]
         lines.extend(f"{key}: {_yaml_value(value)}" for key, value in frontmatter.items())
@@ -309,7 +305,7 @@ class MarkdownExtractionService(BaseModel):
         report = BatchExtractionReport(
             source_dir=str(pdfs[0].parent) if pdfs else "",
             output_dir=str(output_dir),
-            started_at=_now_iso(),
+            started_at=utc_now(),
             total=sum(len(files) for _, files in batches),
         )
 
@@ -337,7 +333,7 @@ class MarkdownExtractionService(BaseModel):
         except StopExtraction:
             pass
 
-        report.finished_at = _now_iso()
+        report.finished_at = utc_now()
         return report
 
     def _batches(
