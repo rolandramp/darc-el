@@ -16,7 +16,7 @@ from typing import Any
 
 from infra.clock import utc_now
 from infra.doi import normalize_doi
-from infra.errors import NotFound
+from infra.errors import NotFound, Unavailable
 from infra.neo4j import Neo4jConnection, Neo4jStore, lock_document, reachable
 from vocabulary import Property
 
@@ -38,17 +38,25 @@ def stored_to_node(stored: StoredGroundTruth) -> dict[str, Any]:
 
 
 def node_to_stored(node: dict[str, Any]) -> StoredGroundTruth:
-    return StoredGroundTruth.model_validate(
-        {
-            "doi": node["doi"],
-            "ground_truth": {
-                "covered_properties": node["covered_properties"],
-                "materials": json.loads(node["rows_json"]),
-            },
-            "source_file": node["source_file"],
-            "imported_at": node["imported_at"],
-        }
-    )
+    """Unavailable, naming the DOI, for a node that something else than an import changed."""
+    try:
+        return StoredGroundTruth.model_validate(
+            {
+                "doi": node["doi"],
+                "ground_truth": {
+                    "covered_properties": node["covered_properties"],
+                    "materials": json.loads(node["rows_json"]),
+                },
+                "source_file": node["source_file"],
+                "imported_at": node["imported_at"],
+            }
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        doi = node.get("doi")
+        raise Unavailable(
+            f"The stored Ground Truth of {doi} is damaged: delete it (DELETE /ground-truth/{doi}) "
+            "and import its file again"
+        ) from exc
 
 
 _READ = """

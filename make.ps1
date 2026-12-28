@@ -15,6 +15,10 @@
         -Version / $env:VERSION       (release version, e.g. -Version 0.8.5)
         -PromptsZip / $env:PROMPTS_ZIP (default: config/prompts/prompt-sets.zip; a relative
                                        path starts at the repository root)
+        -GroundTruthFile / $env:GROUND_TRUTH_FILE (the file ground-truth-import reads; a
+                                       relative path starts at the repository root)
+        -GroundTruthReplace           (switch: ground-truth-import overwrites conflicting
+                                       Documents)
 
 .EXAMPLE
     .\make.ps1 up
@@ -26,6 +30,8 @@
     .\make.ps1 release -Version 0.8.5
 .EXAMPLE
     .\make.ps1 prompts-export -PromptsZip "D:\my backups\prompts.zip"
+.EXAMPLE
+    .\make.ps1 ground-truth-import -GroundTruthFile data/ground_truth/ground_truth.xlsx
 #>
 [CmdletBinding()]
 param(
@@ -36,7 +42,9 @@ param(
     [string]$UiService,
     [string]$Python,
     [string]$Version,
-    [string]$PromptsZip
+    [string]$PromptsZip,
+    [string]$GroundTruthFile,
+    [switch]$GroundTruthReplace
 )
 
 $ErrorActionPreference = 'Stop'
@@ -54,6 +62,7 @@ $UiService = Get-Setting $UiService 'UI_SERVICE' 'darc-el-ui'
 $Python    = Get-Setting $Python    'PYTHON'     'python'
 $Version   = Get-Setting $Version   'VERSION'    ''
 $PromptsZip = Get-Setting $PromptsZip 'PROMPTS_ZIP' ''
+$GroundTruthFile = Get-Setting $GroundTruthFile 'GROUND_TRUTH_FILE' ''
 
 $LangfuseServices = @('langfuse-web', 'langfuse-worker', 'langfuse-postgres',
     'langfuse-clickhouse', 'langfuse-redis', 'langfuse-minio')
@@ -84,6 +93,13 @@ function Invoke-Compose([string[]]$Arguments) {
 function Invoke-PromptsCommand([string]$Command) {
     $arguments = @('run', '--project', 'darc-el-backend', 'python', 'darc-el-backend/src/analyze_cli.py', $Command)
     if ($PromptsZip) { $arguments += @('--file', $PromptsZip) }
+    Invoke-Native 'uv' $arguments
+}
+
+function Invoke-GroundTruthImport {
+    $arguments = @('run', '--project', 'darc-el-backend', 'python', 'darc-el-backend/src/analyze_cli.py', 'ground-truth-import')
+    if ($GroundTruthFile) { $arguments += @('--file', $GroundTruthFile) }
+    if ($GroundTruthReplace) { $arguments += '--replace' }
     Invoke-Native 'uv' $arguments
 }
 
@@ -134,6 +150,7 @@ Available targets:
   .\make.ps1 test-stack-down - Stop the throwaway stack and delete its data
   .\make.ps1 prompts-export - Write the prompt history to config/prompts/prompt-sets.zip (-PromptsZip path for another file)
   .\make.ps1 prompts-import - Add the prompt history in that file to Neo4j (-PromptsZip path for another file)
+  .\make.ps1 ground-truth-import - Add the Documents of -GroundTruthFile path to the Ground Truth in Neo4j (-GroundTruthReplace overwrites conflicting ones)
   .\make.ps1 clean         - Remove build artifacts and caches (dist, egg-info, __pycache__, ruff/pytest/mypy caches)
   .\make.ps1 release       - Set version (-version x.y.z), commit, tag and push the release
 "@
@@ -232,6 +249,7 @@ $targets = [ordered]@{
     'test-stack-down' = { Invoke-Native $Python @('scripts/test_stack.py', 'down') }
     'prompts-export' = { Invoke-PromptsCommand 'prompts-export' }
     'prompts-import' = { Invoke-PromptsCommand 'prompts-import' }
+    'ground-truth-import' = { Invoke-GroundTruthImport }
     'clean'         = { Invoke-Clean }
     'release'       = {
         if (-not $Version) { throw 'Missing version: .\make.ps1 release -Version x.y.z' }

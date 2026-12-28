@@ -21,7 +21,8 @@ from analysis.history_zip import write_history_zip
 from corpus import RenditionStore, rendition_file
 from ground_truth import parse_ground_truth_rows
 from indexing import InMemoryChunkStore, RenditionIndexService
-from infra.errors import ServiceUnavailable
+from infra.errors import NotConfigured, ServiceUnavailable
+from neo4j.exceptions import ServiceUnavailable as DriverUnavailable
 from pypdf import PdfWriter
 from vocabulary import AnalysisMethod, Property, Quantity, Rendition
 from workspace import MemoryStorage
@@ -29,8 +30,8 @@ from workspace import MemoryStorage
 import analyze_cli
 from tests.fakes import (
     WINDOW,
-    BrokenStorage,
     FakeModels,
+    InMemoryPromptSetRepository,
     cli_workspace,
     config_prompt_sets,
     markdown,
@@ -352,31 +353,31 @@ class RetrievalCheckTest(unittest.TestCase):
         self.check("--renditions", "ocr", storage=MemoryStorage(chunks=chunks))
         self.assertEqual((chunks.chunks, chunks.records), ({}, {}))
 
-    def test_without_neo4j_it_uses_the_ground_truth_only_and_says_so(self):
-        class NoNeo4j(BrokenStorage):
-            def analysis_store(self):
-                from infra.errors import NotConfigured
+    def test_without_neo4j_it_stops_and_names_it(self):
+        class FailingStore(InMemoryAnalysisStore):
+            """Fails as the Neo4j driver does, whose errors this store lets through."""
 
-                raise NotConfigured("Missing Neo4j password")
+            def list_runs(self):
+                raise DriverUnavailable("connection refused")
 
-            prompt_set_repository = analysis_store
+        def fail(error):
+            raise error
 
-        code, stdout, _, report = self.check(
-            "--renditions", "ocr", storage=NoNeo4j(), prompts=False
-        )
-
-        self.assertEqual(code, 0)
-        self.assertEqual(self.row(report)["in_text"], 2)
-        self.assertIn("Ground Truth only", stdout)
-        self.assertIn("Missing Neo4j password", report["without_neo4j"])
-        self.assertIn("overpotential", report["seeded_prompt_sets"])
-        self.assertIn("config/prompts/prompt-sets.zip", stdout)
+        no_password = NotConfigured("Missing Neo4j password")
+        down = ServiceUnavailable("Neo4j cannot be reached")
+        for name, storage, prompts, expected in (
+            ("password", MemoryStorage(prompt_sets=lambda: fail(no_password)), False, 2),
+            ("prompts", MemoryStorage(prompt_sets=lambda: fail(down)), False, 1),
+            ("findings", MemoryStorage(analysis=FailingStore()), True, 1),
+        ):
+            with self.subTest(name):
+                code, stdout, stderr, report = self.check(
+                    "--renditions", "ocr", storage=storage, prompts=prompts
+                )
+                self.assertEqual((code, stdout, report), (expected, "", None))
+                self.assertIn("Neo4j", stderr)
 
     def test_a_property_that_is_not_stored_takes_its_latest_seed_version(self):
-        class NoNeo4j(BrokenStorage):
-            def prompt_set_repository(self):
-                raise ServiceUnavailable("neo4j down")
-
         seed = self.root / "seed.zip"
         history = [
             prompt_version(
@@ -391,9 +392,14 @@ class RetrievalCheckTest(unittest.TestCase):
         seed.write_bytes(write_history_zip(history))
 
         with patch.object(analyze_cli, "PROMPTS_ZIP", seed):
-            code, _, _, report = self.check("--renditions", "ocr", storage=NoNeo4j(), prompts=False)
+            nothing_stored = MemoryStorage(prompt_sets=InMemoryPromptSetRepository)
+            code, stdout, _, report = self.check(
+                "--renditions", "ocr", storage=nothing_stored, prompts=False
+            )
 
         self.assertEqual(code, 0)
+        self.assertEqual(report["seeded_prompt_sets"], ["overpotential", "stability"])
+        self.assertIn("config/prompts/prompt-sets.zip", stdout)
         tags = {"overpotential": history[1].tag, "stability": history[2].tag}
         self.assertEqual(report["prompt_versions"], tags)
         self.assertEqual(report["queries"]["overpotential"], ["take 3"])

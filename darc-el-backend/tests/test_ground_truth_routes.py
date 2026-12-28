@@ -34,7 +34,7 @@ class RoutesFixture(PipelineFixture):
 
     def workspace(self):
         """Like the server's: a new one per request, on the same stores."""
-        storage = MemoryStorage(self.store, self.chunks, ground_truth=self.truth)
+        storage = MemoryStorage(self.store, self.chunks, ground_truth=lambda: self.truth)
         return workspace(self, "stored").replace(storage=storage)
 
     def import_file(self, *rows, name="first.csv", header=HEADER, **form):

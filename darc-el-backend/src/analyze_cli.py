@@ -17,6 +17,7 @@ Examples (from darc-el-backend/, with the gpu compose profile up):
     python src/analyze_cli.py run --prompt-versions stability=2 --llm-base-url http://localhost:1235
     python src/analyze_cli.py prompts-export --file ../backup/prompts.zip
     python src/analyze_cli.py prompts-import --file ../backup/prompts.zip
+    python src/analyze_cli.py ground-truth-import --file ../data/ground_truth/ground_truth.xlsx
 """
 
 from __future__ import annotations
@@ -44,11 +45,6 @@ def _add_common(parser: argparse.ArgumentParser) -> None:
         "--extracted-root",
         default=str(REPO_ROOT / "extracted"),
         help="Text Extraction output folder: <root>/pypdf, <root>/ocr/plain and <root>/ocr/figures",
-    )
-    parser.add_argument(
-        "--ground-truth",
-        default=str(REPO_ROOT / "data" / "ground_truth" / "ground_truth.xlsx"),
-        help="Ground Truth spreadsheet (optional: missing = no comparison)",
     )
     parser.add_argument(
         "--doi-overrides",
@@ -152,19 +148,22 @@ def _add_prompt_versions_option(parser: argparse.ArgumentParser) -> None:
     )
 
 
-def _add_storage_options(parser: argparse.ArgumentParser) -> None:
+def _add_neo4j_uri(parser: argparse.ArgumentParser, purpose: str, note: str = "") -> None:
     parser.add_argument(
         "--neo4j-uri",
         default="bolt://localhost:7687",
-        help="Neo4j for Findings, Chunks and Prompt Sets "
-        "(user/password from NEO4J_USER/NEO4J_PASS or .env)",
+        help=f"{purpose} (user/password from NEO4J_USER/NEO4J_PASS or .env){note}",
     )
+
+
+def _add_storage_options(parser: argparse.ArgumentParser) -> None:
+    _add_neo4j_uri(parser, "Neo4j for Findings, Chunks, Prompt Sets and the Ground Truth")
     parser.add_argument(
         "--no-store",
         action="store_true",
         help="Keep Findings and Chunks in memory: nothing is reused later, and the "
-        "retrieval method indexes the Documents it needs on the fly. Prompt Sets are "
-        "still read from Neo4j",
+        "retrieval method indexes the Documents it needs on the fly. Prompt Sets and "
+        "the Ground Truth are still read from Neo4j",
     )
     parser.add_argument(
         "--embed-base-url",
@@ -185,6 +184,11 @@ def build_parser() -> argparse.ArgumentParser:
         "documents", help="List Ground Truth Documents and which Renditions exist"
     )
     _add_common(documents)
+    _add_neo4j_uri(
+        documents,
+        "Neo4j holding the Ground Truth",
+        "; without it, every Document with a Rendition is listed",
+    )
 
     trial = commands.add_parser(
         "trial", help="Prompt Trial: one Prompt Set on one Document, compared with the Ground Truth"
@@ -257,12 +261,7 @@ def build_parser() -> argparse.ArgumentParser:
             "use_json_schema x settings x Prompt Set Versions of all its Properties"
         ),
     )
-    benchmark.add_argument(
-        "--neo4j-uri",
-        default="bolt://localhost:7687",
-        help="Neo4j holding the runs and Prompt Sets "
-        "(user/password from NEO4J_USER/NEO4J_PASS or .env)",
-    )
+    _add_neo4j_uri(benchmark, "Neo4j holding the runs, the Prompt Sets and the Ground Truth")
     benchmark.add_argument(
         "--out",
         default=str(REPO_ROOT / "extracted" / "benchmarks"),
@@ -294,13 +293,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Try this on top of the Retrieval Method's ranking (default: nothing)",
     )
     check.add_argument("--source", default=str(REPO_ROOT / "data"), help="Folder with the PDFs")
-    check.add_argument(
-        "--neo4j-uri",
-        default="bolt://localhost:7687",
-        help="Neo4j to read Prompted Findings and Prompt Sets from "
-        "(user/password from NEO4J_USER/NEO4J_PASS or .env); without it, only the Ground "
-        "Truth is looked for",
-    )
+    _add_neo4j_uri(check, "Neo4j to read the Ground Truth, Prompted Findings and Prompt Sets from")
     check.add_argument(
         "--embed-base-url",
         default=None,
@@ -384,6 +377,22 @@ def build_parser() -> argparse.ArgumentParser:
         "nothing. Needs only Neo4j",
     )
     _add_prompts_options(import_)
+
+    ground_truth = commands.add_parser(
+        "ground-truth-import",
+        help="Add the new Documents of a Ground Truth file to the Ground Truth, and name those "
+        "stored with other values. Needs only Neo4j",
+    )
+    ground_truth.add_argument(
+        "--file", type=_user_path, required=True, help="The Ground Truth file (.xlsx or .csv)"
+    )
+    ground_truth.add_argument(
+        "--replace",
+        action="store_true",
+        help="Overwrite Documents stored with other values, instead of keeping these and "
+        "naming them",
+    )
+    _add_neo4j_uri(ground_truth, "Neo4j holding the Ground Truth")
     return parser
 
 
@@ -401,11 +410,7 @@ def _add_prompts_options(parser: argparse.ArgumentParser) -> None:
         default=PROMPTS_ZIP,
         help="The History Zip (default: config/prompts/prompt-sets.zip in the repository)",
     )
-    parser.add_argument(
-        "--neo4j-uri",
-        default="bolt://localhost:7687",
-        help="Neo4j holding the Prompt Sets (user/password from NEO4J_USER/NEO4J_PASS or .env)",
-    )
+    _add_neo4j_uri(parser, "Neo4j holding the Prompt Sets")
 
 
 def neo4j_storage(args: argparse.Namespace, *, writes: bool = True):
@@ -425,13 +430,10 @@ def neo4j_storage(args: argparse.Namespace, *, writes: bool = True):
 
 def workspace_from_args(args: argparse.Namespace):
     """The CLI's Workspace: folders and files from the arguments, models from the registry file
-    unless a URL is given, Findings and Chunks in Neo4j unless --no-store, Prompt Sets always
-    in Neo4j (a fresh database is seeded from PROMPTS_ZIP)."""
+    unless a URL is given, Findings and Chunks in Neo4j unless --no-store, Prompt Sets (a fresh
+    database is seeded from PROMPTS_ZIP) and the Ground Truth always in Neo4j."""
     from workspace import LlmModels, MemoryStorage, Workspace
 
-    ground_truth = Path(args.ground_truth)
-    if args.command != "index" and not ground_truth.exists():
-        print(f"(no Ground Truth at {ground_truth}: results are not compared)", file=sys.stderr)
     config_path = getattr(args, "llm_config_path", str(REPO_ROOT / "config" / "llm_models.yaml"))
 
     def registry():
@@ -439,16 +441,18 @@ def workspace_from_args(args: argparse.Namespace):
 
         return LlmRegistryFile(config_path).client_service()
 
-    neo4j = neo4j_storage(args, writes=args.command != "retrieval-check")
+    neo4j = neo4j_storage(args, writes=args.command not in ("documents", "retrieval-check"))
     storage = (
-        MemoryStorage(prompt_sets=neo4j.prompt_set_repository)
+        MemoryStorage(
+            prompt_sets=neo4j.prompt_set_repository, ground_truth=neo4j.ground_truth_store
+        )
         if getattr(args, "no_store", False)
         else neo4j
     )
     return Workspace(
         source_root=Path(getattr(args, "source", REPO_ROOT / "data")),
         extracted_root=Path(args.extracted_root),
-        ground_truth=ground_truth,
+        ground_truth="stored",
         doi_overrides=Path(args.doi_overrides),
         chunk_versions=Path(args.chunk_versions),
         models=LlmModels(
@@ -461,12 +465,24 @@ def workspace_from_args(args: argparse.Namespace):
     )
 
 
+def _say_without_ground_truth(workspace) -> None:
+    if workspace.ground_truth is None:
+        print("(no Ground Truth is stored: ground-truth-import adds a file)", file=sys.stderr)
+
+
 def cmd_documents(args: argparse.Namespace, workspace) -> int:
+    from infra.errors import ServiceUnavailable, Unavailable
     from vocabulary import Rendition
 
     store = workspace.renditions()
     available = {r: store.available(r) for r in Rendition}
-    truth = workspace.ground_truth
+    try:
+        truth = workspace.ground_truth
+        _say_without_ground_truth(workspace)
+    # ValueError: no password or a malformed address.
+    except (ValueError, ServiceUnavailable, Unavailable) as exc:
+        truth = None
+        print(f"(the Ground Truth could not be read: {exc})", file=sys.stderr)
     dois = truth.dois() if truth else sorted(set().union(*available.values()))
     widths = {r: max(7, len(r.value) + 2) for r in Rendition}
     header = "doi".ljust(36) + "".join(r.value.ljust(widths[r]) for r in Rendition)
@@ -487,6 +503,7 @@ def cmd_trial(args: argparse.Namespace, workspace) -> int:
 
     try:
         service = workspace.prompt_trial_service(retrieval=args.method == "retrieval")
+        _say_without_ground_truth(workspace)
     except ValueError as exc:
         print(exc, file=sys.stderr)
         return 2
@@ -552,6 +569,7 @@ def cmd_run(args: argparse.Namespace, workspace) -> int:
             keyword_search=args.keyword_search,
             prompt_numbers=args.prompt_versions,
         )
+        _say_without_ground_truth(workspace)
         launch = analysis.start(request, retrieval=request.method is AnalysisMethod.RETRIEVAL)(
             workspace
         )
@@ -620,14 +638,13 @@ def cmd_index(args: argparse.Namespace, workspace) -> int:
 
 def cmd_benchmark(args: argparse.Namespace, workspace) -> int:
     from benchmark import documents_to_csv, format_report, rows_to_csv
+    from infra.errors import NotFound
 
-    if workspace.ground_truth is None:
-        return 2
     try:
         service = workspace.benchmark_service()
         run_ids = _split(args.runs) or service.latest_run_ids()
         report = service.benchmark(run_ids)
-    except ValueError as exc:
+    except (ValueError, NotFound) as exc:  # NotFound: there is no Ground Truth
         print(exc, file=sys.stderr)
         return 2
 
@@ -656,7 +673,9 @@ def cmd_retrieval_check(args: argparse.Namespace, workspace) -> int:
         )
 
     try:
-        report = workspace.retrieval_check(PROMPTS_ZIP, args.chunking, args.option).run(
+        check = workspace.retrieval_check(PROMPTS_ZIP, args.chunking, args.option)
+        _say_without_ground_truth(workspace)
+        report = check.run(
             [Rendition(name) for name in _split(args.renditions)],
             _split(args.dois) or None,
             on_progress,
@@ -724,6 +743,7 @@ def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
             overwrite_findings=args.overwrite_findings,
             benchmark=not args.no_benchmark,
         )
+        _say_without_ground_truth(workspace)
         launch = pipeline.start(
             request, retrieval=AnalysisMethod.RETRIEVAL in request.methods, report=report
         )(workspace)
@@ -831,23 +851,70 @@ def cmd_prompts_import(args: argparse.Namespace, repository) -> int:
     return 0
 
 
-def _run_on_prompt_sets(command, args: argparse.Namespace) -> int:
-    """Run a command that needs only the Prompt Set repository: no Workspace and no tracing."""
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}" + ("" if number == 1 else "s")
+
+
+def cmd_ground_truth_import(args: argparse.Namespace, store) -> int:
+    from ground_truth import MAX_UPLOAD_BYTES, read_ground_truth_file
+
+    try:
+        with args.file.open("rb") as file:
+            data = file.read(MAX_UPLOAD_BYTES + 1)
+        content = read_ground_truth_file(args.file.name, data)
+    except FileNotFoundError:
+        print(f"Nothing was imported: there is no file {args.file}", file=sys.stderr)
+        return 2
+    except (ValueError, OSError) as exc:
+        print(f"Nothing was imported: {exc}", file=sys.stderr)
+        return 2
+    if not content.ground_truth.documents:
+        print(
+            f"Nothing was imported: {args.file.name} holds no Documents (no row has a DOI)",
+            file=sys.stderr,
+        )
+        return 2
+    result = store.import_file(content, replace=args.replace)
+    print(
+        f"Imported from {args.file}: {_count(len(result.added), 'Document')} added, "
+        f"{len(result.skipped)} skipped, {len(result.replaced)} replaced"
+    )
+    if result.orphan_rows:
+        rows = ", ".join(map(str, result.orphan_rows))
+        print(f"Rows above the first DOI were left out: {rows}", file=sys.stderr)
+    if cells := result.unparsed_cell_count:
+        are = "is not a number" if cells == 1 else "are not numbers"
+        print(
+            f"{_count(cells, 'cell')} {are}: reported, but without a value to compare",
+            file=sys.stderr,
+        )
+    if not result.conflicts:
+        return 0
+    _print_problems(
+        f"{_count(len(result.conflicts), 'Document')} not imported, because other values are "
+        "stored. These stay, unless you import the file with --replace:",
+        [f"{c.doi}: from {c.source_file}, imported {c.imported_at}" for c in result.conflicts],
+    )
+    return 1
+
+
+def _run_on_store(command, args: argparse.Namespace, open_store) -> int:
+    """Run a command that needs only one store of Neo4j: no Workspace and no tracing."""
     from infra.errors import NotConfigured, ServiceUnavailable, TooLarge, Unavailable
 
-    repository = None
+    store = None
     try:
-        repository = neo4j_storage(args).prompt_set_repository()
-        return command(args, repository)
+        store = open_store(neo4j_storage(args))
+        return command(args, store)
     except NotConfigured as exc:  # no Neo4j password
         print(exc, file=sys.stderr)
         return 2
-    # ValueError: a stored text is no longer a valid Prompt Set.
+    # ValueError: what is stored, a Prompt Set's text for one, is no longer valid.
     except (ServiceUnavailable, Unavailable, TooLarge, ValueError, OSError) as exc:
         print(exc, file=sys.stderr)
         return 1
     finally:
-        close = getattr(repository, "close", None)
+        close = getattr(store, "close", None)
         if close:
             close()
 
@@ -857,12 +924,17 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
     args = build_parser().parse_args(argv)
-    prompts_commands = {
-        "prompts-export": cmd_prompts_export,
-        "prompts-import": cmd_prompts_import,
+    store_commands = {
+        "prompts-export": (cmd_prompts_export, lambda storage: storage.prompt_set_repository()),
+        "prompts-import": (cmd_prompts_import, lambda storage: storage.prompt_set_repository()),
+        "ground-truth-import": (
+            cmd_ground_truth_import,
+            lambda storage: storage.ground_truth_store(),
+        ),
     }
-    if args.command in prompts_commands:
-        return _run_on_prompt_sets(prompts_commands[args.command], args)
+    if args.command in store_commands:
+        command, open_store = store_commands[args.command]
+        return _run_on_store(command, args, open_store)
     commands = {
         "documents": cmd_documents,
         "trial": cmd_trial,

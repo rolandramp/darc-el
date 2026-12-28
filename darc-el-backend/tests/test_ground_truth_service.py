@@ -1,20 +1,14 @@
 import csv
 import io
-import tempfile
 import unittest
 import zipfile
-from pathlib import Path
 
 from ground_truth import (
-    MAX_UPLOAD_BYTES,
-    GroundTruthFile,
     MaterialRow,
-    load_ground_truth,
     parse_ground_truth_rows,
     read_ground_truth_file,
 )
-from infra.errors import NotFound
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 from vocabulary import Property, Quantity
 
 HEADER = (
@@ -209,22 +203,6 @@ class NotAssessedTest(unittest.TestCase):
         self.assertTrue(truth.expected("10.1000/a", Property.OVERPOTENTIAL).known)
 
 
-class LoadGroundTruthTest(unittest.TestCase):
-    def test_reads_first_sheet_of_workbook(self):
-        workbook = Workbook()
-        sheet = workbook.active
-        sheet.title = "Data_extraction"
-        for values in ROWS:
-            sheet.append(list(values))
-        workbook.create_sheet("Notes").append(["not the Ground Truth"])
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "truth.xlsx"
-            workbook.save(path)
-            truth = load_ground_truth(path)
-        self.assertEqual(len(truth.dois()), 2)
-        self.assertEqual(truth.source, str(path))
-
-
 def workbook_bytes(rows=ROWS):
     workbook = Workbook()
     for values in rows:
@@ -298,6 +276,15 @@ class ReadGroundTruthFileTest(unittest.TestCase):
         content = read_ground_truth_file("Mine.XLSX", workbook_bytes(self.ROWS))
         self.assert_content(content)
         self.assertEqual(content.ground_truth.source, "Mine.XLSX")
+
+    def test_of_a_workbook_only_the_first_sheet_is_read(self):
+        workbook = load_workbook(io.BytesIO(workbook_bytes()))
+        workbook.create_sheet("Notes").append(["not the Ground Truth"])
+        workbook.active = 1  # the sheet that was open when it was saved
+        data = io.BytesIO()
+        workbook.save(data)
+        truth = read_ground_truth_file("a.xlsx", data.getvalue()).ground_truth
+        self.assertEqual(len(truth.dois()), 2)
 
     def test_csv(self):
         for delimiter in ",;":
@@ -421,100 +408,6 @@ class ReadGroundTruthFileTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, reason) as caught:
                     read_ground_truth_file(name, data)
                 self.assertTrue(str(caught.exception).startswith(f"{name}: "))
-
-
-ONE_PAPER = [HEADER, row("10.1000/one", "X", eta=250)]
-
-
-class GroundTruthFileFixture(unittest.TestCase):
-    def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.path = Path(temp.name) / "data" / "ground_truth" / "ground_truth.xlsx"
-        self.store = GroundTruthFile(self.path)
-
-
-class GroundTruthFileTest(GroundTruthFileFixture):
-    def test_status_without_a_file(self):
-        status = self.store.status()
-        self.assertFalse(status.present)
-        self.assertIsNone(status.current)
-        self.assertIsNone(status.previous)
-
-    def test_first_upload_creates_the_folder_and_describes_the_workbook(self):
-        status = self.store.replace("Literature_search.xlsx", workbook_bytes())
-        self.assertTrue(self.path.is_file())
-        self.assertTrue(status.present)
-        self.assertIsNone(status.error)
-        self.assertEqual(status.paper_count, 2)
-        self.assertEqual(status.row_count, 5)
-        self.assertEqual(status.unparsed_cell_count, 1)
-        self.assertIn(Property.OVERPOTENTIAL, status.covered_properties)
-        self.assertIsNone(status.previous)
-
-    def test_status_names_the_rows_above_the_first_doi_and_leaves_them_out(self):
-        rows = [HEADER, row(None, "X", eta="~1"), row("10.1000/a", "A")]
-        status = self.store.replace("a.xlsx", workbook_bytes(rows))
-        self.assertEqual(status.orphan_rows, [2])
-        self.assertEqual((status.paper_count, status.row_count), (1, 1))
-        self.assertEqual(status.unparsed_cell_count, 0)
-
-    def test_status_names_the_properties_with_a_column_also_without_documents(self):
-        status = self.store.replace("a.xlsx", workbook_bytes([HEADER]))
-        self.assertEqual(status.paper_count, 0)
-        self.assertEqual(
-            status.covered_properties,
-            [Property.ECONOMIC_VIABILITY, Property.OVERPOTENTIAL, Property.STABILITY],
-        )
-
-    def test_replacing_keeps_the_previous_version(self):
-        self.store.replace("a.xlsx", workbook_bytes())
-        status = self.store.replace("b.xlsx", workbook_bytes(ONE_PAPER))
-        self.assertEqual(status.paper_count, 1)
-        self.assertIsNotNone(status.previous)
-        self.assertEqual(len(load_ground_truth(self.store.previous_path).dois()), 2)
-
-    def test_restore_swaps_current_and_previous(self):
-        self.store.replace("a.xlsx", workbook_bytes())
-        self.store.replace("b.xlsx", workbook_bytes(ONE_PAPER))
-        self.assertEqual(self.store.restore().paper_count, 2)
-        self.assertEqual(self.store.restore().paper_count, 1)  # and back again
-
-    def test_restore_without_a_previous_version(self):
-        self.store.replace("a.xlsx", workbook_bytes())
-        with self.assertRaises(NotFound):
-            self.store.restore()
-
-    def test_rejected_uploads_leave_the_current_version(self):
-        self.store.replace("a.xlsx", workbook_bytes())
-        before = self.path.read_bytes()
-        for name, data in [
-            ("truth.csv", b"doi,material\n"),
-            ("truth.xlsx", b"not a zip"),
-            ("truth.xlsx", workbook_bytes([("Title", "Material")])),  # no doi column
-            ("truth.xlsx", b"PK\x03\x04" + b"\0" * (MAX_UPLOAD_BYTES + 1)),
-        ]:
-            with self.subTest(name=name, size=len(data)):
-                with self.assertRaises(ValueError):
-                    self.store.replace(name, data)
-        self.assertEqual(self.path.read_bytes(), before)
-        self.assertIsNone(self.store.status().previous)
-        self.assertEqual(sorted(p.name for p in self.path.parent.iterdir()), [self.path.name])
-
-    def test_unreadable_workbook_is_reported_not_raised(self):
-        self.path.parent.mkdir(parents=True)
-        self.path.write_bytes(b"garbage")
-        status = self.store.status()
-        self.assertTrue(status.present)
-        self.assertIsNotNone(status.error)
-
-    def test_delete_removes_current_and_previous(self):
-        self.store.replace("a.xlsx", workbook_bytes())
-        self.store.replace("b.xlsx", workbook_bytes())
-        self.assertEqual(self.store.delete(), ["ground_truth.xlsx", "ground_truth.previous.xlsx"])
-        self.assertFalse(self.store.status().present)
-        with self.assertRaises(NotFound):
-            self.store.delete()
 
 
 if __name__ == "__main__":

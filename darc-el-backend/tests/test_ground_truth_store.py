@@ -312,6 +312,24 @@ class Neo4jStoreTest(StoreContract, unittest.TestCase):
         rows = self.cypher("MATCH (d:Document) RETURN d.doi AS doi")
         self.assertEqual(rows, [{"doi": A}])
 
+    def test_a_damaged_node_is_unavailable_and_named(self):
+        for damage in (
+            "g.rows_json = null",
+            "g.rows_json = 5",
+            "g.rows_json = '[{'",
+            "g.covered_properties = ['no such Property']",
+            "g.source_file = null",
+        ):
+            with self.subTest(damage):
+                self.store.import_file(file(f"{A},Pt,270"))
+                self.cypher(f"MATCH (g:GroundTruth) SET {damage}")
+                with self.assertRaises(Unavailable) as caught:
+                    self.store.read_all()
+                [message] = str(caught.exception).splitlines()
+                self.assertIn(f"Ground Truth of {A} is damaged", message)
+                self.assertIn(f"DELETE /ground-truth/{A}", message)
+                self.store.delete(A)
+
     def test_imports_at_the_same_time_give_each_document_one_ground_truth(self):
         # Each file lists the Documents in another order and gives them other values.
         orders = [(A, B, C), (C, B, A), (B, C, A), (C, A, B), (A, C, B), (B, A, C)]

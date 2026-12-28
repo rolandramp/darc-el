@@ -361,7 +361,6 @@ class AnalyzeCliTest(TrialFixture):
         ):
             code = analyze_cli.main(["documents", "--extracted-root", str(self.root)])
         self.assertEqual(code, 0)
-        # stdout only: whether the default Ground Truth file exists locally is no matter here
         rows = [
             str(call.args[0])
             for call in printed.call_args_list

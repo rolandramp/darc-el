@@ -346,7 +346,7 @@ class CorpusRouteTest(unittest.TestCase):
             doi_overrides={},
             chunk_versions=CHUNK_VERSIONS,
             models=FakeModels(client=None, embedder=FakeEmbedder()),
-            storage=MemoryStorage(self.store, chunks, ground_truth=self.truth),
+            storage=MemoryStorage(self.store, chunks, ground_truth=lambda: self.truth),
         )
         target = patch("main.load_dotenv")
         target.start()

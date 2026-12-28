@@ -47,6 +47,7 @@ from tests.fakes import (
     WINDOW_SET,
     FixedChunkRecords,
     InMemoryTextExtractionOutcomes,
+    cli_workspace,
     markdown,
 )
 from tests.paths import REPO_ROOT
@@ -559,16 +560,12 @@ class DocumentsCommandTest(CorpusFixture):
         self.write_rendition("10.1002_adfm.202107862", "ocr_figures")
         self.write_rendition("10.1039_D3MH02090H", "pypdf")
         printed = io.StringIO()
-        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(io.StringIO()):
-            code = analyze_cli.main(
-                [
-                    "documents",
-                    "--extracted-root",
-                    str(self.extracted),
-                    "--ground-truth",
-                    str(self.source / "none.xlsx"),
-                ]
-            )
+        with (
+            cli_workspace(ground_truth=None),
+            contextlib.redirect_stdout(printed),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            code = analyze_cli.main(["documents", "--extracted-root", str(self.extracted)])
         self.assertEqual(code, 0)
         header, *rows = printed.getvalue().splitlines()
         self.assertEqual(header.split(), ["doi", "pypdf", "ocr", "ocr_figures"])

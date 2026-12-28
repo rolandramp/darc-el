@@ -42,7 +42,6 @@ from ground_truth import (
     GroundTruth,
     GroundTruthStore,
     InMemoryGroundTruthStore,
-    load_ground_truth,
 )
 from indexing import (
     ChunkSet,
@@ -54,7 +53,7 @@ from indexing import (
     resolve_chunk_versions_path,
 )
 from infra.doi import load_doi_overrides, resolve_doi_overrides_path
-from infra.errors import NotConfigured, NotFound, ServiceUnavailable, Unavailable
+from infra.errors import NotConfigured, NotFound
 from pipeline import Pipeline
 from pydantic import ValidationError
 from text_extraction import ExtractionMethod, MarkdownExtractionService, TextExtractionOutcomes
@@ -251,8 +250,9 @@ class Neo4jStorage:
 class MemoryStorage:
     """In memory: nothing outlives the process. Pass stores to share them between Workspaces.
 
-    Prompt Sets are not kept in memory: `prompt_sets` builds the repository they are read from
-    (for the CLI's --no-store, Neo4j's); without it, asking for them is NotConfigured."""
+    `prompt_sets` and `ground_truth` build the stores that these are read from (for the CLI's
+    --no-store, Neo4j's). Without the first, asking for Prompt Sets is NotConfigured; without the
+    second, there is no Ground Truth until some is imported."""
 
     def __init__(
         self,
@@ -260,13 +260,12 @@ class MemoryStorage:
         chunks: ChunkStore | None = None,
         prompt_sets: Callable[[], PromptSetRepository] | None = None,
         *,
-        ground_truth: GroundTruthStore | None = None,
+        ground_truth: Callable[[], GroundTruthStore] | None = None,
     ) -> None:
         self._analysis = analysis if analysis is not None else InMemoryAnalysisStore()
         self._chunks = chunks if chunks is not None else InMemoryChunkStore()
-        self._ground_truth = (
-            ground_truth if ground_truth is not None else InMemoryGroundTruthStore()
-        )
+        in_memory = InMemoryGroundTruthStore()
+        self._ground_truth = ground_truth or (lambda: in_memory)
         self._prompt_sets = prompt_sets
 
     def analysis_store(self) -> AnalysisStore:
@@ -276,7 +275,7 @@ class MemoryStorage:
         return self._chunks
 
     def ground_truth_store(self) -> GroundTruthStore:
-        return self._ground_truth
+        return self._ground_truth()
 
     def prompt_set_repository(self) -> PromptSetRepository:
         if self._prompt_sets is None:
@@ -290,8 +289,8 @@ _UNSET: Any = object()
 
 
 class Workspace:
-    """`ground_truth` is "stored" for what `storage` keeps (the server), the path of a workbook
-    (the CLI), a Ground Truth as it is, or None for none, which never asks the storage.
+    """`ground_truth` is "stored" for what `storage` keeps (the server and the `analyze` CLI), a
+    Ground Truth as it is, or None for none, which never asks the storage.
 
     `prompt_sets` is a Prompt Set repository to borrow: the Workspace uses it and leaves it
     open. None (the default) builds one from `storage` on first use, which the Workspace owns
@@ -302,7 +301,7 @@ class Workspace:
         *,
         source_root: Path,
         extracted_root: Path,
-        ground_truth: GroundTruth | Path | Literal["stored"] | None,
+        ground_truth: GroundTruth | Literal["stored"] | None,
         doi_overrides: dict[str, str] | Path,
         chunk_versions: ChunkVersions | Path,
         models: Models,
@@ -360,16 +359,11 @@ class Workspace:
 
     @property
     def ground_truth(self) -> GroundTruth | None:
-        """Read once, on first use; None when there is none. A store or workbook that cannot be
-        read raises here every time: as None, it would make a run without a scope cover the
-        whole Corpus."""
+        """Read once, on first use; None when there is none. A store that cannot be read raises
+        here every time: as None, it would make a run without a scope cover the whole Corpus."""
         if self._ground_truth is _UNSET:
             source = self.ground_truth_source
-            if source == "stored":
-                source = self._stored_ground_truth()
-            elif isinstance(source, Path):
-                source = load_ground_truth(source) if source.exists() else None
-            self._ground_truth = source
+            self._ground_truth = self._stored_ground_truth() if source == "stored" else source
         return self._ground_truth
 
     def _stored_ground_truth(self) -> GroundTruth | None:
@@ -399,8 +393,7 @@ class Workspace:
 
     def ground_truth_dois(self) -> set[str]:
         """The Documents with Ground Truth, for the Document list; none when there is none or it
-        can't be read, so an unreachable Neo4j or an unreadable workbook doesn't hide the
-        Documents."""
+        can't be read, so an unreachable Neo4j doesn't hide the Documents."""
         try:
             truth = self.ground_truth
         except Exception:
@@ -546,18 +539,15 @@ class Workspace:
         option: RetrievalOption | None = None,
     ) -> RetrievalCheck:
         """The retrieval check of the Chunk version named (default: the file's default), with an
-        option on top if one is given, and the stored Prompt Sets and Prompted Findings. Without
-        Neo4j it has no Findings; a Property without a stored Prompt Set takes its
-        latest version in the seed zip."""
-        from neo4j.exceptions import DriverError, Neo4jError
+        option on top if one is given, and the stored Prompt Sets and Prompted Findings. A
+        Property without a stored Prompt Set takes its latest version in the seed zip.
+        NotConfigured, ServiceUnavailable or Unavailable without Neo4j."""
+        from infra.neo4j import reachable
 
         version = self.chunk_versions.get(chunking)
-        without_neo4j = None
-        try:
+        with reachable():  # the analysis store lets the driver's own errors through
             stored = self.prompt_set_repository().list_latest()
             findings = prompted_findings(self.analysis_store())
-        except (NotConfigured, ServiceUnavailable, Unavailable, DriverError, Neo4jError) as exc:
-            stored, findings, without_neo4j = [], [], str(exc)
         prompt_sets = {version.property: version for version in stored}
         missing = [prop for prop in Property if prop not in prompt_sets]
         history = read_seed(prompt_seed_zip, missing)
@@ -570,7 +560,6 @@ class Workspace:
             version,
             findings=findings,
             pdfs=document_pdfs(self.source_root, self.doi_overrides),
-            without_neo4j=without_neo4j,
             seeded=seeds.keys(),
             option=option,
         )

@@ -4,9 +4,11 @@ UI_SERVICE ?= darc-el-ui
 PYTHON ?= python
 VERSION ?=
 PROMPTS_ZIP ?=
+GROUND_TRUTH_FILE ?=
+GROUND_TRUTH_REPLACE ?=
 LANGFUSE_SERVICES = langfuse-web langfuse-worker langfuse-postgres langfuse-clickhouse langfuse-redis langfuse-minio
 
-.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix format-check test test-ui-browser check hooks neo4j-test-up test-neo4j test-stack-up test-stack-down prompts-export prompts-import clean release
+.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix format-check test test-ui-browser check hooks neo4j-test-up test-neo4j test-stack-up test-stack-down prompts-export prompts-import ground-truth-import clean release
 
 help:
 	@echo "Available targets:"
@@ -54,6 +56,7 @@ help:
 	@echo "  make test-stack-down - Stop the throwaway stack and delete its data"
 	@echo "  make prompts-export - Write the prompt history to config/prompts/prompt-sets.zip (PROMPTS_ZIP=path for another file)"
 	@echo "  make prompts-import - Add the prompt history in that file to Neo4j (PROMPTS_ZIP=path for another file)"
+	@echo "  make ground-truth-import - Add the Documents of GROUND_TRUTH_FILE=path to the Ground Truth in Neo4j (GROUND_TRUTH_REPLACE=1 overwrites conflicting ones)"
 	@echo "  make clean         - Remove build artifacts and caches (dist, egg-info, __pycache__, ruff/pytest/mypy caches)"
 	@echo "  make release       - Set version (VERSION=x.y.z), commit, tag and push the release"
 
@@ -183,6 +186,9 @@ test-stack-down:
 # Without PROMPTS_ZIP the CLI uses its own default, config/prompts/prompt-sets.zip.
 prompts-export prompts-import:
 	uv run --project darc-el-backend python darc-el-backend/src/analyze_cli.py $@ $(if $(PROMPTS_ZIP),--file "$(PROMPTS_ZIP)")
+
+ground-truth-import:
+	uv run --project darc-el-backend python darc-el-backend/src/analyze_cli.py $@ $(if $(GROUND_TRUTH_FILE),--file "$(GROUND_TRUTH_FILE)") $(if $(filter 1,$(GROUND_TRUTH_REPLACE)),--replace)
 
 release:
 	@if [ -z "$(VERSION)" ]; then \

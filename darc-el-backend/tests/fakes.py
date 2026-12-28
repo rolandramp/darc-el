@@ -168,8 +168,8 @@ class FixedChunkRecords:
 class ClosingGroundTruth(InMemoryGroundTruthStore):
     """Counts how often it is closed; `error`, when set, is what reading it raises."""
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, **options):
+        super().__init__(**options)
         self.closed = 0
         self.error = None
 

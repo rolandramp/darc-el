@@ -1,4 +1,4 @@
-"""Load the hand-made Ground Truth spreadsheet.
+"""What the rows of a Ground Truth file mean, and the rows of an `.xlsx` one.
 
 Layout rules (agreed with the author):
 - one row per material;
@@ -7,16 +7,13 @@ Layout rules (agreed with the author):
 - a blank cell means the Document does not report that value;
 - "not assessed" in every cell a Document has for a Property means that nobody looked.
 
-`read_rows` holds these rules for every file format (`file_reader`). The workbook lives at one
-fixed path (`GROUND_TRUTH_PATH`); the file and its previous version are in `workbook_file`.
+`read_rows` holds these rules for every file format (`file_reader`).
 """
 
 from __future__ import annotations
 
 import math
-import os
 from collections.abc import Sequence
-from pathlib import Path
 from typing import Any, BinaryIO
 
 from infra.doi import normalize_doi
@@ -24,9 +21,6 @@ from pydantic import BaseModel, Field
 from vocabulary import PROPERTY_QUANTITIES, Property, Quantity
 
 from .models import DocumentGroundTruth, GroundTruth, MaterialRow
-
-GROUND_TRUTH_PATH_ENV = "GROUND_TRUTH_PATH"
-DEFAULT_GROUND_TRUTH_PATH = "/app/data/ground_truth/ground_truth.xlsx"
 
 DOI_COLUMN = "doi"
 MATERIAL_COLUMN = "material"
@@ -45,15 +39,10 @@ QUANTITY_COLUMNS: dict[str, Quantity] = {
 }
 
 
-def resolve_ground_truth_path() -> Path:
-    return Path(os.getenv(GROUND_TRUTH_PATH_ENV, "").strip() or DEFAULT_GROUND_TRUTH_PATH)
-
-
 class GroundTruthFileContent(BaseModel):
     """The Ground Truth in a file, and what only matters when reading the file."""
 
     ground_truth: GroundTruth
-    covered_properties: set[Property] = Field(description="The Properties it has columns for.")
     orphan_rows: list[int] = Field(
         description="Rows with data above the first DOI row (1-based): left out."
     )
@@ -169,7 +158,6 @@ def read_rows(rows: list[tuple[Any, ...]], source: str) -> GroundTruthFileConten
 
     return GroundTruthFileContent(
         ground_truth=GroundTruth(source=source, documents=documents),
-        covered_properties=covered,
         orphan_rows=orphans,
     )
 
@@ -193,13 +181,13 @@ def _as_in_a_csv(value: Any) -> Any:
     return value
 
 
-def workbook_rows(file: Path | BinaryIO, sheet: str | None = None) -> list[tuple[Any, ...]]:
-    """The rows of one sheet, by default the first."""
+def workbook_rows(file: BinaryIO) -> list[tuple[Any, ...]]:
+    """The rows of the first sheet."""
     from openpyxl import load_workbook
 
     workbook = load_workbook(file, read_only=True, data_only=True)
     try:
-        worksheet = workbook[sheet] if sheet else workbook.worksheets[0]
+        worksheet = workbook.worksheets[0]
         # Read what is there, not what the file says its size is: some writers get that wrong.
         worksheet.reset_dimensions()
         return [
@@ -208,12 +196,3 @@ def workbook_rows(file: Path | BinaryIO, sheet: str | None = None) -> list[tuple
         ]
     finally:
         workbook.close()
-
-
-def read_workbook(path: str | Path, sheet: str | None = None) -> GroundTruthFileContent:
-    path = Path(path)
-    return read_rows(workbook_rows(path, sheet), source=str(path))
-
-
-def load_ground_truth(path: str | Path, sheet: str | None = None) -> GroundTruth:
-    return read_workbook(path, sheet).ground_truth

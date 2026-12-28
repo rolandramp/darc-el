@@ -199,14 +199,6 @@ class WorkspaceTest(WorkspaceFixture):
         with self.assertRaisesRegex(NotConfigured, "missing.yaml"):
             workspace.indexer()
 
-    def test_unreadable_ground_truth_does_not_hide_the_corpus(self):
-        broken = self.root / "broken.xlsx"
-        broken.write_bytes(b"not a workbook")
-        workspace = self.workspace(ground_truth=broken)
-        self.assertEqual(list(workspace.corpus().pdfs()), ["10.1039/d3mh02090h"])
-        with self.assertRaises(Exception):
-            workspace.ground_truth  # noqa: B018 - other callers do see the error
-
     def test_retrieval_is_optional_unless_required(self):
         workspace = self.workspace(embedder=None)
         methods = workspace.methods()
@@ -292,14 +284,14 @@ def _overpotential_prompt_set():
 
 
 class StoredGroundTruthTest(WorkspaceFixture):
-    """A Workspace whose Ground Truth is the stored one, as the server's is."""
+    """A Workspace whose Ground Truth is the stored one, as the server's and the CLI's is."""
 
     DOI = "10.1039/d3mh02090h"
 
     def setUp(self):
         super().setUp()
         self.truth = ClosingGroundTruth()
-        self.storage = MemoryStorage(self.store, self.chunks, ground_truth=self.truth)
+        self.storage = MemoryStorage(self.store, self.chunks, ground_truth=lambda: self.truth)
 
     def stored(self):
         return self.workspace(ground_truth="stored", storage=self.storage)
@@ -357,6 +349,12 @@ class StoredGroundTruthTest(WorkspaceFixture):
             self.assertEqual(read.call_count, 0)
             corpus.list_documents()
             self.assertEqual(read.call_count, 1)
+
+    def test_workspaces_on_the_same_memory_storage_share_it(self):
+        self.storage = MemoryStorage()
+        content = read_ground_truth_file("a.csv", f"doi,material\n{self.DOI},Pt".encode())
+        self.stored().ground_truth_store().import_file(content)
+        self.assertEqual(self.stored().ground_truth.dois(), [self.DOI])
 
     def test_its_store_is_shared_and_closed_once(self):
         with self.stored() as workspace:

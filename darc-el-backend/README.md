@@ -297,8 +297,7 @@ per Rendition and Chunk set, the Property Findings, the Analysis Runs, the Promp
 the Ground Truth. The PDFs and the Markdown Renditions live in files. A `Document` node is created
 when it is first indexed or analysed, or when Ground Truth is imported for it.
 
-The server reads the Ground Truth from here; the CLI still reads the workbook (see
-[Managing the Ground Truth](#inputs)).
+The server and the CLI read the Ground Truth from here (see [Managing the Ground Truth](#inputs)).
 
 ```mermaid
 erDiagram
@@ -834,15 +833,15 @@ quote is then searched in the text: a value whose quote is not found word for wo
 | --- | --- | --- | --- |
 | PDFs | `data/*.pdf` | `/app/data` | `EXTRACTION_SOURCE_ROOT` |
 | Markdown Renditions | `extracted/{pypdf,ocr/plain,ocr/figures}/<stem>.md` | `/app/extracted` | `EXTRACTION_OUTPUT_ROOT` |
-| Ground Truth | Neo4j, filled by importing files; the CLI reads `data/ground_truth/ground_truth.xlsx` | — | CLI: `--ground-truth` |
+| Ground Truth | Neo4j, filled by importing files | — | — |
 | Prompt Sets | Neo4j; a fresh database is seeded from `config/prompts/prompt-sets.zip` | `/app/config/prompts/prompt-sets.zip` (seed only; replacing it changes nothing once seeded) | — |
 | DOI overrides | `config/doi_overrides.yaml` | `/app/config/doi_overrides.yaml` (mounted) | `DOI_OVERRIDES_PATH` |
 | Chunk versions | `config/chunking.yaml` | `/app/config/chunking.yaml` (mounted) | `CHUNKING_PATH` |
 
 **Managing the Ground Truth.** The Ground Truth lives in Neo4j and is filled by importing files, on the
-UI's Documents page or with `POST /ground-truth/import` (form field `file`, `.xlsx` or `.csv`). The file
-is read in full first, so an unreadable one is refused (400) and changes nothing. Then, per Document of
-the file:
+UI's Documents page, with `POST /ground-truth/import` (form field `file`, `.xlsx` or `.csv`) or with the
+CLI's `ground-truth-import`. The file is read in full first, so an unreadable one is refused (400) and
+changes nothing. Then, per Document of the file:
 
 - not stored yet: added;
 - stored with the same Properties and rows, in any order: skipped;
@@ -858,10 +857,23 @@ With nothing stored, `POST /benchmark` answers 404, the pipeline skips the Bench
 scope covers the whole Corpus. Neo4j out of reach is an error instead (503) and starts nothing; only
 the Document list still loads, with `in_ground_truth` false for every Document.
 
-**Upgrading from 0.9.0 or earlier.** The server no longer reads `data/ground_truth/ground_truth.xlsx`:
-import it once on the Documents page. Until then there is no Ground Truth, so Benchmarks are unavailable
-and a run without a scope covers the whole Corpus. Keep the file, and `ground_truth.previous.xlsx`, as a
-backup if you like. The `analyze` CLI still reads the workbook (`--ground-truth`), not Neo4j.
+**Upgrading from 0.9.0 or earlier.** Neither the server nor the CLI reads
+`data/ground_truth/ground_truth.xlsx` any more: import it once, on the Documents page or with
+`ground-truth-import`. Until then there is no Ground Truth, so Benchmarks are unavailable and a run without
+a scope covers the whole Corpus. Keep the file, and `ground_truth.previous.xlsx`, as a backup if you like.
+
+**Importing from the command line** follows the same rules and needs only Neo4j:
+
+```bash
+python src/analyze_cli.py ground-truth-import --file PATH [--replace] [--neo4j-uri URI]
+```
+
+`make ground-truth-import GROUND_TRUTH_FILE=PATH` runs it too, with `GROUND_TRUTH_REPLACE=1` for `--replace`
+(`make.ps1`: `-GroundTruthFile PATH` and `-GroundTruthReplace`). It prints how many Documents were added,
+skipped and replaced, and names every conflict with the file and date its stored values came from; the other
+Documents of the file are imported all the same. The exit code is 0 when every Document was imported or
+skipped, 1 when conflicts were kept or Neo4j failed, and 2 when the file cannot be read or holds no
+Documents, or the Neo4j password is not set.
 
 **Ground Truth sheet.** The format of a Ground Truth file, `.xlsx` or `.csv`.
 
@@ -1112,8 +1124,8 @@ and `--ocr-base-url` point to the host ports of the model containers. Without th
 URLs come from `config/llm_models.yaml`, whose host names only resolve inside compose.
 Findings, runs and chunks go to Neo4j at `bolt://localhost:7687` (see
 [Neo4j schema](#neo4j-schema)), with the credentials read from `.env`; `--no-store` keeps Findings, runs and chunks in
-memory. Prompt Sets are always read from Neo4j, also with `--no-store`; only
-[`retrieval-check`](#the-retrieval-check) can do without.
+memory. Prompt Sets and the Ground Truth are always read from Neo4j, also with `--no-store`. Without Neo4j,
+`documents` lists every Document with a Rendition instead of the Ground Truth Documents and says why.
 
 ```bash
 # which Ground Truth Documents have which Rendition
@@ -1154,6 +1166,9 @@ python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://
 # the prompt history to and from a file (see Prompt Sets)
 python src/analyze_cli.py prompts-export
 python src/analyze_cli.py prompts-import
+
+# add a file to the Ground Truth (see Inputs)
+python src/analyze_cli.py ground-truth-import --file ../data/ground_truth/ground_truth.xlsx
 ```
 
 Options that matter:
@@ -1219,8 +1234,7 @@ names the version and its effective values.
 - `neighbours`: each retrieved Chunk brings along the ones before and after it. Only the check can do this. It sends more text,
   so compare within the 9,600 characters too.
 
-It cuts and embeds in memory and only reads from Neo4j. Without Neo4j it uses the Ground Truth
-only and says so. A Property without a Prompt Set in Neo4j takes its queries from its latest
+It cuts and embeds in memory and only reads from Neo4j; without Neo4j it stops with an error. A Property without a Prompt Set in Neo4j takes its queries from its latest
 version in `config/prompts/prompt-sets.zip`, which is also named in the result. The JSON in `extracted/retrieval_checks/`
 holds every target with its rank, the queries, the embedding model and each Rendition's
 fingerprint, but no time, so two files can be compared directly. New Prompted Findings add quotes,
@@ -1360,7 +1374,7 @@ and `expected_matched`, `found_values`, `found_matched` and `found_unscorable`, 
 | `text_extraction/` | Text Extraction: pypdf, OCR and reading figures, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation, and the `/extract` and `/ocr` routes |
 | `indexing/` | Indexing: Chunk cutting, the embedding model, the indexer, the chunk store (Neo4j and in memory), its Background Operation and `/renditions/index` routes |
 | `analysis/` | Analysis: the models (answers, Findings, runs, Finding keys), Prompt Sets (checking, fingerprints, the versioned repository in Neo4j and in memory, seeding), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, the retrieval check, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |
-| `ground_truth/` | Ground Truth: the expected values and the assessed Properties per Document, reading `.xlsx` and `.csv` files, the store and its import rules (Neo4j and in memory), the workbook file that the CLI still reads, and the `/ground-truth` routes |
+| `ground_truth/` | Ground Truth: the expected values and the assessed Properties per Document, reading `.xlsx` and `.csv` files, the store and its import rules (Neo4j and in memory), and the `/ground-truth` routes |
 | `benchmark/` | Benchmark: scoring Findings against the Ground Truth, the summaries, the CSV and text output, and the `/benchmark` route |
 | `corpus_analysis/` | Corpus Analysis: the Reporting Matrix, readiness, export, and the `/corpus` and `/corpus/export` routes |
 | `pipeline/` | Pipeline: the stage order from Text Extraction to the Benchmark, cancelling between stages, the stage reports, its Background Operation and the `/pipeline` routes |
@@ -1396,7 +1410,7 @@ ahead of the editable install, which points at the main checkout:
 `"<main checkout>/darc-el-backend/.venv/Scripts/python" -m pytest -q`. The repo path contains a
 space: quote every path.
 
-**Neo4j tests.** The Analysis store, chunk store, Ground Truth store, Prompt Set repository and prompts CLI tests also run against Neo4j when
+**Neo4j tests.** The Analysis store, chunk store, Ground Truth store, Prompt Set repository, prompts CLI and Ground Truth CLI tests also run against Neo4j when
 `NEO4J_TEST_URI` (with `NEO4J_TEST_USER`, `NEO4J_TEST_PASS`) names a **throwaway** database; they
 wipe it. Otherwise they are skipped. Never point them at the live `darc-el-neo4j-kg`. The
 throwaway one comes from `compose.test.yml` (compose project `darc-el-test`, own volumes, host
