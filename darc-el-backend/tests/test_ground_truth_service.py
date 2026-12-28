@@ -1,6 +1,8 @@
+import csv
 import io
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -8,8 +10,10 @@ from fastapi.testclient import TestClient
 from ground_truth import (
     MAX_UPLOAD_BYTES,
     GroundTruthFile,
+    MaterialRow,
     load_ground_truth,
     parse_ground_truth_rows,
+    read_ground_truth_file,
 )
 from infra.errors import NotFound
 from openpyxl import Workbook
@@ -99,6 +103,18 @@ class ParseGroundTruthTest(unittest.TestCase):
             {Quantity.OVERPOTENTIAL_MV: "~300"},
         )
 
+    def test_nan_and_infinity_are_reported_without_a_value(self):
+        for cell in ("nan", "NaN", "inf", "-Infinity", "1e999", float("nan"), float("inf")):
+            with self.subTest(cell=cell):
+                truth = parse_ground_truth_rows([HEADER, row("10.1000/a", "A", eta=cell)])
+                expected = truth.expected("10.1000/a", Property.OVERPOTENTIAL)
+                self.assertTrue(expected.reported)
+                self.assertEqual(expected.values, {})
+                self.assertEqual(
+                    truth.materials("10.1000/a")[0].unparsed,
+                    {Quantity.OVERPOTENTIAL_MV: str(cell)},
+                )
+
     def test_empty_economic_viability_column_is_not_reported(self):
         expected = self.truth.expected("10.1039/d3mh02090h", Property.ECONOMIC_VIABILITY)
         self.assertTrue(expected.known)
@@ -134,6 +150,70 @@ class ParseGroundTruthTest(unittest.TestCase):
         )
 
 
+class NotAssessedTest(unittest.TestCase):
+    def test_marks_the_property_as_not_covered_for_that_document_only(self):
+        na = "not assessed"
+        truth = parse_ground_truth_rows(
+            [
+                HEADER,
+                row("10.1000/a", "A", eta=na, ev="Cheap"),
+                row(None, "B", eta=" Not  Assessed "),
+                row("10.1000/b", "C", eta=250, ev="NOT ASSESSED"),
+            ]
+        )
+        self.assertFalse(truth.expected("10.1000/a", Property.OVERPOTENTIAL).known)
+        self.assertTrue(truth.expected("10.1000/a", Property.STABILITY).known)
+        self.assertTrue(truth.expected("10.1000/a", Property.ECONOMIC_VIABILITY).reported)
+        self.assertEqual(
+            truth.expected("10.1000/b", Property.OVERPOTENTIAL).values,
+            {Quantity.OVERPOTENTIAL_MV: [250.0]},
+        )
+        self.assertFalse(truth.expected("10.1000/b", Property.ECONOMIC_VIABILITY).known)
+        self.assertEqual(
+            truth.materials("10.1000/a"),
+            [MaterialRow(material="A", economic_viability="Cheap"), MaterialRow(material="B")],
+        )
+        self.assertEqual(
+            truth.materials("10.1000/b"),
+            [MaterialRow(material="C", values={Quantity.OVERPOTENTIAL_MV: 250})],
+        )
+
+    def test_in_only_some_rows_or_columns_it_is_refused_with_the_row(self):
+        na = "not assessed"
+        all_stability = dict(cycles=na, hours=na, perf=na, cat=na)
+        for name, rows, row_number in [
+            ("a later row has a value", [row("10.1000/a", "A", eta=na), row(None, "B", eta=1)], 3),
+            ("a later row is blank", [row("10.1000/a", "A", ev=na), row(None, "B")], 3),
+            ("a later row has it", [row("10.1000/a", "A"), row(None, "B", eta=na)], 3),
+            ("a column lacks it", [row("10.1000/a", "A", hours=na)], 2),
+            (
+                "the Document goes on further down",
+                [
+                    row("10.1000/a", "A", **all_stability),
+                    row("10.1000/b", "B"),
+                    row("10.1000/a", "C", hours=5),
+                ],
+                4,
+            ),
+        ]:
+            with self.subTest(name):
+                with self.assertRaisesRegex(ValueError, rf"10\.1000/a.*\brow {row_number}\b"):
+                    parse_ground_truth_rows([HEADER, *rows])
+
+    def test_in_every_column_of_the_property_the_file_has_it_is_accepted(self):
+        na = "not assessed"
+        truth = parse_ground_truth_rows(
+            [HEADER, row("10.1000/a", "A", cycles=na, hours=na, perf=na, cat=na)]
+        )
+        self.assertFalse(truth.expected("10.1000/a", Property.STABILITY).known)
+
+    def test_rows_above_the_first_doi_do_not_count(self):
+        truth = parse_ground_truth_rows(
+            [HEADER, row(None, "X", eta="not assessed"), row("10.1000/a", "A", eta=1)]
+        )
+        self.assertTrue(truth.expected("10.1000/a", Property.OVERPOTENTIAL).known)
+
+
 class LoadGroundTruthTest(unittest.TestCase):
     def test_reads_first_sheet_of_workbook(self):
         workbook = Workbook()
@@ -141,6 +221,7 @@ class LoadGroundTruthTest(unittest.TestCase):
         sheet.title = "Data_extraction"
         for values in ROWS:
             sheet.append(list(values))
+        workbook.create_sheet("Notes").append(["not the Ground Truth"])
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "truth.xlsx"
             workbook.save(path)
@@ -156,6 +237,195 @@ def workbook_bytes(rows=ROWS):
     buffer = io.BytesIO()
     workbook.save(buffer)
     return buffer.getvalue()
+
+
+def with_part(data, name, old, new):
+    """The workbook with `old` replaced in one of its XML parts."""
+    changed = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as source, zipfile.ZipFile(changed, "w") as target:
+        for part in set(source.namelist()) - {name}:
+            target.writestr(part, source.read(part))
+        content = source.read(name)
+        assert old in content, content
+        target.writestr(name, content.replace(old, new))
+    return changed.getvalue()
+
+
+def csv_bytes(rows=ROWS, delimiter=",", newline="\r\n", encoding="utf-8"):
+    buffer = io.StringIO(newline="")
+    csv.writer(buffer, delimiter=delimiter, lineterminator=newline).writerows(rows)
+    return buffer.getvalue().encode(encoding)
+
+
+class ReadGroundTruthFileTest(unittest.TestCase):
+    """The expected values are written out; the formats are also compared with each other."""
+
+    ROWS = [
+        HEADER,
+        row(None, "left out", eta="~1"),
+        row("10.1000/a", "Ni, Fe; on\nfoam", eta=250, hours="12,5", ev='"cheap"'),
+        tuple([None] * len(HEADER)),
+        row(None, "B", eta="~300", cycles="nan"),
+        row("10.1000/b", "Fe₂O₃", eta="not assessed", hours=0.5),
+        row(None, "left without values", eta="not assessed"),
+    ]
+
+    def assert_content(self, content):
+        self.assertEqual(content.orphan_rows, [2])
+        self.assertEqual(content.unparsed_cell_count, 2)
+        truth = content.ground_truth
+        self.assertEqual(truth.dois(), ["10.1000/a", "10.1000/b"])
+        self.assertEqual(
+            truth.materials("10.1000/a"),
+            [
+                MaterialRow(
+                    material="Ni, Fe; on\nfoam",
+                    values={Quantity.OVERPOTENTIAL_MV: 250, Quantity.DURATION_H: 12.5},
+                    economic_viability='"cheap"',
+                ),
+                MaterialRow(
+                    material="B",
+                    unparsed={Quantity.OVERPOTENTIAL_MV: "~300", Quantity.CYCLES: "nan"},
+                ),
+            ],
+        )
+        self.assertEqual(
+            truth.materials("10.1000/b"),
+            [
+                MaterialRow(material="Fe₂O₃", values={Quantity.DURATION_H: 0.5}),
+                MaterialRow(material="left without values"),
+            ],
+        )
+        self.assertFalse(truth.expected("10.1000/b", Property.OVERPOTENTIAL).known)
+        self.assertTrue(truth.expected("10.1000/a", Property.OVERPOTENTIAL).known)
+
+    def test_xlsx(self):
+        content = read_ground_truth_file("Mine.XLSX", workbook_bytes(self.ROWS))
+        self.assert_content(content)
+        self.assertEqual(content.ground_truth.source, "Mine.XLSX")
+
+    def test_csv(self):
+        for delimiter in ",;":
+            for encoding in ("utf-8", "utf-8-sig"):
+                for newline in ("\n", "\r\n"):
+                    with self.subTest(delimiter=delimiter, encoding=encoding, newline=newline):
+                        data = csv_bytes(self.ROWS, delimiter, newline, encoding)
+                        content = read_ground_truth_file("mine.csv", data)
+                        self.assert_content(content)
+                        self.assertEqual(content.ground_truth.source, "mine.csv")
+
+    def test_the_header_may_hold_the_other_separator(self):
+        for text in (
+            "doi,material,Comment; note\n10.1000/a,A,x\n",
+            'doi;material;"Comment, note, more, text"\n10.1000/a;A;x\n',
+            "doi;material;Comment, note, more, text\n10.1000/a;A;x\n",
+        ):
+            with self.subTest(text):
+                content = read_ground_truth_file("a.csv", text.encode())
+                self.assertEqual(
+                    content.ground_truth.materials("10.1000/a"), [MaterialRow(material="A")]
+                )
+
+    def test_line_breaks_in_a_csv_cell_read_like_those_in_a_workbook(self):
+        for newline in ("\n", "\r\n", "\r"):
+            with self.subTest(newline=newline):
+                text = 'doi,material\n10.1000/a,"Ni\nFe"\n,B\n'.replace("\n", newline)
+                truth = read_ground_truth_file("a.csv", text.encode()).ground_truth
+                self.assertEqual(
+                    [r.material for r in truth.materials("10.1000/a")], ["Ni\nFe", "B"]
+                )
+
+    def test_a_true_or_false_cell_is_reported_without_a_value_in_both_formats(self):
+        # Excel writes a logical cell as TRUE or FALSE into a CSV.
+        cells = {
+            "a.xlsx": workbook_bytes([HEADER, row("10.1000/a", "A", eta=True)]),
+            "a.csv": csv_bytes([HEADER, row("10.1000/a", "A", eta="TRUE")]),
+        }
+        for name, data in cells.items():
+            with self.subTest(name):
+                truth = read_ground_truth_file(name, data).ground_truth
+                self.assertEqual(
+                    truth.materials("10.1000/a")[0].unparsed, {Quantity.OVERPOTENTIAL_MV: "TRUE"}
+                )
+
+    def test_a_workbook_that_understates_its_size_is_read_in_full(self):
+        data = with_part(
+            workbook_bytes([HEADER, row("10.1000/a", "A"), row(None, "B", eta=1)]),
+            "xl/worksheets/sheet1.xml",
+            b'<dimension ref="A1:K3"',
+            b'<dimension ref="A1:C2"',
+        )
+        truth = read_ground_truth_file("a.xlsx", data).ground_truth
+        self.assertEqual(
+            truth.materials("10.1000/a"),
+            [
+                MaterialRow(material="A"),
+                MaterialRow(material="B", values={Quantity.OVERPOTENTIAL_MV: 1}),
+            ],
+        )
+
+    def test_carriage_returns_in_a_workbook_cell_read_like_those_in_a_csv(self):
+        # Excel stores a carriage return as _x000D_, other writers as a character reference.
+        for stored in (b"Ni_x000D_\nFe", b"Ni_x000D_Fe", b"Ni&#13;\nFe", b"Ni&#13;Fe"):
+            with self.subTest(stored):
+                data = with_part(
+                    workbook_bytes([HEADER, row("10.1000/a", "Ni+Fe")]),
+                    "xl/worksheets/sheet1.xml",
+                    b"Ni+Fe",
+                    stored,
+                )
+                truth = read_ground_truth_file("a.xlsx", data).ground_truth
+                self.assertEqual(truth.materials("10.1000/a")[0].material, "Ni\nFe")
+
+    def test_a_workbook_that_cannot_be_read_says_why(self):
+        data = with_part(workbook_bytes(), "xl/styles.xml", b"gray125", b"no-such-pattern")
+        with self.assertRaisesRegex(ValueError, "stylesheet"):
+            read_ground_truth_file("a.xlsx", data)
+
+    def test_extra_blank_cells_in_a_csv_row_are_ignored(self):
+        content = read_ground_truth_file("a.csv", b"doi,material\n10.1000/a,A,, \n")
+        self.assertEqual(content.ground_truth.dois(), ["10.1000/a"])
+
+    def test_a_file_of_exactly_10_mb_is_read(self):
+        start = b"doi,material\n10.1000/a,A\n"
+        data = start + b"\n" * (10 * 1024 * 1024 - len(start))
+        self.assertEqual(read_ground_truth_file("a.csv", data).ground_truth.dois(), ["10.1000/a"])
+
+    def test_files_that_cannot_be_read_are_refused_with_the_reason(self):
+        zip_only = io.BytesIO()
+        with zipfile.ZipFile(zip_only, "w") as archive:
+            archive.writestr("notes.txt", "no workbook")
+        header_only = b"doi,material\n"
+        for name, data, reason in [
+            ("a.xls", header_only, r"\.xlsx or \.csv"),
+            ("a", header_only, r"\.xlsx or \.csv"),
+            ("a.csv", header_only + b"," * 10 * 1024 * 1024, "larger than 10 MB"),
+            ("a.xlsx", b"", "empty"),
+            ("a.csv", b"", "empty"),
+            ("a.csv", b"\xef\xbb\xbf", "empty"),
+            ("a.csv", b"\xef\xbb\xbf\r\n", "empty"),
+            ("a.xlsx", workbook_bytes([]), "empty"),
+            ("a.csv", b"material;x\n", "missing column 'doi'"),
+            ("a.csv", b"doi;x\n", "missing column 'material'"),
+            ("a.xlsx", workbook_bytes([("Title", "Material")]), "missing column 'doi'"),
+            ("a.xlsx", workbook_bytes([("doi", "Title")]), "missing column 'material'"),
+            ("a.xlsx", header_only, "not an .xlsx workbook"),
+            ("a.xlsx", zip_only.getvalue(), "not an .xlsx workbook"),
+            ("a.xlsx", workbook_bytes()[:2000], "not an .xlsx workbook"),
+            ("a.csv", "doi,material\n10.1000/a,Fe₂O₃ µ\n".encode("utf-16"), "CSV UTF-8"),
+            ("a.csv", "doi,material\n10.1000/a,µ\n".encode("cp1252"), "CSV UTF-8"),
+            ("a.csv", b'doi,material\n10.1000/a,"A\n10.1000/b,B\n', "not a readable CSV"),
+            ("a.csv", b'material;x\n"Ni, Fe";1\n', "missing column 'doi'"),
+            ("a.csv", b"My truth\ndoi,material\n10.1000/a,A\n", "missing column 'doi'"),
+            ("a.csv", b"doi;x\n10.1000/a;1;2\n", "missing column 'material'"),
+            # An unquoted decimal comma would move the values into the wrong columns.
+            ("a.csv", b"doi,material,x\n,,\n10.1000/a,A,12,5\n", "row 3 has more cells"),
+            ("a.csv", b"doi,material\nsupplement,A\n", "row 2: not a DOI: 'supplement'"),
+        ]:
+            with self.subTest(name=name, reason=reason, size=len(data)):
+                with self.assertRaisesRegex(ValueError, reason) as caught:
+                    read_ground_truth_file(name, data)
+                self.assertTrue(str(caught.exception).startswith(f"{name}: "))
 
 
 ONE_PAPER = [HEADER, row("10.1000/one", "X", eta=250)]

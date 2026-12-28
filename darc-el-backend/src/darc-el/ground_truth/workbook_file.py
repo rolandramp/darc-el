@@ -15,11 +15,10 @@ from infra.errors import NotFound
 from pydantic import BaseModel, Field
 from vocabulary import Property
 
-from .workbook import load_ground_truth, read_workbook
+from .file_reader import read_ground_truth_file
+from .workbook import read_workbook
 
-MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-_ZIP_MAGIC = b"PK\x03\x04"  # an .xlsx is a zip archive
 
 
 class GroundTruthVersion(BaseModel):
@@ -86,7 +85,7 @@ class GroundTruthFile:
         status.row_count = len(rows)
         status.covered_properties = sorted(content.covered_properties, key=lambda p: p.value)
         status.orphan_rows = content.orphan_rows
-        status.unparsed_cell_count = sum(len(row.unparsed) for row in rows)
+        status.unparsed_cell_count = content.unparsed_cell_count
         return status
 
     def replace(self, file_name: str, data: bytes) -> GroundTruthStatus:
@@ -95,18 +94,10 @@ class GroundTruthFile:
         ValueError, and nothing changes, when it is not a readable .xlsx Ground Truth."""
         if Path(file_name).suffix.lower() != ".xlsx":
             raise ValueError(f"{file_name}: the Ground Truth must be an .xlsx workbook")
-        if len(data) > MAX_UPLOAD_BYTES:
-            raise ValueError(f"{file_name}: larger than {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
-        if not data.startswith(_ZIP_MAGIC):
-            raise ValueError(f"{file_name}: not an .xlsx workbook")
+        read_ground_truth_file(file_name, data)
         with self._lock:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             self._upload_path.write_bytes(data)
-            try:
-                load_ground_truth(self._upload_path)
-            except Exception as exc:
-                self._upload_path.unlink(missing_ok=True)
-                raise ValueError(f"{file_name}: not a readable Ground Truth: {exc}") from exc
             if self.path.is_file():
                 os.replace(self.path, self.previous_path)
             os.replace(self._upload_path, self.path)

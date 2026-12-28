@@ -816,11 +816,32 @@ its previous version. Changes apply from the next request; runs already going on
 version they loaded. Before this, the workbook was `data/Literature_search.xlsx`: move it to
 `data/ground_truth/ground_truth.xlsx` (the old path is no longer read).
 
-**Ground Truth sheet.** A row with a DOI starts a paper; the rows below it, up to the
-next DOI, are further materials of the same paper. Columns are found by header name
-(`Overpotential (mV)`, `Stability test (h)`, `Activation energy (kJ/mol)`, …). A blank
-cell means "not reported". Adding an `Activation energy (kJ/mol)` column makes Eₐ
-scorable without code changes.
+**Ground Truth sheet.** The format of a Ground Truth file, `.xlsx` or `.csv`. The upload above still
+takes only `.xlsx`; the reader for both is `read_ground_truth_file`.
+
+- The first row is the header. Columns are found by header name, in any case and order; others are
+  ignored. `doi` and `material` are required. The rest: `Overpotential (mV)`,
+  `Activation energy (kJ/mol)`, `Stability test (h)`, `Stability test (CV cycles)`,
+  `Performance loss (%)`, `Catalyst loss (%)` and `Economic Viability`. A column makes its Property
+  assessed, and so scorable, for the file's Documents: adding `Activation energy (kJ/mol)` is
+  enough for Eₐ.
+- One row per material. A row with a DOI starts a Document; the rows below it, up to the next DOI, are
+  further materials of the same Document. A DOI that occurs again adds rows to its Document. Rows above
+  the first DOI are left out and reported by number.
+- A blank cell means "not reported". A cell that is not a number (`~300`, also `nan` and `inf`)
+  counts as reported, without a value to compare.
+- `not assessed` (in any case) means that nobody looked for the Property in that Document, so it is
+  not scored there. It must stand in every row of the Document and every column of the Property that
+  the file has; in only some of them, the file is refused with the row number.
+- A comma in a number is the decimal sign: `12,5` is 12.5. Thousands separators are not supported:
+  the text `1,200` is read as 1.2.
+- `.xlsx`: the first sheet is read.
+- `.csv`: UTF-8, with or without a byte order mark; in Excel, save it as "CSV UTF-8". The separator is
+  a comma or a semicolon, found from the header row. Cells that hold the separator or a line break
+  stand in double quotes; a row with a filled cell beyond the last header column is refused, as
+  its values would be read from the wrong columns. Excel writes numbers into a CSV as the sheet shows them, so rounded or
+  formatted cells (`5%`) differ from the `.xlsx`.
+- At most 10 MB. A file that cannot be read in full is refused with the reason.
 
 ### Chunk versions
 
@@ -1230,7 +1251,7 @@ The Ground Truth records per Document which Properties were assessed (covered). 
 cover the Property has the status `no_ground_truth`: it counts in `documents`, `found_rate` and
 `unverified_rate`, which need no Ground Truth, and in no other score. So precision, recall, F1, accuracy
 and the value scores of one row can rest on fewer Documents than `documents - missing`. In the workbook, a
-column covers its Property for every Document.
+column covers its Property for every Document except those marked `not assessed` in it.
 
 **Is the Property reported?** For every Document that covers the Property. Each counts once;
 it is reported in the Ground Truth when a cell of the Property is not blank:
@@ -1293,7 +1314,7 @@ and `expected_matched`, `found_values`, `found_matched` and `found_unscorable`, 
 | `text_extraction/` | Text Extraction: pypdf, OCR and reading figures, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation, and the `/extract` and `/ocr` routes |
 | `indexing/` | Indexing: Chunk cutting, the embedding model, the indexer, the chunk store (Neo4j and in memory), its Background Operation and `/renditions/index` routes |
 | `analysis/` | Analysis: the models (answers, Findings, runs, Finding keys), Prompt Sets (checking, fingerprints, the versioned repository in Neo4j and in memory, seeding), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, the retrieval check, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |
-| `ground_truth/` | Ground Truth: the expected values and the assessed Properties per Document, reading the workbook, the workbook file and its previous version (replace, restore, delete), and the `/ground-truth` routes |
+| `ground_truth/` | Ground Truth: the expected values and the assessed Properties per Document, reading `.xlsx` and `.csv` files, the workbook file and its previous version (replace, restore, delete), and the `/ground-truth` routes |
 | `benchmark/` | Benchmark: scoring Findings against the Ground Truth, the summaries, the CSV and text output, and the `/benchmark` route |
 | `corpus_analysis/` | Corpus Analysis: the Reporting Matrix, readiness, export, and the `/corpus` and `/corpus/export` routes |
 | `pipeline/` | Pipeline: the stage order from Text Extraction to the Benchmark, cancelling between stages, the stage reports, its Background Operation and the `/pipeline` routes |

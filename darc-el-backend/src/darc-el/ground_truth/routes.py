@@ -9,7 +9,8 @@ from fastapi.responses import FileResponse
 from infra.errors import NotFound
 from starlette.concurrency import run_in_threadpool
 
-from .workbook_file import MAX_UPLOAD_BYTES, XLSX_MEDIA_TYPE
+from .file_reader import MAX_UPLOAD_BYTES
+from .workbook_file import XLSX_MEDIA_TYPE
 
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
