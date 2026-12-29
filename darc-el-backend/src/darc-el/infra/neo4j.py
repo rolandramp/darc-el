@@ -9,6 +9,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
+# Here, not in the functions that use it: requests that load the driver at the same time can see it
+# half loaded and fail.
+from neo4j import GraphDatabase
+from neo4j.exceptions import DatabaseUnavailable, DriverError, Neo4jError, SessionExpired
+from neo4j.exceptions import ServiceUnavailable as Neo4jUnavailable
 from pydantic import BaseModel, Field, model_validator
 
 from .errors import ServiceUnavailable, Unavailable
@@ -55,8 +60,6 @@ class Neo4jConnection(BaseModel):
         return self
 
     def create_driver(self) -> Any:
-        from neo4j import GraphDatabase
-
         return GraphDatabase.driver(
             self.uri,
             auth=(self.user, self.password),
@@ -111,9 +114,6 @@ def reachable() -> Iterator[None]:
     """Neo4j out of reach → ServiceUnavailable (503); any other failure of the driver or
     the database → Unavailable (502). The block's own errors (an invalid text, a
     conflict) pass through."""
-    from neo4j.exceptions import DatabaseUnavailable, DriverError, Neo4jError, SessionExpired
-    from neo4j.exceptions import ServiceUnavailable as Neo4jUnavailable
-
     try:
         yield
     except (Neo4jUnavailable, SessionExpired, DatabaseUnavailable) as exc:
