@@ -73,6 +73,19 @@ describe("The page of one Document", { concurrency: 1 }, () => {
             assert.deepEqual((await layout(page)).pdf, pdf);
         }, windowSize(1400, 900)));
 
+    it("gives the PDF most of a wide window", () => onDocument(FULL, async (page) => {
+        const { pdf, clientHeight, clientWidth } = await layout(page);
+        assert.ok(pdf.width > 0.55 * clientWidth, `the PDF is ${pdf.width} px wide`);
+        assert.ok(pdf.height > 0.8 * clientHeight, `the PDF is ${pdf.height} px high`);
+    }, windowSize(1920, 950)));
+
+    it("gives the PDF the room that a Document without Ground Truth leaves", () =>
+        onDocument(NO_GROUND_TRUTH, async (page) => {
+            const { pdf, card, clientWidth } = await layout(page);
+            assert.ok(pdf.right <= card.left, "side by side");
+            assert.ok(pdf.width > 0.75 * clientWidth, `the PDF is ${pdf.width} px wide`);
+        }, windowSize(1920, 950)));
+
     it("stacks on a narrow window, the PDF first, without widening the page", () =>
         onDocument(FULL, async (page) => {
             const { pdf, card, clientHeight, clientWidth, scrollWidth } = await layout(page);

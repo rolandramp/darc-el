@@ -106,7 +106,9 @@ embedding server or Neo4j they need is not up.
 `/document/view/<doi>/` shows a Document's PDF, in the browser's own viewer, beside the Ground Truth stored for it, to
 check one against the other. It is read only: correct a wrong value in the file and import that again with **Replace
 conflicting Documents**. `?page=N` opens the PDF at page N of the file, which need not be the page number printed on it;
-anything but a positive whole number is ignored. **Open PDF alone** opens only the PDF. On a narrow window the
+anything but a positive whole number is ignored. **Open PDF alone** opens only the PDF. The page uses the whole
+window: the values take only the width they need, at most 40%, and the PDF gets the rest. In Chrome and Edge the PDF
+opens without its thumbnails and as wide as its frame; the viewer's own buttons change both. On a narrow window the
 values are below the PDF.
 
 The values are one row per material, in stored order, under the import file's name and date and the number of materials.

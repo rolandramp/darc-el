@@ -672,7 +672,7 @@ def document_view_page(request, doi: str):
     context = {
         "active_page": "document",
         "doi": doi,
-        "pdf_fragment": f"#page={page[1]}" if page else "",
+        "page": page[1] if page else None,
     }
     return render(request, "webapp/document_view.html", context)
 

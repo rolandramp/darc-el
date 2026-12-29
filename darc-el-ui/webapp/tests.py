@@ -1,6 +1,8 @@
 import json
 import re
+import tempfile
 import threading
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
@@ -2072,6 +2074,23 @@ class GroundTruthValuesTest(SimpleTestCase):
         self.assertIn("connection refused", html)
 
 
+class StylesheetTest(SimpleTestCase):
+    def address(self, css):
+        """The stylesheet's address on a page, when the file holds `css`."""
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder, "styles.css")
+            file.write_text(css, encoding="utf-8")
+            with patch("django.contrib.staticfiles.finders.find", return_value=str(file)):
+                page = self.client.get(reverse("home")).content.decode()
+        return re.search('<link rel="stylesheet" href="([^"]*)"', page)[1]
+
+    def test_a_changed_stylesheet_gets_another_address_so_no_browser_uses_an_old_copy(self):
+        first = self.address("a { color: red }")
+        self.assertTrue(first.startswith("/static/webapp/styles.css"), first)
+        self.assertEqual(self.address("a { color: red }"), first)
+        self.assertNotEqual(self.address("a { color: blue }"), first)
+
+
 class DocumentViewPageTest(SimpleTestCase):
     """The page with the PDF beside the Ground Truth; its parts are routes of their own."""
 
@@ -2087,7 +2106,7 @@ class DocumentViewPageTest(SimpleTestCase):
     def test_shows_the_doi_the_pdf_and_a_place_for_the_values(self):
         html = self.page()
         self.assertInHTML(f"<h1>{DOI_A}</h1>", html)
-        self.assertIn(f'<iframe src="/document/pdf/{DOI_A}"', html)
+        self.assertIn(f'<iframe src="/document/pdf/{DOI_A}#', html)
         self.assertIn(f'data-card="/document/ground-truth/values/{DOI_A}"', html)
         self.assertIn('<a href="/document/">', html)
         self.assertRegex(html, f'<a href="/document/pdf/{DOI_A}"[^>]*>Open PDF alone</a>')
@@ -2097,7 +2116,15 @@ class DocumentViewPageTest(SimpleTestCase):
 
     def test_a_page_number_opens_the_pdf_there(self):
         html = self.page(query="?page=5")
-        self.assertEqual(html.count(f'"/document/pdf/{DOI_A}#page=5"'), 2)
+        self.assertRegex(html, f'<iframe src="/document/pdf/{DOI_A}#page=5&amp;')
+        self.assertRegex(html, f'<a href="/document/pdf/{DOI_A}#page=5"[^>]*>Open PDF alone</a>')
+
+    def test_the_frame_shows_the_pages_as_wide_as_it_is_without_thumbnails(self):
+        for query in ("", "?page=5"):
+            with self.subTest(query):
+                address = re.search('<iframe src="([^"]*)"', self.page(query=query))[1]
+                options = QueryDict(address.replace("&amp;", "&").partition("#")[2])
+                self.assertEqual((options.get("navpanes"), options.get("view")), ("0", "FitH"))
 
     def test_anything_but_a_positive_whole_number_is_ignored(self):
         for value in ("", "0", "00", "x", "-1", "%2B5", "1.5", "5%0A", "5x", "%D9%A5", '5"'):
@@ -2107,7 +2134,7 @@ class DocumentViewPageTest(SimpleTestCase):
     def test_a_doi_with_special_characters_is_escaped(self):
         html = self.page(doi='10.1/<i>a?b#c"')
         self.assertNotIn("<i>", html)
-        self.assertIn('<iframe src="/document/pdf/10.1/%3Ci%3Ea%3Fb%23c%22"', html)
+        self.assertIn('<iframe src="/document/pdf/10.1/%3Ci%3Ea%3Fb%23c%22#', html)
 
 
 class PromptsPageTest(SimpleTestCase):

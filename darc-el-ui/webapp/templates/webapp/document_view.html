@@ -6,11 +6,14 @@
 
 {% block content %}
 {% url 'document_pdf' doi as pdf_url %}
+<div class="document-head">
 <h1>{{ doi }}</h1>
-<p><a href="{% url 'document' %}">← Documents</a> · <a href="{{ pdf_url }}{{ pdf_fragment }}" target="_blank" rel="noopener">Open PDF alone</a></p>
+<p><a href="{% url 'document' %}">← Documents</a> · <a href="{{ pdf_url }}{% if page %}#page={{ page }}{% endif %}" target="_blank" rel="noopener">Open PDF alone</a></p>
+</div>
 
 <div class="document-view">
-    <iframe src="{{ pdf_url }}{{ pdf_fragment }}" title="PDF of {{ doi }}"></iframe>
+    {# In the frame, Chrome and Edge leave out the thumbnails and fit the page to the width. #}
+    <iframe src="{{ pdf_url }}#{% if page %}page={{ page }}&amp;{% endif %}navpanes=0&amp;view=FitH" title="PDF of {{ doi }}"></iframe>
     <section class="card">
         <div class="title-row">
             <span>Ground Truth</span>
