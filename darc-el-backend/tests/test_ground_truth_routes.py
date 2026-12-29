@@ -88,6 +88,45 @@ class GroundTruthRoutesTest(RoutesFixture):
             sorted(body["documents"][0]["covered_properties"]), ["overpotential", "stability"]
         )
 
+    def test_one_document_is_read_with_its_rows_in_stored_order(self):
+        header = f"{HEADER},economic viability"
+        skip = "not assessed"
+        rows = (f"{A},S-FeCo,~300,{skip},cheap", f",Pt,320,{skip},", f",Ag,310,{skip},")
+        imported = self.import_file(*rows, f"{B},Ni,1,2,", header=header)
+        self.assertEqual(imported.status_code, 200, imported.text)
+
+        response = self.http.get(f"/ground-truth/doi:{A.upper()}")
+
+        self.assertEqual(response.status_code, 200, response.text)
+        blank = {"values": {}, "unparsed": {}, "economic_viability": None}
+        self.assertEqual(
+            response.json(),
+            {
+                "doi": A,
+                "material_count": 3,
+                "covered_properties": ["economic_viability", "overpotential"],
+                "source_file": "first.csv",
+                "imported_at": DAYS[0],
+                "materials": [
+                    {
+                        **blank,
+                        "material": "S-FeCo",
+                        "unparsed": {"overpotential_mV": "~300"},
+                        "economic_viability": "cheap",
+                    },
+                    {**blank, "material": "Pt", "values": {"overpotential_mV": 320.0}},
+                    {**blank, "material": "Ag", "values": {"overpotential_mV": 310.0}},
+                ],
+            },
+        )
+
+    def test_a_document_without_ground_truth_is_404(self):
+        self.import_file(f"{A},S-FeCo,310,")
+        http = TestClient(main.app, raise_server_exceptions=False)
+        response = http.get(f"/ground-truth/{B}")
+        self.assertEqual(response.status_code, 404, response.text)
+        self.assertIn(B, response.json()["detail"])
+
     def test_nothing_stored_is_an_empty_list(self):
         self.assertEqual(
             self.http.get("/ground-truth").json(),
@@ -152,6 +191,12 @@ class GroundTruthRoutesTest(RoutesFixture):
         self.assertEqual((response.status_code, response.json()), (200, {"removed": 2}))
         self.assertEqual(self.documents(), {})
         self.assertEqual(self.http.delete("/ground-truth").status_code, 404)
+
+    def test_reading_what_is_no_doi_is_400(self):
+        self.import_file(f"{A},S-FeCo,310,")
+        for path in ("/ground-truth/", "/ground-truth/nonsense"):
+            with self.subTest(path):
+                self.assertEqual(self.http.get(path).status_code, 400)
 
     def test_deleting_what_is_no_doi_deletes_nothing(self):
         self.import_file(f"{A},S-FeCo,310,")
@@ -260,6 +305,7 @@ class ConsumersTest(RoutesFixture):
         self.assertEqual(len(self.store.list_runs()), runs)
         for answer in (
             self.http.get("/ground-truth"),
+            self.http.get(f"/ground-truth/{A}"),
             self.import_file(f"{A},S-FeCo,310,"),
             self.http.post("/benchmark", json={}),
         ):

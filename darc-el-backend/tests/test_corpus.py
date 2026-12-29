@@ -5,6 +5,7 @@ import time
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+from urllib.parse import quote, unquote
 
 import workspace
 from corpus import (
@@ -18,6 +19,7 @@ from corpus import (
     rendition_file,
     with_frontmatter,
 )
+from fastapi.responses import FileResponse
 from fastapi.testclient import TestClient
 from ground_truth import InMemoryGroundTruthStore
 from indexing import (
@@ -727,6 +729,91 @@ class DocumentRoutesTest(CorpusFixture):
         self.assertEqual(figures.status_code, 200)
         self.assertIn("With figures.", figures.text)
         self.assertEqual(missing.status_code, 404)
+
+    def test_read_pdf(self):
+        content = PDF + bytes(range(256))
+        (self.source / "10.1039_D3MH02090H.pdf").write_bytes(content)
+        with TestClient(main.app) as client:
+            response = client.get(f"/documents/{DOI_B}/pdf")
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.content, content)
+        self.assertEqual(response.headers["content-type"], "application/pdf")
+        self.assertEqual(
+            response.headers["content-disposition"], 'inline; filename="10.1039_D3MH02090H.pdf"'
+        )
+
+    def test_read_pdf_finds_the_file_whatever_the_doi_looks_like(self):
+        files = {
+            "10.21203_rs.3.rs-9014110_v1.pdf": "10.21203/rs.3.rs-9014110/v1",  # an override
+            "10.1016_S0920-5861(03)00130-5.pdf": "10.1016/s0920-5861(03)00130-5",
+        }
+        overrides = str(REPO_ROOT / "config" / "doi_overrides.yaml")
+        with (
+            patch.dict("os.environ", {"DOI_OVERRIDES_PATH": overrides}),
+            TestClient(main.app) as client,
+        ):
+            for name, doi in files.items():
+                (self.source / name).write_bytes(PDF + name.encode())
+                for path in (doi, quote(doi, safe=""), f"https://doi.org/{doi.upper()}"):
+                    with self.subTest(path):
+                        response = client.get(f"/documents/{path}/pdf")
+                        self.assertEqual(response.status_code, 200, response.text)
+                        self.assertEqual(response.content, PDF + name.encode())
+                        disposition = response.headers["content-disposition"]
+                        self.assertTrue(disposition.startswith("inline; "), disposition)
+                        self.assertIn(name, unquote(disposition))
+
+    def test_read_pdf_of_text_that_is_no_doi_is_400(self):
+        with TestClient(main.app) as client:
+            for text in ("notes", "10.1039", "..%2Fdata%2Fnotes", "10.1039/..%2Fnotes"):
+                with self.subTest(text):
+                    response = client.get(f"/documents/{text}/pdf")
+                    self.assertEqual(response.status_code, 400, response.text)
+
+    def test_read_pdf_of_an_unknown_doi_is_404(self):
+        with TestClient(main.app, raise_server_exceptions=False) as client:
+            response = client.get("/documents/10.9999/none/pdf")
+        self.assertEqual(response.status_code, 404, response.text)
+        self.assertIn("10.9999/none", response.json()["detail"])
+
+    def test_read_pdf_is_asked_for_again_after_the_document_was_replaced(self):
+        with TestClient(main.app) as client:
+            response = client.get(f"/documents/{DOI_B}/pdf")
+        self.assertEqual(response.headers.get("cache-control"), "no-cache")
+
+    def read_pdf_changed_before_it_is_sent(self, change):
+        """The answer when `change(path)` happens after the route returned, before the file is read."""
+        send_file = FileResponse.__call__
+
+        async def change_then_send(response, *args):
+            change(Path(response.path))
+            await send_file(response, *args)
+
+        with (
+            patch.object(FileResponse, "__call__", change_then_send),
+            TestClient(main.app, raise_server_exceptions=False) as client,
+        ):
+            return client.get(f"/documents/{DOI_B}/pdf")
+
+    def test_read_pdf_deleted_before_it_is_sent_is_404(self):
+        response = self.read_pdf_changed_before_it_is_sent(Path.unlink)
+        self.assertEqual(response.status_code, 404, response.text)
+        self.assertIn("10.1039_D3MH02090H.pdf", response.json()["detail"])
+
+    def test_read_pdf_that_fails_for_another_reason_is_not_called_deleted(self):
+        def become_a_folder(path):
+            path.unlink()
+            path.mkdir()
+
+        response = self.read_pdf_changed_before_it_is_sent(become_a_folder)
+        self.assertEqual(response.status_code, 500, response.text)
+
+    def test_read_pdf_replaced_before_it_is_sent_is_the_new_one_in_full(self):
+        content = PDF * 3
+        response = self.read_pdf_changed_before_it_is_sent(lambda path: path.write_bytes(content))
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.content, content)
+        self.assertEqual(response.headers["content-length"], str(len(content)))
 
     def test_delete_document(self):
         with TestClient(main.app) as client:
