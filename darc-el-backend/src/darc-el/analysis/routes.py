@@ -59,12 +59,15 @@ def _workspace(request: Request) -> AbstractContextManager[Any]:
             "description": "The chat model could not be reached or gave no usable answer, "
             "or the retrieval method is not configured."
         },
-        503: {"description": "Neo4j, which holds the Prompt Sets, cannot be reached."},
+        503: {
+            "description": "Neo4j, which holds the Prompt Sets and the Ground Truth, cannot be "
+            "reached."
+        },
     },
 )
 async def prompt_trial(request: Request, payload: PromptTrialRequest) -> dict[str, Any]:
     with _workspace(request) as workspace, upstream("Prompt Trial", invalid_request=True):
-        service = workspace.prompt_trial_service()
+        service = await run_in_threadpool(workspace.prompt_trial_service)  # it asks Neo4j
         result = await run_in_threadpool(service.run, payload)
     return result.model_dump(mode="json")
 

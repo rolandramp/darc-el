@@ -56,8 +56,9 @@ class BenchmarkRequest(BaseModel):
                 "`No Ground Truth Documents in scope`."
             )
         },
-        404: {"description": "No Ground Truth file."},
+        404: {"description": "There is no Ground Truth."},
         502: {"description": "Neo4j failed."},
+        503: {"description": "Neo4j cannot be reached."},
     },
 )
 def benchmark_runs(request: Request, payload: BenchmarkRequest, format: str = "json") -> Any:

@@ -68,7 +68,9 @@
     "–" means the value was not sent, so the Provider's default applied; "?" means the run did not record it. Runs that
     recorded no Model Parameters are never merged with newer ones; a run with only the JSON schema
     unrecorded counts as having it on.
-    "-" means not measurable, not 0: no Ground Truth column for the Property (only Found and Unverified are
+    Only Documents for which the Ground Truth assessed the Property count for P, R, F1, Acc, Value P and Value R;
+    Found and Unverified use all.
+    "-" means not measurable, not 0: the Property was assessed for none of the Documents (only Found and Unverified are
     measured), nothing to divide by, or for F1 a P and R of 0. Value P and Value R are measured for
     Overpotential and Stability only. Hover a column header for its meaning.
     {% if report.excluded_dois %}Few-shot example sources are not scored: {{ report.excluded_dois|join:", " }}.{% endif %}

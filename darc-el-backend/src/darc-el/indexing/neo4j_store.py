@@ -5,36 +5,17 @@ and of the last Indexing outcome per Rendition and Chunk set:
 from __future__ import annotations
 
 import json
-from typing import Literal
+from typing import Any, Literal
 
 from corpus import SourceText
-from infra.neo4j import Neo4jConnection
+from infra.neo4j import Neo4jStore, lock_document
 from vocabulary import Rendition
 
 from .store import IndexRecord, RenditionChunk, RetrievedChunk
 from .versions import ChunkSet
 
 
-class Neo4jChunkStore:
-    def __init__(self, connection: Neo4jConnection) -> None:
-        self.connection = connection
-        self._driver = None
-        self._schema_ready = False
-
-    def close(self) -> None:
-        if self._driver is not None:
-            self._driver.close()
-            self._driver = None
-
-    def _session(self):
-        if self._driver is None:
-            self._driver = self.connection.create_driver()
-        session = self._driver.session()
-        if not self._schema_ready:
-            self.connection.ensure_schema(session)
-            self._schema_ready = True
-        return session
-
+class Neo4jChunkStore(Neo4jStore):
     def count(self, doi: str, rendition: Rendition, chunk_set: ChunkSet) -> int:
         with self._session() as session:
             record = session.execute_read(
@@ -64,44 +45,47 @@ class Neo4jChunkStore:
         dimensions = {len(c.embedding) for c in chunks if c.embedding is not None}
         if len(dimensions) > 1:
             raise ValueError(f"Chunks carry embeddings of mixed sizes: {sorted(dimensions)}")
+
+        def write(tx: Any) -> None:
+            lock_document(tx, doi)
+            tx.run(
+                """
+                MERGE (d:Document {doi: $doi})
+                ON CREATE SET d.file_name = $file_name,
+                              d.source_type = 'pdf',
+                              d.updated_at = datetime()
+                MERGE (d)-[:HAS_INDEX]->
+                      (i:RenditionIndex {rendition: $rendition, chunk_set: $chunk_set})
+                SET i.text_hash = $text_hash, i.figure_values = $figure_values
+                WITH d
+                OPTIONAL MATCH (d)-[:HAS_CHUNK]->
+                      (old:DocumentChunk {rendition: $rendition, chunk_set: $chunk_set})
+                DETACH DELETE old
+                WITH DISTINCT d
+                UNWIND $chunks AS chunk
+                  CREATE (c:DocumentChunk)
+                  SET c.index = chunk.index,
+                      c.page = chunk.page,
+                      c.text = chunk.text,
+                      c.embedding = chunk.embedding,
+                      c.rendition = $rendition,
+                      c.chunk_set = $chunk_set
+                  CREATE (d)-[:HAS_CHUNK]->(c)
+                """,
+                doi=doi,
+                file_name=file_name,
+                rendition=rendition.value,
+                chunk_set=chunk_set.id,
+                text_hash=source_text.text_hash,
+                figure_values=source_text.figure_values,
+                chunks=[
+                    {"index": c.index, "page": c.page, "text": c.text, "embedding": c.embedding}
+                    for c in chunks
+                ],
+            ).consume()
+
         with self._session() as session:
-            session.execute_write(
-                lambda tx: tx.run(
-                    """
-                    MERGE (d:Document {doi: $doi})
-                    ON CREATE SET d.file_name = $file_name,
-                                  d.source_type = 'pdf',
-                                  d.updated_at = datetime()
-                    MERGE (d)-[:HAS_INDEX]->
-                          (i:RenditionIndex {rendition: $rendition, chunk_set: $chunk_set})
-                    SET i.text_hash = $text_hash, i.figure_values = $figure_values
-                    WITH d
-                    OPTIONAL MATCH (d)-[:HAS_CHUNK]->
-                          (old:DocumentChunk {rendition: $rendition, chunk_set: $chunk_set})
-                    DETACH DELETE old
-                    WITH DISTINCT d
-                    UNWIND $chunks AS chunk
-                      CREATE (c:DocumentChunk)
-                      SET c.index = chunk.index,
-                          c.page = chunk.page,
-                          c.text = chunk.text,
-                          c.embedding = chunk.embedding,
-                          c.rendition = $rendition,
-                          c.chunk_set = $chunk_set
-                      CREATE (d)-[:HAS_CHUNK]->(c)
-                    """,
-                    doi=doi,
-                    file_name=file_name,
-                    rendition=rendition.value,
-                    chunk_set=chunk_set.id,
-                    text_hash=source_text.text_hash,
-                    figure_values=source_text.figure_values,
-                    chunks=[
-                        {"index": c.index, "page": c.page, "text": c.text, "embedding": c.embedding}
-                        for c in chunks
-                    ],
-                ).consume()
-            )
+            session.execute_write(write)
 
     def source_text(self, doi: str, rendition: Rendition, chunk_set: ChunkSet) -> SourceText:
         with self._session() as session:
@@ -179,61 +163,56 @@ class Neo4jChunkStore:
             if status == "indexed"
             else "SET i.status = 'failed', i.error = $error, i.failed_at = datetime()"
         )
+
+        def write(tx: Any) -> None:
+            lock_document(tx, doi)
+            tx.run(
+                """
+                MERGE (d:Document {doi: $doi})
+                ON CREATE SET d.file_name = $file_name, d.updated_at = datetime()
+                MERGE (d)-[:HAS_INDEX]->
+                      (i:RenditionIndex {rendition: $rendition, chunk_set: $chunk_set})
+                """
+                + updates,
+                doi=doi,
+                file_name=file_name,
+                rendition=rendition.value,
+                chunk_set=chunk_set.id,
+                chunk_version=chunk_set.version.name,
+                chunk_values_json=json.dumps(chunk_set.version.effective_values()),
+                embedding_model=chunk_set.embedding_model,
+                chunk_count=chunk_count,
+                source_hash=source_hash,
+                error=error,
+            ).consume()
+
         with self._session() as session:
-            session.execute_write(
-                lambda tx: tx.run(
-                    """
-                    MERGE (d:Document {doi: $doi})
-                    ON CREATE SET d.file_name = $file_name, d.updated_at = datetime()
-                    MERGE (d)-[:HAS_INDEX]->
-                          (i:RenditionIndex {rendition: $rendition, chunk_set: $chunk_set})
-                    """
-                    + updates,
-                    doi=doi,
-                    file_name=file_name,
-                    rendition=rendition.value,
-                    chunk_set=chunk_set.id,
-                    chunk_version=chunk_set.version.name,
-                    chunk_values_json=json.dumps(chunk_set.version.effective_values()),
-                    embedding_model=chunk_set.embedding_model,
-                    chunk_count=chunk_count,
-                    source_hash=source_hash,
-                    error=error,
-                ).consume()
-            )
+            session.execute_write(write)
 
     def index_states(self) -> dict[tuple[str, Rendition, str], IndexRecord]:
+        # Not execute_read: that tries again for 30 s when Neo4j is out of reach, and the
+        # Document list would wait for it.
         with self._session() as session:
-            counts = session.execute_read(
-                lambda tx: [
-                    dict(record)
-                    for record in tx.run(
-                        """
-                        MATCH (d:Document)-[:HAS_CHUNK]->(c:DocumentChunk)
-                        WHERE d.doi IS NOT NULL AND c.embedding IS NOT NULL AND c.chunk_set IS NOT NULL
-                        RETURN d.doi AS doi, c.rendition AS rendition, c.chunk_set AS chunk_set,
-                               count(c) AS n
-                        """
-                    )
-                ]
-            )
-            records = session.execute_read(
-                lambda tx: [
-                    dict(record)
-                    for record in tx.run(
-                        """
-                        MATCH (d:Document)-[:HAS_INDEX]->(i:RenditionIndex)
-                        WHERE d.doi IS NOT NULL AND i.chunk_set IS NOT NULL
-                        RETURN d.doi AS doi, i.rendition AS rendition, i.chunk_set AS chunk_set,
-                               i.chunk_version AS chunk_version,
-                               i.chunk_values_json AS chunk_values_json,
-                               i.embedding_model AS embedding_model, i.status AS status,
-                               toString(i.indexed_at) AS indexed_at, i.source_hash AS source_hash,
-                               i.error AS error
-                        """
-                    )
-                ]
-            )
+            counts = session.run(
+                """
+                MATCH (d:Document)-[:HAS_CHUNK]->(c:DocumentChunk)
+                WHERE d.doi IS NOT NULL AND c.embedding IS NOT NULL AND c.chunk_set IS NOT NULL
+                RETURN d.doi AS doi, c.rendition AS rendition, c.chunk_set AS chunk_set,
+                       count(c) AS n
+                """
+            ).data()
+            records = session.run(
+                """
+                MATCH (d:Document)-[:HAS_INDEX]->(i:RenditionIndex)
+                WHERE d.doi IS NOT NULL AND i.chunk_set IS NOT NULL
+                RETURN d.doi AS doi, i.rendition AS rendition, i.chunk_set AS chunk_set,
+                       i.chunk_version AS chunk_version,
+                       i.chunk_values_json AS chunk_values_json,
+                       i.embedding_model AS embedding_model, i.status AS status,
+                       toString(i.indexed_at) AS indexed_at, i.source_hash AS source_hash,
+                       i.error AS error
+                """
+            ).data()
         chunk_counts = {
             (row["doi"], Rendition(row["rendition"]), row["chunk_set"]): int(row["n"])
             for row in counts

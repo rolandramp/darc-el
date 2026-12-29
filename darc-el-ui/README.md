@@ -76,11 +76,16 @@ are Stale afterwards. Re-extracting, re-indexing and deleting ask for confirmati
 A **Chunk version** select (`GET /chunk-versions`, kept in `?chunking=`) picks the version that
 Indexing uses; the Indexing states, the counts and "Index … that need it" are about that version.
 Each Rendition also lists every Chunk set it has, with its state and Chunk count.
-Its Ground Truth card shows whether the Ground Truth workbook is there (`GET /ground-truth`), when
-it and the previous version were uploaded, how many papers and material rows it holds and which
-Properties it covers. It uploads or replaces the workbook (`PUT /ground-truth`), downloads it
-(`/document/ground-truth.xlsx`), restores the previous version (`POST /ground-truth/restore`) and
-deletes it (`DELETE /ground-truth`); restore and delete ask for confirmation.
+Its Ground Truth card imports a file, `.xlsx` or `.csv` (`POST /ground-truth/import`), and says how many
+Documents were added, skipped and replaced. A Document stored with other values stays as it is, and a
+warning names it with the file and date of the stored values, unless **Replace conflicting Documents** is
+ticked. The card lists every Document with Ground Truth, also those without a PDF, with its number of
+materials, its Properties, file and import date (`GET /ground-truth`), in pages of 25 rows. **Delete** removes one
+Document's Ground Truth (`DELETE /ground-truth/{doi}`) and **Delete all** all of it
+(`DELETE /ground-truth`); both ask for confirmation. **Download CSV** and **Download .xlsx**
+(`GET /ground-truth/file?format=csv|xlsx`, shown once something is stored) give the whole Ground Truth as a
+file that can be imported again. Columns the backend does not store, such as Tafel slope and Comment, are
+not in it.
 It also counts, per Rendition, the Documents extracted and indexed, and lists the Documents
 not ready (failed Text Extraction, failed Indexing or Stale Chunks), each with Delete.
 A Document whose PDF has only one page (`possibly_incomplete`) has a **possibly incomplete** badge; the page

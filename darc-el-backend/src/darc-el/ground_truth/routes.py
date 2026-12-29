@@ -1,20 +1,33 @@
-"""HTTP routes of Ground Truth: its status, download, replace, restore and delete."""
+"""HTTP routes of Ground Truth: what is stored, importing and downloading a file, and deleting one
+or all."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Annotated, Any
 
-from fastapi import APIRouter, File, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, File, Form, Request, UploadFile
+from fastapi.responses import Response
+from infra.doi import normalize_doi
 from infra.errors import NotFound
 from starlette.concurrency import run_in_threadpool
 
-from .workbook_file import MAX_UPLOAD_BYTES, XLSX_MEDIA_TYPE
+from .file_reader import MAX_UPLOAD_BYTES, read_ground_truth_file
+from .file_writer import write_csv, write_xlsx
+from .store import ImportResult, StoredGroundTruth
 
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
 router = APIRouter()
+
+_CSV = "text/csv; charset=utf-8"
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_DOWNLOADS = {"csv": (write_csv, _CSV), "xlsx": (write_xlsx, _XLSX)}
+
+_NEO4J_ERRORS: dict[int | str, dict[str, Any]] = {
+    502: {"description": "Neo4j failed or is not configured."},
+    503: {"description": "Neo4j cannot be reached."},
+}
 
 
 def _workspace(request: Request) -> AbstractContextManager[Any]:
@@ -22,87 +35,137 @@ def _workspace(request: Request) -> AbstractContextManager[Any]:
     return request.app.state.workspace()
 
 
+def _summary(stored: StoredGroundTruth) -> dict[str, Any]:
+    return {
+        "doi": stored.doi,
+        "material_count": len(stored.ground_truth.materials),
+        "covered_properties": sorted(p.value for p in stored.ground_truth.covered_properties),
+        "source_file": stored.source_file,
+        "imported_at": stored.imported_at,
+    }
+
+
 @router.get(
     "/ground-truth",
-    summary="Ground Truth status",
+    summary="List the Ground Truth",
     description=(
-        "Whether the Ground Truth workbook is there (GROUND_TRUTH_PATH), when it and the "
-        "previous version were uploaded, and what it holds: papers, material rows, the "
-        "Properties it has columns for, and rows or cells it cannot use. `error` says why an "
-        "unreadable workbook cannot be read."
+        "How many Documents and materials the Ground Truth holds, and per Document, by DOI: its "
+        "number of materials, the Properties that were assessed (`covered_properties`), and the "
+        "name and date of the import it came from. A Document may have Ground Truth without a PDF."
     ),
-    response_description="The Ground Truth status.",
+    response_description="The totals and the Documents; an empty list when nothing is stored.",
+    responses=_NEO4J_ERRORS,
 )
-def ground_truth_status(request: Request) -> dict[str, Any]:
+def list_ground_truth(request: Request) -> dict[str, Any]:
     with _workspace(request) as workspace:
-        return workspace.ground_truth_file().status().model_dump(mode="json")
+        documents = [_summary(stored) for stored in workspace.ground_truth_store().read_all()]
+    return {
+        "document_count": len(documents),
+        "material_count": sum(document["material_count"] for document in documents),
+        "documents": documents,
+    }
+
+
+@router.post(
+    "/ground-truth/import",
+    summary="Import a Ground Truth file",
+    description=(
+        "Adds the Documents of an .xlsx or .csv file (at most 10 MB) to the Ground Truth, all or "
+        "nothing. A Document stored with the same content is skipped. One stored with other "
+        "content is a conflict: it stays as it is and is named in `conflicts` with the file and "
+        "date it came from, unless `replace` is true. Documents that the file does not hold stay. "
+        "The file is read in full first, so an unreadable one changes nothing. Work already going "
+        "on keeps the Ground Truth it loaded."
+    ),
+    response_description=(
+        "The DOIs added, skipped and replaced, the conflicts, the rows above the first DOI, which "
+        "are left out (`orphan_rows`), and how many cells are not a number."
+    ),
+    responses={
+        400: {"description": "Not .xlsx or .csv, too large, or not a readable Ground Truth."},
+        **_NEO4J_ERRORS,
+    },
+)
+async def import_ground_truth(
+    request: Request,
+    file: Annotated[UploadFile, File(description="The Ground Truth file (.xlsx or .csv).")],
+    replace: Annotated[
+        bool, Form(description="Overwrite Documents stored with other content.")
+    ] = False,
+) -> dict[str, Any]:
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+
+    def run() -> ImportResult:
+        content = read_ground_truth_file(file.filename or "upload", data)
+        with _workspace(request) as workspace:
+            return workspace.ground_truth_store().import_file(content, replace=replace)
+
+    return (await run_in_threadpool(run)).model_dump(mode="json")
 
 
 @router.get(
     "/ground-truth/file",
     summary="Download the Ground Truth",
-    description="The workbook the backend uses as the Ground Truth, byte for byte.",
-    response_class=FileResponse,
-    responses={404: {"description": "There is no Ground Truth."}},
-)
-def download_ground_truth(request: Request) -> FileResponse:
-    with _workspace(request) as workspace:
-        path = workspace.ground_truth_file().path
-    if not path.is_file():
-        raise NotFound(f"No Ground Truth at {path}")
-    return FileResponse(path, media_type=XLSX_MEDIA_TYPE, filename=path.name)
-
-
-@router.put(
-    "/ground-truth",
-    summary="Upload or replace the Ground Truth",
     description=(
-        "Stores the .xlsx workbook (at most 10 MB) as the Ground Truth, under its fixed name "
-        "whatever the file is called. It is read in full first: a file that is not a readable "
-        "Ground Truth is rejected and the current one stays. The version it replaces is kept "
-        "as the previous one (POST /ground-truth/restore). Runs already going on keep the "
-        "version they loaded."
+        "The whole Ground Truth as a file in the import format, with `format` `csv` or `xlsx`: a "
+        "backup, a file to edit and import again, or one to import on another install. It holds "
+        "only what is stored, so columns that an import ignores, such as Tafel slope and Comment, "
+        "are not in it. The same Ground Truth always gives the same CSV."
     ),
-    response_description="The Ground Truth status after the upload.",
-    responses={400: {"description": "Not an .xlsx, too large, or not a readable Ground Truth."}},
+    response_class=Response,
+    responses={
+        200: {"content": {"text/csv": {}, _XLSX: {}}},
+        400: {"description": "Unknown format."},
+        404: {"description": "There is no Ground Truth."},
+        413: {"description": "A text does not fit in an .xlsx cell; the CSV has no such limit."},
+        **_NEO4J_ERRORS,
+    },
 )
-async def upload_ground_truth(
-    request: Request,
-    file: UploadFile = File(..., description="The Ground Truth workbook (.xlsx)."),
-) -> dict[str, Any]:
-    data = await file.read(MAX_UPLOAD_BYTES + 1)
+def download_ground_truth(request: Request, format: str) -> Response:
+    if format not in _DOWNLOADS:
+        raise ValueError("format must be csv or xlsx")
+    write, media_type = _DOWNLOADS[format]
     with _workspace(request) as workspace:
-        store = workspace.ground_truth_file()
-    status = await run_in_threadpool(store.replace, file.filename or "upload", data)
-    return status.model_dump(mode="json")
-
-
-@router.post(
-    "/ground-truth/restore",
-    summary="Restore the previous Ground Truth",
-    description=(
-        "Swaps the current and the previous version, so restoring can itself be undone. "
-        "Without a current version the previous one becomes current."
-    ),
-    response_description="The Ground Truth status after the swap.",
-    responses={404: {"description": "There is no previous version."}},
-)
-def restore_ground_truth(request: Request) -> dict[str, Any]:
-    with _workspace(request) as workspace:
-        return workspace.ground_truth_file().restore().model_dump(mode="json")
+        documents = {
+            stored.doi: stored.ground_truth for stored in workspace.ground_truth_store().read_all()
+        }
+    if not documents:
+        raise NotFound("There is no Ground Truth to download")
+    return Response(
+        content=write(documents),
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="ground_truth.{format}"'},
+    )
 
 
 @router.delete(
     "/ground-truth",
-    summary="Delete the Ground Truth",
+    summary="Delete the whole Ground Truth",
     description=(
-        "Removes the Ground Truth and its previous version. Benchmarks are then unavailable "
-        "and runs without DOIs cover the whole Corpus; Property Findings are kept."
+        "Benchmarks are then unavailable and runs without a scope cover the whole Corpus. PDFs, "
+        "Markdown Renditions and Property Findings are kept."
     ),
-    response_description="The files removed.",
-    responses={404: {"description": "There is no Ground Truth."}},
+    response_description="How many Documents had Ground Truth.",
+    responses={404: {"description": "There is no Ground Truth."}, **_NEO4J_ERRORS},
 )
 def delete_ground_truth(request: Request) -> dict[str, Any]:
     with _workspace(request) as workspace:
-        removed = workspace.ground_truth_file().delete()
-    return {"removed": removed}
+        return {"removed": workspace.ground_truth_store().delete_all()}
+
+
+@router.delete(
+    "/ground-truth/{doi:path}",
+    summary="Delete one Document's Ground Truth",
+    description="The Document itself and its Property Findings are kept.",
+    response_description="The DOI whose Ground Truth was deleted.",
+    responses={
+        400: {"description": "Not a DOI."},
+        404: {"description": "The Document has no Ground Truth."},
+        **_NEO4J_ERRORS,
+    },
+)
+def delete_document_ground_truth(request: Request, doi: str) -> dict[str, Any]:
+    doi = normalize_doi(doi)
+    with _workspace(request) as workspace:
+        workspace.ground_truth_store().delete(doi)
+    return {"doi": doi}

@@ -19,11 +19,14 @@ _RESOLVER_PREFIX = re.compile(r"^(?:https?://)?(?:dx\.)?doi\.org/|^doi:\s*", re.
 def normalize_doi(raw: str) -> str:
     """Canonical form used as the Document identity: bare DOI, lower case.
 
-    DOIs are case-insensitive, and the corpus writes them in mixed case.
+    DOIs are case-insensitive, and the corpus writes them in mixed case. A `.` or `..` between
+    slashes is refused: HTTP clients resolve it, and the request would reach another route.
     """
     doi = _RESOLVER_PREFIX.sub("", raw.strip()).strip()
     prefix, sep, suffix = doi.partition("/")
     if not sep or not suffix or not _DOI_PREFIX.match(prefix):
+        raise ValueError(f"not a DOI: {raw!r}")
+    if not {".", ".."}.isdisjoint(suffix.split("/")):
         raise ValueError(f"not a DOI: {raw!r}")
     return doi.lower()
 

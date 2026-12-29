@@ -2,11 +2,15 @@
 throwaway database (it is wiped), against Neo4j; and the constraints a new database gets."""
 
 import os
+import socket
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 from corpus import SourceText
 from indexing import ChunkSet, InMemoryChunkStore, Neo4jChunkStore, RenditionChunk
 from infra.neo4j import CONSTRAINTS, Neo4jConnection, reset_applied
+from neo4j.exceptions import ServiceUnavailable
 from vocabulary import Rendition
 
 from tests.fakes import WINDOW
@@ -32,6 +36,53 @@ class ChunkSetTest(unittest.TestCase):
         larger = WINDOW.model_copy(update={"size": 1300})
         sets = [FIRST, SECOND, OTHER_MODEL, ChunkSet(version=larger, embedding_model=NOMIC)]
         self.assertEqual(len({chunk_set.id for chunk_set in sets}), 4)
+
+
+class UnreachableNeo4jTest(unittest.TestCase):
+    def test_the_index_states_fail_at_once_also_when_the_schema_is_applied_already(self):
+        # The Document list asks for them; the UI does not wait the 30 s that the driver's
+        # managed transactions try again for.
+        connection = Neo4jConnection(
+            uri="bolt://127.0.0.1:1", password="unused", apply_schema=False
+        )
+        store = Neo4jChunkStore(connection)
+        self.addCleanup(store.close)
+        started = time.monotonic()
+        with self.assertRaises(ServiceUnavailable):
+            store.index_states()
+        self.assertLess(time.monotonic() - started, 10)
+
+    def test_a_neo4j_that_accepts_the_connection_and_never_answers_fails_in_time(self):
+        with socket.create_server(("127.0.0.1", 0)) as silent:
+            port = silent.getsockname()[1]
+            driver = Neo4jConnection(
+                uri=f"bolt://127.0.0.1:{port}", password="unused"
+            ).create_driver()
+            self.addCleanup(driver.close)
+            started = time.monotonic()
+            with driver.session() as session, self.assertRaises(ServiceUnavailable):
+                session.run("RETURN 1").consume()
+        # The Document list reads two stores, and the UI waits 20 s for it.
+        self.assertLess(time.monotonic() - started, 8)
+
+    def test_requests_at_the_same_time_do_not_add_up_their_waits_for_the_schema(self):
+        with socket.create_server(("127.0.0.1", 0)) as silent:
+            connection = Neo4jConnection(
+                uri=f"bolt://127.0.0.1:{silent.getsockname()[1]}", password="unused"
+            )
+
+            def index_states(_):
+                store = Neo4jChunkStore(connection)
+                try:
+                    with self.assertRaises(ServiceUnavailable):
+                        store.index_states()
+                finally:
+                    store.close()
+
+            started = time.monotonic()
+            with ThreadPoolExecutor(3) as pool:
+                list(pool.map(index_states, range(3)))
+        self.assertLess(time.monotonic() - started, 9)
 
 
 class ChunkStoreContract:

@@ -70,6 +70,7 @@ class CorpusExportRequest(BaseModel):
     responses={
         400: {"description": "Unknown run, nothing to export, or invalid Prompt Set."},
         502: {"description": "Neo4j failed."},
+        503: {"description": "Neo4j cannot be reached."},
     },
 )
 def corpus_export(
@@ -92,8 +93,10 @@ def corpus_export(
         with upstream("Analysis store"):
             runs = [(run, store.run_findings(run_id)) for run_id, run in found.items()]
         few_shot = workspace.few_shot_dois(run for run, _ in runs)
-        corpus = workspace.corpus()
-    ground_truth, corpus_dois = corpus.ground_truth_dois, corpus.pdfs()
+        with upstream("Ground Truth store"):
+            truth = workspace.ground_truth
+        corpus_dois = workspace.corpus().pdfs()
+    ground_truth = set(truth.dois()) if truth else set()
     if format == "findings.csv":
         content, name = combined_findings_csv(runs, ground_truth, few_shot), "corpus_findings.csv"
     else:

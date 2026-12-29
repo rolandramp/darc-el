@@ -10,11 +10,11 @@ from __future__ import annotations
 import time
 import uuid
 from collections.abc import Callable
-from datetime import datetime, timezone
 
 from corpus import RenditionStore
 from ground_truth import GroundTruth
 from infra import tracing
+from infra.clock import utc_now
 from infra.doi import normalize_doi
 from vocabulary import AnalysisMethod, Property, Rendition
 
@@ -38,10 +38,6 @@ from .store import AnalysisStore
 # Problems with one Document x Property; the run goes on. Anything else (model or
 # database unreachable) fails the run.
 FINDING_ERRORS = (AskError, FileNotFoundError, ValueError)
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 class RunCancelled(Exception):
@@ -156,7 +152,7 @@ class AnalysisRunService:
             prompt_numbers={prop: version.number for prop, version in versions.items()},
             dois=dois,
             scope=scope,
-            started_at=_now_iso(),
+            started_at=utc_now(),
             message="Run planned.",
             traced=tracing.calls_are_traced(),
         )
@@ -224,7 +220,7 @@ class AnalysisRunService:
                 f"{summary['analysed']} analysed, {summary['reused']} reused, "
                 f"{summary['failed']} failed."
             )
-        run.finished_at = _now_iso()
+        run.finished_at = utc_now()
         self.store.save_run(run)
         return run
 
@@ -317,7 +313,7 @@ class AnalysisRunService:
             pages_asked=result.calls,
             pages_failed=result.failed_calls,
             duration_s=duration,
-            created_at=_now_iso(),
+            created_at=utc_now(),
             trace_id=trace_id,
         )
         self.store.save_finding(run.id, stored)

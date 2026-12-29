@@ -10,7 +10,7 @@ from webapp.analysis_views import (
     benchmark_csv,
     run_findings_csv,
 )
-from webapp.document_views import document_page, ground_truth_download, rendition_page
+from webapp.document_views import document_page, ground_truth_file, rendition_page
 from webapp.model_views import models_page
 from webapp.prompt_views import (
     prompt_set_download,
@@ -34,7 +34,7 @@ urlpatterns = [
     path("monitor/models/", monitor_models, name="monitor_models"),
     path("models/", models_page, name="models"),
     path("document/", document_page, name="document"),
-    path("document/ground-truth.xlsx", ground_truth_download, name="ground_truth_download"),
+    path("document/ground-truth/file", ground_truth_file, name="ground_truth_file"),
     path("document/rendition/<str:rendition>/<path:doi>/", rendition_page, name="rendition"),
     path("analysis/", analysis_page, name="analysis"),
     path("analysis/benchmark.csv", benchmark_csv, name="benchmark_csv"),

@@ -11,8 +11,9 @@ Documents not ready (failed Text Extraction, failed Indexing or Stale Chunks) wi
 A Document that is possibly incomplete (a one-page PDF) has a badge; ?show=incomplete lists only those.
 Only one Background Operation runs at a time; the page reloads while one does.
 
-The page also manages the Ground Truth workbook: upload or replace it, download it,
-restore the version the last upload replaced, or delete it.
+The page also manages the Ground Truth: it lists the Documents that have one, also those without
+a PDF, imports a file (.xlsx or .csv), downloads all of it as one, and deletes one Document's
+Ground Truth or all of it.
 """
 
 from __future__ import annotations
@@ -22,13 +23,14 @@ from urllib.parse import quote, urlencode
 
 import httpx
 from django.contrib import messages
-from django.http import HttpResponse
 from django.shortcuts import redirect, render
+from django.template.defaultfilters import pluralize
 from django.urls import reverse
 
 from webapp.analysis_views import _call, _error_detail, _url, chunk_version_choices
 from webapp.health import ServiceHealth, service_health
 from webapp.model_parameters import OCR_OVERRIDES, override_fields, overrides
+from webapp.prompt_views import _download
 from webapp.readiness import EXTRACTION_BADGES, INDEXING_BADGES, INDEXING_LABELS
 
 RENDITIONS = [("pypdf", "pypdf"), ("ocr", "OCR"), ("ocr_figures", "OCR with figures")]
@@ -48,6 +50,10 @@ OPERATIONS = [
 # Seconds between automatic reloads while one is running.
 REFRESH_SECONDS = 5
 
+# Seconds to wait for an import or a delete of Ground Truth: longer than the backend keeps trying
+# to reach Neo4j, so that the page shows its answer.
+GROUND_TRUTH_TIMEOUT = 60.0
+
 # Indexing states that "Index all that need it" works on.
 NEEDS_INDEXING = {"not_indexed", "failed", "stale"}
 INDEX_ACTIONS = {"index", "index_pending"}
@@ -56,7 +62,11 @@ NOT_READY_INDEXING = {"failed", "stale"}
 
 
 def _doi_path(doi: str) -> str:
-    return quote(doi, safe="/")
+    # `quote` leaves dots alone, and httpx would resolve a `..` segment to another route.
+    return "/".join(
+        segment.replace(".", "%2E") if segment in {".", ".."} else segment
+        for segment in quote(doi, safe="/").split("/")
+    )
 
 
 # -- services the actions need -------------------------------------------
@@ -134,53 +144,87 @@ def delete_document(request) -> None:
         messages.error(request, f"Chunks could not be removed: {result['chunk_error']}")
 
 
-def _upload_ground_truth(request) -> None:
+def _import_ground_truth(request) -> None:
     upload = request.FILES.get("ground_truth")
     if upload is None:
-        messages.error(request, "Choose the Ground Truth workbook (.xlsx) to upload.")
+        messages.error(request, "Choose a Ground Truth file (.xlsx or .csv) to import.")
         return
     content_type = upload.content_type or "application/octet-stream"
-    files = {"file": (upload.name, upload.read(), content_type)}
-    result, error = _call("PUT", "/ground-truth", timeout=60.0, files=files)
+    result, error = _call(
+        "POST",
+        "/ground-truth/import",
+        timeout=GROUND_TRUTH_TIMEOUT,
+        files={"file": (upload.name, upload.read(), content_type)},
+        data={"replace": "true" if request.POST.get("replace") else "false"},
+    )
     if error:
-        messages.error(request, f"Ground Truth not stored, the current one stays: {error}")
+        messages.error(request, f"Ground Truth not imported: {error}")
         return
-    replaced = ""
-    if result.get("previous"):
-        replaced = " The version it replaced is kept as the previous one."
+    added = len(result["added"])
     messages.success(
         request,
-        f"{upload.name} stored as the Ground Truth: {result.get('paper_count', 0)} papers, "
-        f"{result.get('row_count', 0)} material rows.{replaced}",
+        f"{upload.name} imported: {added} Document{pluralize(added)} added, "
+        f"{len(result['skipped'])} skipped (stored with the same values), "
+        f"{len(result['replaced'])} replaced.",
     )
-
-
-def _restore_ground_truth(request) -> None:
-    result, error = _call("POST", "/ground-truth/restore")
-    if error:
-        messages.error(request, error)
-    else:
-        messages.success(
+    if conflicts := result["conflicts"]:
+        named = "; ".join(
+            f"{c['doi']} (from {c['source_file']}, imported {c['imported_at'][:19]})"
+            for c in conflicts
+        )
+        messages.warning(
             request,
-            f"Previous Ground Truth restored ({result.get('paper_count', 0)} papers). "
-            "Restore again to undo.",
+            f"{len(conflicts)} Document{pluralize(len(conflicts))} not imported, because other "
+            f"values are stored: {named}. The stored values stay. To replace them, import the "
+            'file again with "Replace conflicting Documents" ticked.',
+        )
+    if result["orphan_rows"]:
+        rows = ", ".join(map(str, result["orphan_rows"]))
+        messages.warning(request, f"Rows above the first DOI were left out: {rows}.")
+    if cells := result["unparsed_cell_count"]:
+        messages.warning(
+            request,
+            f"{cells} cell{pluralize(cells)} {pluralize(cells, 'is not a number,are not numbers')}"
+            ": reported, but without a value to compare.",
         )
 
 
 def _delete_ground_truth(request) -> None:
-    result, error = _call("DELETE", "/ground-truth")
+    doi = str(request.POST.get("doi", "")).strip()
+    if not doi:
+        messages.error(request, "No Document given.")
+        return
+    _, error = _call("DELETE", f"/ground-truth/{_doi_path(doi)}", timeout=GROUND_TRUTH_TIMEOUT)
     if error:
         messages.error(request, error)
     else:
-        removed = ", ".join(result.get("removed") or [])
-        messages.success(request, f"Ground Truth deleted ({removed}). Property Findings are kept.")
+        messages.success(request, f"Ground Truth of {doi} deleted. Its Property Findings are kept.")
+
+
+def _delete_all_ground_truth(request) -> None:
+    result, error = _call("DELETE", "/ground-truth", timeout=GROUND_TRUTH_TIMEOUT)
+    if error:
+        messages.error(request, error)
+    else:
+        removed = result["removed"]
+        messages.success(
+            request,
+            f"Ground Truth of {removed} Document{pluralize(removed)} deleted. "
+            "Property Findings are kept.",
+        )
 
 
 GROUND_TRUTH_ACTIONS = {
-    "ground_truth_upload": _upload_ground_truth,
-    "ground_truth_restore": _restore_ground_truth,
+    "ground_truth_import": _import_ground_truth,
     "ground_truth_delete": _delete_ground_truth,
+    "ground_truth_delete_all": _delete_all_ground_truth,
 }
+
+
+def ground_truth_file(request):
+    """?format=csv|xlsx: the whole Ground Truth as a file that can be imported again."""
+    params = {"format": str(request.GET.get("format", ""))}
+    return _download(request, "/ground-truth/file", reverse("document"), params=params)
 
 
 def ocr_parameters() -> dict[str, Any]:
@@ -580,26 +624,6 @@ def document_page(request):
         "refresh_seconds": REFRESH_SECONDS if busy else None,
     }
     return render(request, "webapp/document.html", context)
-
-
-def ground_truth_download(request):
-    """The workbook the backend uses as the Ground Truth, passed through unchanged."""
-    endpoint = "/ground-truth/file"
-    try:
-        with httpx.Client(timeout=60.0) as client:
-            response = client.request("GET", _url(endpoint))
-    except Exception as exc:
-        return HttpResponse(f"GET {endpoint} failed: {exc}", status=502, content_type="text/plain")
-    if not response.is_success:
-        return HttpResponse(
-            _error_detail(response), status=response.status_code, content_type="text/plain"
-        )
-    download = HttpResponse(
-        response.content,
-        content_type=response.headers.get("content-type", "application/octet-stream"),
-    )
-    download["Content-Disposition"] = 'attachment; filename="ground_truth.xlsx"'
-    return download
 
 
 def rendition_page(request, rendition: str, doi: str):

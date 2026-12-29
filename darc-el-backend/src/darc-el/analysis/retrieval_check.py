@@ -112,9 +112,6 @@ class RetrievalCheckReport(BaseModel):
     prompt_versions: dict[Property, str]
     queries: dict[Property, list[str]]
     budget_characters: int = BUDGET_CHARACTERS
-    without_neo4j: str | None = Field(
-        default=None, description="Why Neo4j could not be read; the targets then have no quotes."
-    )
     seeded_prompt_sets: list[Property] = Field(
         description="Properties whose queries come from the seed zip, not from Neo4j."
     )
@@ -223,7 +220,6 @@ class RetrievalCheck:
         version: ChunkVersion,
         findings: Sequence[StoredFinding] = (),
         pdfs: Mapping[str, Path] | None = None,
-        without_neo4j: str | None = None,
         seeded: Collection[Property] = (),
         option: RetrievalOption | None = None,
     ) -> None:
@@ -234,7 +230,6 @@ class RetrievalCheck:
         self.version = version
         self.findings = findings
         self.pdfs = pdfs or {}
-        self.without_neo4j = without_neo4j
         self.seeded = seeded
         self.option = option
         self._vectors: dict[Property, list[list[float]]] = {}
@@ -289,7 +284,6 @@ class RetrievalCheck:
             embedding_model=self.embedder.model_name,
             prompt_versions={prop: self._prompt_set(prop).tag for prop in used},
             queries={prop: self._prompt_set(prop).prompt_set.retrieval_queries for prop in used},
-            without_neo4j=self.without_neo4j,
             seeded_prompt_sets=[prop for prop in used if prop in self.seeded],
             left_out=left_out,
             one_page_pdfs=[
@@ -396,8 +390,6 @@ def format_retrieval_check(report: RetrievalCheckReport) -> str:
     lines = [f"Chunks {report.chunk_version} ({report.chunks}), {report.embedding_model}"]
     if report.option:
         lines[0] += f", with {report.option}"
-    if report.without_neo4j:
-        lines.append(f"Ground Truth only: Neo4j could not be read ({report.without_neo4j})")
     if report.seeded_prompt_sets:
         names = ", ".join(prop.value for prop in report.seeded_prompt_sets)
         lines.append(f"Queries from config/prompts/prompt-sets.zip, not from Neo4j: {names}")

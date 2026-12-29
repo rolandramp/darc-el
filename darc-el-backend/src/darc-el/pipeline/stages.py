@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Callable
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
 
@@ -29,6 +28,7 @@ from benchmark import BenchmarkReport, BenchmarkService, NoGroundTruthInScope
 from corpus import CorpusService
 from ground_truth import GroundTruth
 from indexing import CHUNKING_FIELD, IndexOutcome, RenditionIndexService
+from infra.clock import utc_now
 from infra.doi import normalize_doi
 from pydantic import BaseModel, Field
 from text_extraction import (
@@ -42,10 +42,6 @@ from vocabulary import AnalysisMethod, Property, Rendition
 
 StageName = Literal["scope", "extraction", "indexing", "analysis", "benchmark"]
 StageState = Literal["completed", "partial", "failed", "skipped", "cancelled"]
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 class PipelineRequest(ParameterOverrides):
@@ -208,7 +204,7 @@ class Pipeline:
         report: PipelineReport | None = None,
     ) -> PipelineReport:
         events = events or PipelineEvents()
-        report = report or PipelineReport(id=uuid.uuid4().hex[:12], started_at=_now_iso())
+        report = report or PipelineReport(id=uuid.uuid4().hex[:12], started_at=utc_now())
         current: StageName = "scope"
         stages: list[tuple[StageName, Callable[..., StageReport]]] = [
             ("extraction", self._extraction),
@@ -236,7 +232,7 @@ class Pipeline:
         else:
             states = {stage.state for stage in report.stages}
             report.state = "partial" if states & {"partial", "failed"} else "completed"
-        report.finished_at = _now_iso()
+        report.finished_at = utc_now()
         return report
 
     def _extraction(self, request, report, pdfs, events, should_stop) -> StageReport:

@@ -3,7 +3,6 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 from analysis import (
@@ -32,7 +31,9 @@ from corpus_analysis import (
     reporting_matrix,
 )
 from fastapi.testclient import TestClient
+from ground_truth import read_ground_truth_file
 from indexing import InMemoryChunkStore, RenditionChunk
+from infra.errors import ServiceUnavailable
 from pipeline import PipelineRequest
 from vocabulary import AnalysisMethod, Property, Quantity, Rendition
 from workspace import MemoryStorage, Workspace
@@ -42,6 +43,7 @@ from tests import test_pipeline
 from tests.fakes import (
     CHUNK_VERSIONS,
     WINDOW_SET,
+    ClosingGroundTruth,
     FakeModels,
     InMemoryPromptSetRepository,
     markdown,
@@ -332,17 +334,19 @@ class CorpusRouteTest(unittest.TestCase):
                 doi, text.name, Rendition.OCR, WINDOW_SET, "indexed", 1, fingerprint(text)
             )
         self.store = InMemoryAnalysisStore()
+        self.truth = ClosingGroundTruth()
+        self.truth.import_file(read_ground_truth_file("a.csv", f"doi,material\n{A},Pt".encode()))
         prompts = prompts_with_few_shot(root / "prompts.zip", B)
         self.prompt_sets = InMemoryPromptSetRepository(seed_zip=prompts)
         main.app.state.workspace = lambda: Workspace(
             source_root=source,
             extracted_root=root / "extracted",
             prompt_sets=self.prompt_sets,
-            ground_truth=SimpleNamespace(dois=lambda: {A}),
+            ground_truth="stored",
             doi_overrides={},
             chunk_versions=CHUNK_VERSIONS,
             models=FakeModels(client=None, embedder=FakeEmbedder()),
-            storage=MemoryStorage(self.store, chunks),
+            storage=MemoryStorage(self.store, chunks, ground_truth=lambda: self.truth),
         )
         target = patch("main.load_dotenv")
         target.start()
@@ -394,11 +398,21 @@ class CorpusRouteTest(unittest.TestCase):
         response = self.http.post("/corpus/export?format=matrix.csv", json={"run_ids": ["c"]})
         rows = {row["doi"]: row for row in read_csv(response.text)}
         self.assertEqual(rows[A]["overpotential:prompted:ocr"], "yes")
+        self.assertEqual([rows[doi]["in_ground_truth"] for doi in (A, B)], ["True", "False"])
         self.assertEqual(rows[B]["few_shot_example"], "True")
         self.assertEqual(rows[C]["overpotential:prompted:ocr"], "")
 
         matrix = self.http.post("/corpus/export?format=matrix", json={}).json()
         self.assertEqual(len(matrix["rows"]), 3)
+
+    def test_an_export_fails_rather_than_flag_no_document_as_ground_truth(self):
+        self.add_run(make_run("c"), [make_finding(A, OP, True)])
+        for error, status in ((ServiceUnavailable("no Neo4j"), 503), (ValueError("bad node"), 502)):
+            for export in ("findings.csv", "matrix.csv", "matrix"):
+                with self.subTest(export=export, status=status):
+                    self.truth.error = error
+                    response = self.http.post(f"/corpus/export?format={export}", json={})
+                    self.assertEqual(response.status_code, status, response.text)
 
     def test_export_errors(self):
         self.assertEqual(self.http.post("/corpus/export", json={}).status_code, 400)

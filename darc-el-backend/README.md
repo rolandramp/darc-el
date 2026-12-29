@@ -44,7 +44,8 @@ Slices depend on each other in one direction only:
 - `infra` imports no slice
 - `vocabulary` imports nothing from the project
 
-When a slice needs data from a slice above it, the Workspace passes it in as plain values.
+When a slice needs data from a slice above it, the Workspace passes it in as plain values, or as a
+function that returns them when reading them can be slow or fail.
 
 ## Run locally
 
@@ -111,7 +112,7 @@ Property Analysis (see [Property Analysis](#property-analysis)):
 - `GET /chunk-versions` lists the [Chunk versions](#chunk-versions) with their values, and the default.
 - `POST /renditions/index`, `GET /renditions/index/status` cut, embed and store Rendition Chunks for the Retrieval Method, in the background.
 - `POST /benchmark` scores runs against the Ground Truth.
-- `GET`, `PUT`, `DELETE /ground-truth`, `GET /ground-truth/file`, `POST /ground-truth/restore` show, upload or replace, download, delete and restore the Ground Truth workbook.
+- `POST /ground-truth/import` imports a Ground Truth file and `GET /ground-truth/file?format=csv|xlsx` downloads all of it as one; `GET /ground-truth`, `DELETE /ground-truth` and `DELETE /ground-truth/{doi}` list the Ground Truth, delete all of it or one Document's (see [Managing the Ground Truth](#inputs)).
 - `POST /pipeline`, `GET /pipeline/status`, `POST /pipeline/cancel` run everything from PDFs to the Benchmark.
 
 ## Model Registry
@@ -292,15 +293,18 @@ time and memory: a 234 MB stream of 58M tokens takes about two minutes to read.
 
 Inside Docker the backend connects to `bolt://darc-el-neo4j-kg:7687`, with the credentials
 in `NEO4J_USER` and `NEO4J_PASS`. Neo4j holds the Rendition Chunks, the Indexing outcome
-per Rendition and Chunk set, the Property Findings, the Analysis Runs and the Prompt Set Versions. The PDFs, the Markdown
-Renditions and the Ground Truth live in files. A `Document` node is created when it is first
-indexed or analysed.
+per Rendition and Chunk set, the Property Findings, the Analysis Runs, the Prompt Set Versions and
+the Ground Truth. The PDFs and the Markdown Renditions live in files. A `Document` node is created
+when it is first indexed or analysed, or when Ground Truth is imported for it.
+
+The server and the CLI read the Ground Truth from here (see [Managing the Ground Truth](#inputs)).
 
 ```mermaid
 erDiagram
     Document ||--o{ DocumentChunk : HAS_CHUNK
     Document ||--o{ RenditionIndex : HAS_INDEX
     Document ||--o{ PropertyFinding : HAS_FINDING
+    Document ||--o| GroundTruth : HAS_GROUND_TRUTH
     AnalysisRun }o--o{ PropertyFinding : INCLUDES
     AnalysisRun }o--o{ PromptSetVersion : USED_PROMPT
     PromptSet ||--|{ PromptSetVersion : HAS_VERSION
@@ -358,6 +362,13 @@ erDiagram
         string prompt_numbers_json
         string outcomes_json
     }
+    GroundTruth {
+        string doi UK
+        list covered_properties
+        string rows_json
+        string source_file
+        string imported_at
+    }
     PromptSet {
         string property UK
     }
@@ -377,6 +388,7 @@ The diagram shows the main properties; [Properties](#properties) lists all of th
 (:Document {doi})-[:HAS_CHUNK]->(:DocumentChunk {rendition, chunk_set, index, page})
 (:Document {doi})-[:HAS_INDEX]->(:RenditionIndex {rendition, chunk_set})
 (:Document {doi})-[:HAS_FINDING]->(:PropertyFinding {key})<-[:INCLUDES]-(:AnalysisRun {id})
+(:Document {doi})-[:HAS_GROUND_TRUTH]->(:GroundTruth {doi})
 (:PromptSet {property})-[:HAS_VERSION]->(:PromptSetVersion {property, number})
 (:AnalysisRun {id})-[:USED_PROMPT {property}]->(:PromptSetVersion {property, number})
 ```
@@ -401,6 +413,7 @@ runs reuse stored Findings (see [Analysis Runs](#analysis-runs-the-benchmark-and
 | `document_doi` | `Document.doi` | unique |
 | `property_finding_key` | `PropertyFinding.key` | unique |
 | `analysis_run_id` | `AnalysisRun.id` | unique |
+| `ground_truth_doi` | `GroundTruth.doi` | unique |
 | `prompt_set_property` | `PromptSet.property` | unique |
 | `prompt_set_version_number` | `(PromptSetVersion.property, PromptSetVersion.number)` | unique |
 
@@ -419,9 +432,9 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | Property | Type | Meaning |
 | --- | --- | --- |
 | `doi` | string | The Document's DOI, lowercase (`10.1039/d3mh02090h`). Unique. |
-| `file_name` | string | Its PDF in the corpus folder (`10.1039_D3MH02090H.pdf`). Set on create. |
-| `source_type` | string | Always `pdf`. Set on create, but absent when the node was created by a failed Indexing. *Written, not read.* |
-| `updated_at` | datetime | When the node was created. *Written, not read.* |
+| `file_name` | string | Its PDF in the corpus folder (`10.1039_D3MH02090H.pdf`). Set on create, but absent when the node was created by a Ground Truth Import: such a Document may have no PDF. *Written, not read.* |
+| `source_type` | string | Always `pdf`. Set on create, but absent when the node was created by a failed Indexing or a Ground Truth Import. *Written, not read.* |
+| `updated_at` | datetime | When the node was created. Absent when a Ground Truth Import created it. *Written, not read.* |
 
 **`DocumentChunk`** (one piece of a Markdown Rendition, see [The two Analysis Methods](#the-two-analysis-methods))
 
@@ -503,6 +516,17 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | --- | --- | --- |
 | `property` | string | The Property, e.g. `stability`. Unique. |
 
+**`GroundTruth`** (the [Ground Truth](#inputs) of one Document; model: `StoredGroundTruth` in
+[`src/darc-el/ground_truth/store.py`](src/darc-el/ground_truth/store.py))
+
+| Property | Type | Meaning |
+| --- | --- | --- |
+| `doi` | string | The Document's DOI, repeated on the node. Unique. |
+| `covered_properties` | list of string | The Properties assessed for the Document. Only for these does a missing value mean "not reported". |
+| `rows_json` | string (JSON) | List of `MaterialRow`, in file order: material, values by quantity, entries that are not a number (`unparsed`), economic viability. |
+| `source_file` | string | Name of the file it was imported from. |
+| `imported_at` | string (ISO time) | When it was imported. |
+
 **`PromptSetVersion`** (immutable; model: `PromptSetVersion` in [`src/darc-el/analysis/prompt_sets.py`](src/darc-el/analysis/prompt_sets.py))
 
 | Property | Type | Meaning |
@@ -523,10 +547,18 @@ Properties marked *written, not read* are set by the backend, but no code reads 
   Finding's properties, and adds `INCLUDES` from the run. A run that **reuses** a stored
   Finding only adds `INCLUDES`.
 - **`DELETE /documents/{doi}`** deletes the Document's chunks and `RenditionIndex` nodes of every set, then
-  the `Document` node if it has no relationships left. A Document with Findings is kept, with
-  its Findings.
+  the `Document` node if it has no relationships left. A Document with Findings or Ground Truth is
+  kept, with both.
 - **`DELETE /analysis/runs/{id}`** deletes the run and the Findings that no other run
   includes. It then deletes those Findings' Documents if they have no relationships left.
+- **Importing Ground Truth** locks the `Document` nodes of the file in DOI order (creating missing
+  ones), compares the file with what is stored and writes, in one transaction. A new Document is
+  added. One stored with the same Properties and the same rows, in any order, is skipped and keeps
+  its file name and date. One stored with other content is a conflict: it stays as it is, unless the
+  import was told to replace such Documents. Documents that the file does not hold stay.
+- **Deleting Ground Truth**, of one Document or all, then deletes the `Document` nodes that have no
+  relationships left. Indexing, storing a Finding and importing Ground Truth lock the `Document` node
+  before they use it (`lock_document`), so one that is being deleted at that moment is created again.
 - **Saving a Prompt Set** (save, upload, restore) locks the Property's `PromptSet`, reads the
   latest number and creates the next `PromptSetVersion` in one transaction. Text equal to the
   latest version creates nothing. Versions are never changed or deleted.
@@ -801,26 +833,89 @@ quote is then searched in the text: a value whose quote is not found word for wo
 | --- | --- | --- | --- |
 | PDFs | `data/*.pdf` | `/app/data` | `EXTRACTION_SOURCE_ROOT` |
 | Markdown Renditions | `extracted/{pypdf,ocr/plain,ocr/figures}/<stem>.md` | `/app/extracted` | `EXTRACTION_OUTPUT_ROOT` |
-| Ground Truth | `data/ground_truth/ground_truth.xlsx` | `/app/data/ground_truth/ground_truth.xlsx` | `GROUND_TRUTH_PATH` |
+| Ground Truth | Neo4j, filled by importing files | — | — |
 | Prompt Sets | Neo4j; a fresh database is seeded from `config/prompts/prompt-sets.zip` | `/app/config/prompts/prompt-sets.zip` (seed only; replacing it changes nothing once seeded) | — |
 | DOI overrides | `config/doi_overrides.yaml` | `/app/config/doi_overrides.yaml` (mounted) | `DOI_OVERRIDES_PATH` |
 | Chunk versions | `config/chunking.yaml` | `/app/config/chunking.yaml` (mounted) | `CHUNKING_PATH` |
 
-**Managing the Ground Truth.** `GET /ground-truth` tells whether the workbook is there and
-what it holds; `PUT /ground-truth` uploads or replaces it (`.xlsx`, at most 10 MB, stored under
-its fixed name). An upload is read in full first: one that is not a readable Ground Truth is
-rejected and the current one stays. The version it replaces is kept as
-`ground_truth.previous.xlsx`; `POST /ground-truth/restore` swaps the two, so a restore can be
-undone. `GET /ground-truth/file` downloads the workbook, `DELETE /ground-truth` removes it and
-its previous version. Changes apply from the next request; runs already going on keep the
-version they loaded. Before this, the workbook was `data/Literature_search.xlsx`: move it to
-`data/ground_truth/ground_truth.xlsx` (the old path is no longer read).
+**Managing the Ground Truth.** The Ground Truth lives in Neo4j and is filled by importing files, on the
+UI's Documents page, with `POST /ground-truth/import` (form field `file`, `.xlsx` or `.csv`) or with the
+CLI's `ground-truth-import`. The file is read in full first, so an unreadable one is refused (400) and
+changes nothing. Then, per Document of the file:
 
-**Ground Truth sheet.** A row with a DOI starts a paper; the rows below it, up to the
-next DOI, are further materials of the same paper. Columns are found by header name
-(`Overpotential (mV)`, `Stability test (h)`, `Activation energy (kJ/mol)`, …). A blank
-cell means "not reported". Adding an `Activation energy (kJ/mol)` column makes Eₐ
-scorable without code changes.
+- not stored yet: added;
+- stored with the same Properties and rows, in any order: skipped;
+- stored with other content: a conflict. The stored values stay, and the answer names the DOI with the
+  file and date they came from. With `replace=true` the file's values overwrite them.
+
+Documents that the file does not hold stay as they are. To undo a replace, import the older file with
+`replace=true`. `GET /ground-truth` lists what is stored, `DELETE /ground-truth/{doi}` deletes one
+Document's Ground Truth and `DELETE /ground-truth` all of it. Changes apply from the next request; runs
+already going on keep what they loaded.
+
+**Downloading it.** `GET /ground-truth/file?format=csv` or `format=xlsx`, or the links on the Documents page,
+give the whole Ground Truth as one file in the format below: a backup, a file to edit and import again, or
+one to import on another install. With nothing stored, the answer is 404.
+
+- It holds only what is stored: columns that an import ignores, such as Tafel slope and Comment, are not
+  in it, and neither are the names and dates of the files the values came from. Keep the original files.
+- Every row has its DOI. A Property that was not assessed for a Document says `not assessed`; one that was
+  assessed for none has no columns.
+- The CSV is UTF-8 with a byte order mark, semicolons and decimal commas, which Excel opens as a table where
+  the list separator is a semicolon (German, for example). In an English-language Excel, and for editing in
+  general, take the `.xlsx`: Excel may turn text in a CSV into something else, such as `=…` into a formula
+  or `5-10` into a date.
+- The same Ground Truth always gives the same CSV, so two backups can be compared.
+- An import takes at most 10 MB. That is tens of thousands of materials in a CSV and more in an `.xlsx`,
+  which is compressed, so take the `.xlsx` for a very large Ground Truth.
+
+With nothing stored, `POST /benchmark` answers 404, the pipeline skips the Benchmark, and a run without a
+scope covers the whole Corpus. Neo4j out of reach is an error instead (503) and starts nothing; only
+the Document list still loads, with `in_ground_truth` false for every Document.
+
+**Upgrading from 0.9.0 or earlier.** Neither the server nor the CLI reads
+`data/ground_truth/ground_truth.xlsx` any more: import it once, on the Documents page or with
+`ground-truth-import`. Until then there is no Ground Truth, so Benchmarks are unavailable and a run without
+a scope covers the whole Corpus. Keep the file, and `ground_truth.previous.xlsx`, as a backup if you like.
+
+**Importing from the command line** follows the same rules and needs only Neo4j:
+
+```bash
+python src/analyze_cli.py ground-truth-import --file PATH [--replace] [--neo4j-uri URI]
+```
+
+`make ground-truth-import GROUND_TRUTH_FILE=PATH` runs it too, with `GROUND_TRUTH_REPLACE=1` for `--replace`
+(`make.ps1`: `-GroundTruthFile PATH` and `-GroundTruthReplace`). It prints how many Documents were added,
+skipped and replaced, and names every conflict with the file and date its stored values came from; the other
+Documents of the file are imported all the same. The exit code is 0 when every Document was imported or
+skipped, 1 when conflicts were kept or Neo4j failed, and 2 when the file cannot be read or holds no
+Documents, or the Neo4j password is not set.
+
+**Ground Truth sheet.** The format of a Ground Truth file, `.xlsx` or `.csv`.
+
+- The first row is the header. Columns are found by header name, in any case and order; others are
+  ignored. `doi` and `material` are required. The rest: `Overpotential (mV)`,
+  `Activation energy (kJ/mol)`, `Stability test (h)`, `Stability test (CV cycles)`,
+  `Performance loss (%)`, `Catalyst loss (%)` and `Economic Viability`. A column makes its Property
+  assessed, and so scorable, for the file's Documents: adding `Activation energy (kJ/mol)` is
+  enough for Eₐ.
+- One row per material. A row with a DOI starts a Document; the rows below it, up to the next DOI, are
+  further materials of the same Document. A DOI that occurs again adds rows to its Document. Rows above
+  the first DOI are left out and reported by number.
+- A blank cell means "not reported". A cell that is not a number (`~300`, also `nan` and `inf`)
+  counts as reported, without a value to compare.
+- `not assessed` (in any case) means that nobody looked for the Property in that Document, so it is
+  not scored there. It must stand in every row of the Document and every column of the Property that
+  the file has; in only some of them, the file is refused with the row number.
+- A comma in a number is the decimal sign: `12,5` is 12.5. Thousands separators are not supported:
+  the text `1,200` is read as 1.2.
+- `.xlsx`: the first sheet is read.
+- `.csv`: UTF-8, with or without a byte order mark; in Excel, save it as "CSV UTF-8". The separator is
+  a comma or a semicolon, found from the header row. Cells that hold the separator or a line break
+  stand in double quotes; a row with a filled cell beyond the last header column is refused, as
+  its values would be read from the wrong columns. Excel writes numbers into a CSV as the sheet shows them, so rounded or
+  formatted cells (`5%`) differ from the `.xlsx`.
+- At most 10 MB. A file that cannot be read in full is refused with the reason.
 
 ### Chunk versions
 
@@ -1045,8 +1140,8 @@ and `--ocr-base-url` point to the host ports of the model containers. Without th
 URLs come from `config/llm_models.yaml`, whose host names only resolve inside compose.
 Findings, runs and chunks go to Neo4j at `bolt://localhost:7687` (see
 [Neo4j schema](#neo4j-schema)), with the credentials read from `.env`; `--no-store` keeps Findings, runs and chunks in
-memory. Prompt Sets are always read from Neo4j, also with `--no-store`; only
-[`retrieval-check`](#the-retrieval-check) can do without.
+memory. Prompt Sets and the Ground Truth are always read from Neo4j, also with `--no-store`. Without Neo4j,
+`documents` lists every Document with a Rendition instead of the Ground Truth Documents and says why.
 
 ```bash
 # which Ground Truth Documents have which Rendition
@@ -1087,6 +1182,9 @@ python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://
 # the prompt history to and from a file (see Prompt Sets)
 python src/analyze_cli.py prompts-export
 python src/analyze_cli.py prompts-import
+
+# add a file to the Ground Truth (see Inputs)
+python src/analyze_cli.py ground-truth-import --file ../data/ground_truth/ground_truth.xlsx
 ```
 
 Options that matter:
@@ -1152,8 +1250,7 @@ names the version and its effective values.
 - `neighbours`: each retrieved Chunk brings along the ones before and after it. Only the check can do this. It sends more text,
   so compare within the 9,600 characters too.
 
-It cuts and embeds in memory and only reads from Neo4j. Without Neo4j it uses the Ground Truth
-only and says so. A Property without a Prompt Set in Neo4j takes its queries from its latest
+It cuts and embeds in memory and only reads from Neo4j; without Neo4j it stops with an error. A Property without a Prompt Set in Neo4j takes its queries from its latest
 version in `config/prompts/prompt-sets.zip`, which is also named in the result. The JSON in `extracted/retrieval_checks/`
 holds every target with its rank, the queries, the embedding model and each Rendition's
 fingerprint, but no time, so two files can be compared directly. New Prompted Findings add quotes,
@@ -1226,7 +1323,13 @@ missing pages. The scores are the same either way.
 A Document without a Finding for the Property (its analysis failed) is counted in `missing` and left
 out of every other metric; it is not counted as "not reported". There is no overall score.
 
-**Is the Property reported?** For every Property with a Ground Truth column. Each Document counts once;
+The Ground Truth records per Document which Properties were assessed (covered). A Document that does not
+cover the Property has the status `no_ground_truth`: it counts in `documents`, `found_rate` and
+`unverified_rate`, which need no Ground Truth, and in no other score. So precision, recall, F1, accuracy
+and the value scores of one row can rest on fewer Documents than `documents - missing`. In the workbook, a
+column covers its Property for every Document except those marked `not assessed` in it.
+
+**Is the Property reported?** For every Document that covers the Property. Each counts once;
 it is reported in the Ground Truth when a cell of the Property is not blank:
 
 | | Ground Truth: reported | Ground Truth: blank |
@@ -1241,20 +1344,20 @@ Documents before dividing, so a Document with many values weighs more.
 
 | CSV column | UI | Meaning |
 | --- | --- | --- |
-| `ground_truth` | | Whether the Ground Truth has a column for the Property. |
+| `ground_truth` | | Whether at least one scored Document covers the Property. |
 | `documents` | Docs | Scored Documents, the missing ones included. |
 | `missing` | Missing | Documents without a Finding for the Property. |
 | `precision` | P | `tp / (tp + fp)`: how often "reported" is right. |
 | `recall` | R | `tp / (tp + fn)`: how many of the reporting Documents were recognised. |
 | `f1` | F1 | `2 * precision * recall / (precision + recall)` |
-| `accuracy` | Acc | `(tp + tn) / (tp + fp + fn + tn)` |
-| `found_rate` | Found | Documents where the run says reported / Documents with a Finding. Says nothing about correctness and needs no Ground Truth column. Not to be confused with `values_found`, which counts values. |
+| `accuracy` | Acc | `(tp + tn) / (tp + fp + fn + tn)`: how often the run is right, over the Documents that cover the Property and have a Finding. |
+| `found_rate` | Found | Documents where the run says reported / Documents with a Finding. Says nothing about correctness and needs no Ground Truth, so Documents that do not cover the Property count too. Not to be confused with `values_found`, which counts values. |
 | `value_precision` | Value P | `values_matched / (values_found - values_unscorable)`: how many of the found values are right. |
 | `value_recall` | Value R | `values_expected_found / values_expected`: how many of the Ground Truth values were found. |
 | `values_found`, `values_matched` | | Found values, and those that match a Ground Truth value. |
 | `values_unscorable` | | Found values without a number or with a missing or unknown unit, which cannot be compared. |
 | `values_expected`, `values_expected_found` | | Distinct Ground Truth values per Document and quantity, and those that a found value matches. |
-| `unverified_rate` | Unverified | `evidence_unverified / evidence`: share of the evidence quotes not found word for word in the text the model was shown, ignoring differences in whitespace, dashes, LaTeX and punctuation. Only the quote is checked, not whether the value is right. Needs no Ground Truth column. |
+| `unverified_rate` | Unverified | `evidence_unverified / evidence`: share of the evidence quotes not found word for word in the text the model was shown, ignoring differences in whitespace, dashes, LaTeX and punctuation. Only the quote is checked, not whether the value is right. Needs no Ground Truth, so Documents that do not cover the Property count too. |
 | `evidence`, `evidence_unverified` | | Evidence quotes, and those not found in the text. |
 
 Example: the Ground Truth of a Document has 270, 320 and 350 mV; the run found 0.272 V, 400 mV and "300"
@@ -1281,13 +1384,13 @@ and `expected_matched`, `found_values`, `found_matched` and `found_unscorable`, 
 | Module (`src/darc-el/`) | Role |
 | --- | --- |
 | `vocabulary/` | The shared enums: Property, Analysis Method, Rendition, Quantity |
-| `infra/` | Technical modules: LLM registry, Background Operation runner, base errors, atomic file writes, DOI, version, `/health` and `/llm/status` |
+| `infra/` | Technical modules: LLM registry, Background Operation runner, base errors, atomic file writes, DOI, the current time, version, `/health` and `/llm/status` |
 | `workspace.py` | Builds and wires everything for the server and both CLIs |
 | `corpus/` | Corpus: the Documents, upload, the Document list and delete, reading Markdown Renditions (pages, back matter, fingerprints), their folders, and the `/documents` and `/upload` routes |
 | `text_extraction/` | Text Extraction: pypdf, OCR and reading figures, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation, and the `/extract` and `/ocr` routes |
 | `indexing/` | Indexing: Chunk cutting, the embedding model, the indexer, the chunk store (Neo4j and in memory), its Background Operation and `/renditions/index` routes |
 | `analysis/` | Analysis: the models (answers, Findings, runs, Finding keys), Prompt Sets (checking, fingerprints, the versioned repository in Neo4j and in memory, seeding), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, the retrieval check, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |
-| `ground_truth/` | Ground Truth: reading the workbook, the expected values, the workbook file and its previous version (replace, restore, delete), and the `/ground-truth` routes |
+| `ground_truth/` | Ground Truth: the expected values and the assessed Properties per Document, reading and writing `.xlsx` and `.csv` files, the store and its import rules (Neo4j and in memory), and the `/ground-truth` routes |
 | `benchmark/` | Benchmark: scoring Findings against the Ground Truth, the summaries, the CSV and text output, and the `/benchmark` route |
 | `corpus_analysis/` | Corpus Analysis: the Reporting Matrix, readiness, export, and the `/corpus` and `/corpus/export` routes |
 | `pipeline/` | Pipeline: the stage order from Text Extraction to the Benchmark, cancelling between stages, the stage reports, its Background Operation and the `/pipeline` routes |
@@ -1323,7 +1426,7 @@ ahead of the editable install, which points at the main checkout:
 `"<main checkout>/darc-el-backend/.venv/Scripts/python" -m pytest -q`. The repo path contains a
 space: quote every path.
 
-**Neo4j tests.** The Analysis store, chunk store, Prompt Set repository and prompts CLI tests also run against Neo4j when
+**Neo4j tests.** The Analysis store, chunk store, Ground Truth store, Prompt Set repository, prompts CLI and Ground Truth CLI tests also run against Neo4j when
 `NEO4J_TEST_URI` (with `NEO4J_TEST_USER`, `NEO4J_TEST_PASS`) names a **throwaway** database; they
 wipe it. Otherwise they are skipped. Never point them at the live `darc-el-neo4j-kg`. The
 throwaway one comes from `compose.test.yml` (compose project `darc-el-test`, own volumes, host
@@ -1338,7 +1441,8 @@ make test-stack-down            # stop it and delete its data
 **Checking a change by hand.** `make test-stack-up` builds this checkout's backend and UI and
 starts them with the throwaway Neo4j: UI on http://localhost:18081, backend on
 http://localhost:18000, Neo4j Browser on http://localhost:17474. It seeds the Prompt Sets into the
-empty database on first use. The live stack keeps running beside it. `./data`, `./extracted` and
+empty database on first use, but there is no Ground Truth until you import a file on its Documents page
+(`data/ground_truth/ground_truth.xlsx`, say). The live stack keeps running beside it. `./data`, `./extracted` and
 `./config` are still the repo's folders, so Document uploads and Model Registry saves there change
 the live install too. `make test-stack-down` removes it.
 

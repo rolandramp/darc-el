@@ -30,6 +30,12 @@ class NormalizeDoiTest(unittest.TestCase):
             with self.assertRaises(ValueError, msg=raw):
                 normalize_doi(raw)
 
+    def test_rejects_dot_segments_which_lead_a_url_with_the_doi_to_another_route(self):
+        for raw in ("10.1000/../../documents/10.1039/victim", "10.1000/a/./b", "10.1000/.."):
+            with self.subTest(raw), self.assertRaises(ValueError):
+                normalize_doi(raw)
+        self.assertEqual(normalize_doi("10.1000/a..b/.c"), "10.1000/a..b/.c")
+
 
 class DoiFromFileStemTest(unittest.TestCase):
     def test_first_underscore_becomes_slash(self):

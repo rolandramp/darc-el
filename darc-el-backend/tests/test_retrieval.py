@@ -426,7 +426,8 @@ class FakeSession:
         self.statements = []
 
     def run(self, statement):
-        self.statements.append(statement)
+        if statement.startswith("CREATE CONSTRAINT"):
+            self.statements.append(statement)
         return FakeResult()
 
 

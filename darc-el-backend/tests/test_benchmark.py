@@ -29,7 +29,12 @@ from benchmark import (
     value_matches,
 )
 from fastapi.testclient import TestClient
-from ground_truth import parse_ground_truth_rows
+from ground_truth import (
+    DocumentGroundTruth,
+    GroundTruth,
+    MaterialRow,
+    parse_ground_truth_rows,
+)
 from infra.llm import ChatParameters
 from vocabulary import AnalysisMethod, Property, Quantity, Rendition
 from workspace import MemoryStorage, Workspace
@@ -638,6 +643,71 @@ class BenchmarkServiceTest(unittest.TestCase):
         self.assertIn("prompted/ocr/m T=0.0 max=2048 p=– effort=–", table)
         self.assertIn("method/rendition/model T max p effort", table.splitlines()[0])
         self.assertIn("excluded (few-shot sources): 10.1000/example", table)
+
+
+class CoveragePerDocumentTest(unittest.TestCase):
+    """A and B are both in the Ground Truth, but Overpotential was assessed for A only."""
+
+    TRUTH = GroundTruth(
+        source="test",
+        documents={
+            A: DocumentGroundTruth(
+                covered_properties={Property.OVERPOTENTIAL},
+                materials=[MaterialRow(material="A1", values={Quantity.OVERPOTENTIAL_MV: 300})],
+            ),
+            B: DocumentGroundTruth(
+                covered_properties={Property.STABILITY},
+                materials=[MaterialRow(material="B1", values={Quantity.DURATION_H: 10})],
+            ),
+        },
+    )
+
+    def benchmark(self, *findings):
+        """The Overpotential row and the status of each Document."""
+        store = InMemoryAnalysisStore()
+        run = make_run("r", "2026-12-08T10:00:00")
+        run.dois, run.properties = [A, B], [Property.OVERPOTENTIAL]
+        store.save_run(run)
+        for item in findings:
+            store.save_finding("r", item)
+        report = BenchmarkService(store, self.TRUTH).benchmark(["r"])
+        return report.rows[0], {s.doi: s.status for s in report.documents}
+
+    def test_only_the_covering_document_is_compared(self):
+        unverified, unscorable = value(999, verified=False), value(5, normalized=False)
+        row, statuses = self.benchmark(
+            finding("r", A, Property.OVERPOTENTIAL, True, [value(300)]),
+            finding("r", B, Property.OVERPOTENTIAL, True, [unverified, unscorable]),
+        )
+        self.assertEqual(statuses, {A: "scored", B: "no_ground_truth"})
+        self.assertTrue(row.ground_truth)
+        self.assertEqual((row.tp, row.fp, row.fn, row.tn), (1, 0, 0, 0))
+        self.assertEqual((row.precision, row.recall, row.f1, row.accuracy), (1.0, 1.0, 1.0, 1.0))
+        self.assertEqual((row.values_found, row.values_matched, row.values_unscorable), (1, 1, 0))
+        self.assertEqual((row.values_expected, row.values_expected_found), (1, 1))
+        self.assertEqual((row.value_precision, row.value_recall), (1.0, 1.0))
+        # These need no Ground Truth, so both Documents count.
+        self.assertEqual((row.documents, row.missing), (2, 0))
+        self.assertEqual(row.found_rate, 1.0)
+        self.assertEqual((row.evidence, row.evidence_unverified), (3, 1))
+        self.assertEqual(row.unverified_rate, 0.3333)
+
+    def test_accuracy_divides_by_the_covering_documents(self):
+        row, _ = self.benchmark(
+            finding("r", A, Property.OVERPOTENTIAL, True, [value(300)]),
+            finding("r", B, Property.OVERPOTENTIAL, False),
+        )
+        self.assertEqual((row.tp, row.fp, row.fn, row.tn), (1, 0, 0, 0))
+        self.assertEqual(row.accuracy, 1.0)
+        self.assertEqual(row.found_rate, 0.5)  # of both Documents
+
+    def test_ground_truth_is_true_also_when_the_covering_document_is_missing(self):
+        row, statuses = self.benchmark(finding("r", B, Property.OVERPOTENTIAL, True))
+        self.assertEqual(statuses, {A: "missing", B: "no_ground_truth"})
+        self.assertTrue(row.ground_truth)
+        self.assertEqual((row.tp, row.fp, row.fn, row.tn), (0, 0, 0, 0))
+        self.assertIsNone(row.accuracy)
+        self.assertEqual((row.missing, row.found_rate), (1, 1.0))
 
 
 class FewShotSourcesTest(unittest.TestCase):

@@ -9,7 +9,7 @@ the extracted folder. Its Text Extraction Outcomes and its Chunks are reached th
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
@@ -243,22 +243,23 @@ class CorpusService:
         source_root: Path,
         extracted_root: Path,
         doi_overrides: Mapping[str, str] | None = None,
-        ground_truth_dois: Iterable[str] | None = None,
         *,
+        ground_truth_dois: Callable[[], Collection[str]],
         outcomes: TextExtractionOutcomes,
         chunk_records: Callable[[], ChunkRecords],
         default_chunk_set_id: Callable[[], str],
     ) -> None:
-        """`chunk_records` gives the chunk store when it is first needed; it may raise when the
+        """`ground_truth_dois` gives the Documents with Ground Truth; only the Document list asks.
+        `chunk_records` gives the chunk store when it is first needed; it may raise when the
         store can't be reached, and the Corpus then reports why instead of failing.
         `default_chunk_set_id` gives the id of the Chunk set whose state is a Rendition's Indexing
         state; it may raise too, when no embedding model or Chunk version is configured."""
         self.source_root = source_root
         self.extracted_root = extracted_root
         self.doi_overrides = dict(doi_overrides or {})
-        self.ground_truth_dois = set(ground_truth_dois or [])
         self.renditions = RenditionStore(root=extracted_root, doi_overrides=self.doi_overrides)
         self.outcomes = outcomes
+        self._ground_truth_dois = ground_truth_dois
         self._chunk_records = chunk_records
         self._default_chunk_set_id = default_chunk_set_id
 
@@ -293,6 +294,7 @@ class CorpusService:
             index_states, default = found
             for (doi, rendition, chunk_set), record in index_states.items():
                 records.setdefault((doi, rendition), {})[chunk_set] = record
+        ground_truth_dois = self._ground_truth_dois()
         last_outcomes = self.outcomes.last()
         available = {rendition: self.renditions.available(rendition) for rendition in Rendition}
 
@@ -330,7 +332,7 @@ class CorpusService:
                     file_name=pdf.name,
                     size_bytes=stat.st_size,
                     added_at=_iso(stat.st_mtime),
-                    in_ground_truth=doi in self.ground_truth_dois,
+                    in_ground_truth=doi in ground_truth_dois,
                     possibly_incomplete=only_one_page(
                         file.page_count for file in files.values() if file is not None
                     ),
