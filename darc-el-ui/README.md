@@ -188,7 +188,10 @@ There is one page for every Run Scope; there is no separate Corpus page.
 
   Each run has a page that lists each Property Finding with its values, material,
   conditions, evidence quote, page and whether the quote was verified, filterable by
-  Property; it can be deleted there too.
+  Property; it can be deleted there too. A Finding's DOI opens the
+  [page of that Document](#pdf-beside-the-ground-truth) in a new tab, and the page number before an
+  evidence quote (`p5`) opens its PDF at that page. Evidence without a page number has no link, and
+  for a Document deleted since the run the page says "No PDF for this Document".
 
 CSV downloads go through the UI (`/analysis/runs/<id>/findings.csv`,
 `/analysis/benchmark.csv?runs=a,b[&format=documents]`,

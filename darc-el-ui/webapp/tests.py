@@ -533,6 +533,48 @@ class AnalysisPageTest(SimpleTestCase):
             response = self.run_page(run, [FINDING])
             self.assertNotContains(response, "Langfuse Session")
 
+    def test_the_doi_of_a_finding_opens_its_document_without_a_page(self):
+        response = self.run_page(RUN, [FINDING])
+        self.assertContains(
+            response,
+            '<td class="nowrap"><a href="/document/view/10.1039/d3mh02090h/" target="_blank"'
+            ' rel="noopener" title="Open the PDF beside its Ground Truth">'
+            "10.1039/d3mh02090h</a></td>",
+            html=True,
+        )
+
+    PAGE_5_LINK = (
+        '<a href="/document/view/10.1039/d3mh02090h/?page=5" target="_blank" rel="noopener"'
+        ' title="Open the PDF at page 5">p5</a>'
+    )
+
+    def test_the_page_of_a_values_evidence_opens_the_pdf_there(self):
+        self.assertContains(self.run_page(RUN, [FINDING]), self.PAGE_5_LINK, count=1, html=True)
+
+    def test_the_page_of_a_statements_evidence_opens_the_pdf_there(self):
+        evidence = {"quote": "Iron is cheap.", "page": 5, "verified": True}
+        statement = {"text": "Uses cheap metals", "evidence": evidence}
+        response = self.run_page(RUN, [{**FINDING, "values": [], "statement": statement}])
+        self.assertContains(response, self.PAGE_5_LINK, count=1, html=True)
+
+    def test_a_doi_that_no_address_can_hold_leaves_the_page_as_text(self):
+        response = self.run_page(RUN, [{**FINDING, "doi": "10.1000/a\n10.1000/b"}])
+        self.assertNotContains(response, "/document/view/")
+        quote = response.content.decode().split('<blockquote class="quote">')[1]
+        quote = quote.split("</blockquote>")[0]
+        self.assertIn("p5", quote)
+        self.assertNotIn("<a ", quote)
+
+    def test_evidence_without_a_page_has_no_link(self):
+        evidence = {"quote": "a quote on no known page", "page": None, "verified": False}
+        value = {**FINDING["values"][0], "evidence": evidence}
+        statement = {"text": "Uses cheap metals", "evidence": evidence}
+        finding = {**FINDING, "values": [value], "statement": statement}
+        response = self.run_page(RUN, [finding])
+        self.assertContains(response, "a quote on no known page", count=2)
+        self.assertNotContains(response, "?page=")
+        self.assertNotContains(response, "pNone")
+
     def test_csv_downloads_are_proxied(self):
         self.backend()
         response = self.client.get(reverse("analysis_run_csv", args=["run1"]))
