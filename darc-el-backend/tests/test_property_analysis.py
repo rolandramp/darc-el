@@ -36,6 +36,18 @@ class NormalizeDoiTest(unittest.TestCase):
                 normalize_doi(raw)
         self.assertEqual(normalize_doi("10.1000/a..b/.c"), "10.1000/a..b/.c")
 
+    def test_a_line_break_within_a_doi_is_refused(self):
+        # No route would find the Document again: `{doi:path}` does not match one.
+        for raw in (
+            "10.1000/a\n10.1000/b",
+            "10.1000/a\r\n10.1000/b",
+            "10.1000/a\rb",
+            "10.1000\n/a",
+        ):
+            with self.subTest(raw), self.assertRaisesRegex(ValueError, "not a DOI"):
+                normalize_doi(raw)
+        self.assertEqual(normalize_doi("10.1000/a\n"), "10.1000/a")
+
 
 class DoiFromFileStemTest(unittest.TestCase):
     def test_first_underscore_becomes_slash(self):

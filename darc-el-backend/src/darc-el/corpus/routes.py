@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from infra.background_operations import OperationBusy
 from infra.clock import utc_now
 from infra.errors import DOMAIN_ERRORS, NotFound
@@ -21,7 +21,23 @@ from .documents import DuplicateDocument, UploadRejected
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
+    from starlette.types import Receive, Scope, Send
+
 router = APIRouter()
+
+
+class PdfResponse(FileResponse):
+    """Answers 404, not 500, when the file was deleted since the route found it. FileResponse opens
+    it only once the route has returned, so the route itself can't tell."""
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        except RuntimeError as exc:
+            # What FileResponse raises for a missing file, and for other failures without this cause.
+            if not isinstance(exc.__context__, FileNotFoundError):
+                raise
+            raise NotFound(f"{self.filename} has been deleted") from exc
 
 
 def default_upload_status() -> dict[str, object | None]:
@@ -94,6 +110,32 @@ def read_rendition(request: Request, doi: str, rendition: Rendition) -> PlainTex
     if path is None:
         raise NotFound(f"No {rendition.value} Rendition for {doi}")
     return PlainTextResponse(path.read_text(encoding="utf-8"), media_type="text/markdown")
+
+
+@router.get(
+    "/documents/{doi:path}/pdf",
+    summary="Read a Document's PDF",
+    description="The PDF as stored, under its file name, for a browser to show rather than save.",
+    response_class=PdfResponse,
+    responses={
+        200: {"content": {"application/pdf": {}}},
+        400: {"description": "Not a DOI."},
+        404: {"description": "No such Document."},
+    },
+)
+def read_pdf(request: Request, doi: str) -> PdfResponse:
+    with _workspace(request) as workspace:
+        path = workspace.corpus().pdf_path(doi)
+    if path is None:
+        raise NotFound(f"No Document {doi}")
+    return PdfResponse(
+        path,
+        media_type="application/pdf",
+        filename=path.name,
+        content_disposition_type="inline",
+        # Without it a browser may show its old copy after the Document was replaced.
+        headers={"Cache-Control": "no-cache"},
+    )
 
 
 @router.delete(

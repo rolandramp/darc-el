@@ -10,7 +10,14 @@ from webapp.analysis_views import (
     benchmark_csv,
     run_findings_csv,
 )
-from webapp.document_views import document_page, ground_truth_file, rendition_page
+from webapp.document_views import (
+    document_page,
+    document_pdf,
+    document_view_page,
+    ground_truth_file,
+    ground_truth_values,
+    rendition_page,
+)
 from webapp.model_views import models_page
 from webapp.prompt_views import (
     prompt_set_download,
@@ -35,6 +42,13 @@ urlpatterns = [
     path("models/", models_page, name="models"),
     path("document/", document_page, name="document"),
     path("document/ground-truth/file", ground_truth_file, name="ground_truth_file"),
+    path(
+        "document/ground-truth/values/<path:doi>",
+        ground_truth_values,
+        name="ground_truth_values",
+    ),
+    path("document/view/<path:doi>/", document_view_page, name="document_view"),
+    path("document/pdf/<path:doi>", document_pdf, name="document_pdf"),
     path("document/rendition/<str:rendition>/<path:doi>/", rendition_page, name="rendition"),
     path("analysis/", analysis_page, name="analysis"),
     path("analysis/benchmark.csv", benchmark_csv, name="benchmark_csv"),

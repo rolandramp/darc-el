@@ -62,7 +62,7 @@
             <tbody>
                 {% for document in ground_truth.documents %}
                 <tr>
-                    <td class="nowrap">{{ document.doi }}</td>
+                    <td class="nowrap">{% include "webapp/_document_link.html" with doi=document.doi %}{% if document.no_pdf %} <span class="status-badge status-warn">no PDF</span>{% endif %}</td>
                     <td>{{ document.material_count }}</td>
                     <td class="wrap">{{ document.covered_properties|join:", "|default:"none" }}</td>
                     <td class="wrap">{{ document.source_file }}</td>
@@ -271,7 +271,7 @@
             <tbody>
                 {% for problem in not_ready %}
                 <tr>
-                    <td class="nowrap">{{ problem.doi }}</td>
+                    <td class="nowrap">{% include "webapp/_document_link.html" with doi=problem.doi %}</td>
                     <td>{{ problem.rendition }}</td>
                     <td>{{ problem.stage }}</td>
                     <td><span class="status-badge {% if problem.state == 'failed' %}status-fail{% else %}status-warn{% endif %}">{{ problem.state }}</span></td>
@@ -327,7 +327,7 @@
             <tbody>
                 {% for row in shown_rows %}
                 <tr>
-                    <td class="nowrap" title="{{ row.file_name }}">{{ row.doi }}{% if row.possibly_incomplete %} <span class="status-badge status-warn incomplete" title="The PDF has only one page">possibly incomplete</span>{% endif %}</td>
+                    <td class="nowrap" title="{{ row.file_name }}">{% include "webapp/_document_link.html" with doi=row.doi %}{% if row.possibly_incomplete %} <span class="status-badge status-warn incomplete" title="The PDF has only one page">possibly incomplete</span>{% endif %}</td>
                     <td>{% if row.in_ground_truth %}<span class="status-badge status-ok">yes</span>{% else %}<span class="muted">no</span>{% endif %}</td>
                     {% for cell in row.cells %}
                     <td class="rendition-cell">

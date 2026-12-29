@@ -81,6 +81,7 @@ docker compose up -d --build --force-recreate darc-el-backend
 - `POST /ocr` transcribes PDFs and images with OvisOCR3 (does not write to Neo4j).
 - `GET /documents` lists the Documents with their Text Extraction and Indexing state per Rendition.
 - `GET /documents/{doi}/renditions/{rendition}` returns a Markdown Rendition.
+- `GET /documents/{doi}/pdf` returns a Document's PDF.
 - `DELETE /documents/{doi}` deletes a Document's PDF, Renditions and Chunks, and its Document
   node unless Findings remain (Findings are kept).
 - `POST /extract/batch`, `GET /extract/status` turn PDFs (all, or chosen DOIs) into Markdown Renditions.
@@ -112,7 +113,7 @@ Property Analysis (see [Property Analysis](#property-analysis)):
 - `GET /chunk-versions` lists the [Chunk versions](#chunk-versions) with their values, and the default.
 - `POST /renditions/index`, `GET /renditions/index/status` cut, embed and store Rendition Chunks for the Retrieval Method, in the background.
 - `POST /benchmark` scores runs against the Ground Truth.
-- `POST /ground-truth/import` imports a Ground Truth file and `GET /ground-truth/file?format=csv|xlsx` downloads all of it as one; `GET /ground-truth`, `DELETE /ground-truth` and `DELETE /ground-truth/{doi}` list the Ground Truth, delete all of it or one Document's (see [Managing the Ground Truth](#inputs)).
+- `POST /ground-truth/import` imports a Ground Truth file and `GET /ground-truth/file?format=csv|xlsx` downloads all of it as one; `GET /ground-truth` and `GET /ground-truth/{doi}` list the Ground Truth and read one Document's rows; `DELETE /ground-truth` and `DELETE /ground-truth/{doi}` delete all of it or one Document's (see [Managing the Ground Truth](#inputs)).
 - `POST /pipeline`, `GET /pipeline/status`, `POST /pipeline/cancel` run everything from PDFs to the Benchmark.
 
 ## Model Registry
@@ -261,6 +262,10 @@ says which Documents exist.
   `indexing` is about the default [Chunk version](#chunk-versions) with the current embedding model;
   `other_chunk_sets` lists the Chunks kept beside it, each with its id (`chunk_set`), version name,
   effective values, embedding model and the same state fields.
+- `GET /documents/{doi}/pdf` returns the PDF as stored, as `application/pdf` with
+  `Content-Disposition: inline` and its file name, so that a browser shows it, and
+  `Cache-Control: no-cache`, so that it never shows an old copy after the Document was replaced. Text that is
+  not a DOI answers 400, a DOI without a Document 404.
 - `DELETE /documents/{doi}` removes the PDF, its Markdown Renditions, its report entries and
   its Chunks. Property Findings of past Analysis Runs are kept, and so is the Document node
   while they point to it; otherwise the node is deleted too.
@@ -853,6 +858,13 @@ Documents that the file does not hold stay as they are. To undo a replace, impor
 Document's Ground Truth and `DELETE /ground-truth` all of it. Changes apply from the next request; runs
 already going on keep what they loaded.
 
+**Reading one Document's.** `GET /ground-truth/{doi}` gives the Document's entry of `GET /ground-truth`
+(`doi`, `material_count`, `covered_properties`, `source_file`, `imported_at`) and its `materials`: the rows in
+stored order, each with `material`, `values`, `unparsed` (entries that are not a number, with their original
+text) and `economic_viability`. A value missing from an assessed Property was not reported; a Property that is
+not in `covered_properties` was not assessed. Text that is not a DOI answers 400, a Document without Ground
+Truth 404, and a Neo4j that fails or cannot be reached 502 or 503, never an empty answer.
+
 **Downloading it.** `GET /ground-truth/file?format=csv` or `format=xlsx`, or the links on the Documents page,
 give the whole Ground Truth as one file in the format below: a backup, a file to edit and import again, or
 one to import on another install. With nothing stored, the answer is 404.
@@ -901,7 +913,8 @@ Documents, or the Neo4j password is not set.
   enough for Eₐ.
 - One row per material. A row with a DOI starts a Document; the rows below it, up to the next DOI, are
   further materials of the same Document. A DOI that occurs again adds rows to its Document. Rows above
-  the first DOI are left out and reported by number.
+  the first DOI are left out and reported by number. A DOI cell with a line break in it, such as one
+  that holds two DOIs, is refused with its row number.
 - A blank cell means "not reported". A cell that is not a number (`~300`, also `nan` and `inf`)
   counts as reported, without a value to compare.
 - `not assessed` (in any case) means that nobody looked for the Property in that Document, so it is
@@ -1409,7 +1422,7 @@ From the repository root (`.\make.ps1 <target>` on Windows takes the same target
 | `make lint` / `make lint-fix` | Ruff lint on the backend, the UI and `scripts/` |
 | `make format-check` | `ruff format --check` on the Python files changed since `main` (`CHECK_BASE` picks another ref) |
 | `make test` | The backend (`pytest`), UI (`manage.py test webapp`) and `scripts/tests` suites |
-| `make test-ui-browser` | The paging and Columns menus of the Analysis and document pages, the Analysis page's start form at phone width, and the cards that the entry page and the Monitor page load after they have opened, in headless Chrome. Not part of `make check`: it needs Node 22+ and Chrome. Run it after changing those tables, that form, those cards or their scripts. |
+| `make test-ui-browser` | The paging and Columns menus of the Analysis and document pages, the Analysis page's start form at phone width, and the cards that the entry page and the Monitor page load after they have opened, and the page with a PDF beside its Ground Truth, in headless Chrome. Not part of `make check`: it needs Node 22+ and Chrome. Run it after changing those tables, that form, those cards, that page or their scripts. |
 | `make hooks` | Once per clone: a pre-commit hook running Ruff lint and format on the staged files, and a commit-msg hook refusing Claude attribution lines |
 | `make test-neo4j` | The backend suite against a fresh throwaway Neo4j, deleted afterwards |
 

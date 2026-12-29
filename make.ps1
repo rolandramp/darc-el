@@ -141,7 +141,7 @@ Available targets:
   .\make.ps1 lint-fix      - Run Ruff with auto-fixes
   .\make.ps1 format-check  - Ruff format --check on the Python files changed since main
   .\make.ps1 test          - Run the backend, UI and scripts test suites
-  .\make.ps1 test-ui-browser - Analysis and document tables and loaded cards in headless Chrome (needs Node 22+ and Chrome; not in check)
+  .\make.ps1 test-ui-browser - Analysis and document tables, loaded cards and the PDF beside the Ground Truth in headless Chrome (needs Node 22+ and Chrome; not in check)
   .\make.ps1 check         - lint + format-check + test: run before pushing
   .\make.ps1 hooks         - Install the git hooks (Ruff on staged files, no Claude attribution)
   .\make.ps1 neo4j-test-up - Start a throwaway Neo4j (compose project darc-el-test) for tests

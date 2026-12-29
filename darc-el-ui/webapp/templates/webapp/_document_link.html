@@ -1,0 +1,1 @@
+{% url 'document_view' doi as document_url %}{% if document_url %}<a href="{{ document_url }}" target="_blank" rel="noopener" title="Open the PDF beside its Ground Truth">{{ doi }}</a>{% else %}{{ doi }}{% endif %}{# A Document's DOI, which opens its page in a new tab; plain text when no address can hold it (a line break). Include it with the `doi`. #}

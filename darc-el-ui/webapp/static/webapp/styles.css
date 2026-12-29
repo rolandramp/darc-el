@@ -597,3 +597,98 @@ a.status-badge {
     line-height: 1.4;
     resize: vertical;
 }
+
+/* One Document's PDF beside its Ground Truth. */
+.document-view {
+    display: grid;
+    gap: 1rem;
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.document-view iframe {
+    box-sizing: border-box;
+    width: 100%;
+    height: 85vh;
+    background: var(--surface);
+    color-scheme: light; /* else "No PDF" is a black box where the system is set to dark */
+    border: 1px solid var(--border);
+    border-radius: 10px;
+}
+
+.page-fit h1 {
+    overflow-wrap: anywhere;
+}
+
+/* The DOI and the links share a line where they fit, which leaves more height for the PDF. */
+.document-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 1.2rem;
+    margin-bottom: 0.6rem;
+}
+
+.document-head h1,
+.document-head p {
+    margin: 0;
+}
+
+/* Side by side, the page is as high as the window, and a long list of rows scrolls in its frame. */
+@media (min-width: 1000px) {
+    .page-fit {
+        box-sizing: border-box;
+        max-width: none;
+        height: 100vh;
+        min-height: 32rem;
+        display: flex;
+        flex-direction: column;
+        padding: 0.75rem 1rem;
+    }
+
+    .page-fit .menu {
+        margin-bottom: 0.6rem;
+        padding-block: 0.3rem;
+    }
+
+    .page-fit h1 {
+        font-size: 1.4rem;
+    }
+
+    .document-view {
+        flex: 1;
+        min-height: 0;
+        grid-template-columns: minmax(0, 1fr) fit-content(40%); /* the card takes only what it needs */
+        grid-template-rows: minmax(0, 1fr);
+    }
+
+    .document-view iframe {
+        height: 100%;
+    }
+
+    .document-view .card,
+    .document-values {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+    }
+
+    .document-view .card {
+        align-self: start;
+        min-width: 0;
+        box-sizing: border-box;
+        max-height: 100%;
+    }
+
+    .document-values {
+        overflow-y: auto; /* a long error message */
+    }
+
+    .document-values .table-wrap {
+        overflow-y: auto;
+    }
+
+    .document-values th {
+        position: sticky;
+        top: 0;
+    }
+}

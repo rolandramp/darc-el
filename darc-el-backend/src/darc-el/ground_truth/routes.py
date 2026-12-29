@@ -138,6 +138,34 @@ def download_ground_truth(request: Request, format: str) -> Response:
     )
 
 
+# After /ground-truth/file, which this path would catch too.
+@router.get(
+    "/ground-truth/{doi:path}",
+    summary="Read one Document's Ground Truth",
+    description=(
+        "What `GET /ground-truth` lists for the Document, and its material rows as stored, in "
+        "stored order. An entry that is not a number is under `unparsed` with its original text. "
+        "Only for the `covered_properties` does a missing value mean that the Document does not "
+        "report it."
+    ),
+    response_description="The Document's entry in the list, with its `materials`.",
+    responses={
+        400: {"description": "Not a DOI."},
+        404: {"description": "The Document has no Ground Truth."},
+        **_NEO4J_ERRORS,
+    },
+)
+def read_document_ground_truth(request: Request, doi: str) -> dict[str, Any]:
+    doi = normalize_doi(doi)
+    with _workspace(request) as workspace:
+        documents = {stored.doi: stored for stored in workspace.ground_truth_store().read_all()}
+    stored = documents.get(doi)
+    if stored is None:
+        raise NotFound(f"No Ground Truth for {doi}")
+    materials = [row.model_dump(mode="json") for row in stored.ground_truth.materials]
+    return {**_summary(stored), "materials": materials}
+
+
 @router.delete(
     "/ground-truth",
     summary="Delete the whole Ground Truth",

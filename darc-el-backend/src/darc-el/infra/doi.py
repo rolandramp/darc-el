@@ -20,11 +20,14 @@ def normalize_doi(raw: str) -> str:
     """Canonical form used as the Document identity: bare DOI, lower case.
 
     DOIs are case-insensitive, and the corpus writes them in mixed case. A `.` or `..` between
-    slashes is refused: HTTP clients resolve it, and the request would reach another route.
+    slashes is refused: HTTP clients resolve it, and the request would reach another route. So is a
+    line break, as in a cell with two DOIs: no route's `{doi:path}` matches it.
     """
     doi = _RESOLVER_PREFIX.sub("", raw.strip()).strip()
     prefix, sep, suffix = doi.partition("/")
     if not sep or not suffix or not _DOI_PREFIX.match(prefix):
+        raise ValueError(f"not a DOI: {raw!r}")
+    if "\n" in doi or "\r" in doi:
         raise ValueError(f"not a DOI: {raw!r}")
     if not {".", ".."}.isdisjoint(suffix.split("/")):
         raise ValueError(f"not a DOI: {raw!r}")

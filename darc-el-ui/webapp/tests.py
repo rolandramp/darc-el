@@ -1,6 +1,8 @@
 import json
 import re
+import tempfile
 import threading
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
@@ -533,6 +535,48 @@ class AnalysisPageTest(SimpleTestCase):
             response = self.run_page(run, [FINDING])
             self.assertNotContains(response, "Langfuse Session")
 
+    def test_the_doi_of_a_finding_opens_its_document_without_a_page(self):
+        response = self.run_page(RUN, [FINDING])
+        self.assertContains(
+            response,
+            '<td class="nowrap"><a href="/document/view/10.1039/d3mh02090h/" target="_blank"'
+            ' rel="noopener" title="Open the PDF beside its Ground Truth">'
+            "10.1039/d3mh02090h</a></td>",
+            html=True,
+        )
+
+    PAGE_5_LINK = (
+        '<a href="/document/view/10.1039/d3mh02090h/?page=5" target="_blank" rel="noopener"'
+        ' title="Open the PDF at page 5">p5</a>'
+    )
+
+    def test_the_page_of_a_values_evidence_opens_the_pdf_there(self):
+        self.assertContains(self.run_page(RUN, [FINDING]), self.PAGE_5_LINK, count=1, html=True)
+
+    def test_the_page_of_a_statements_evidence_opens_the_pdf_there(self):
+        evidence = {"quote": "Iron is cheap.", "page": 5, "verified": True}
+        statement = {"text": "Uses cheap metals", "evidence": evidence}
+        response = self.run_page(RUN, [{**FINDING, "values": [], "statement": statement}])
+        self.assertContains(response, self.PAGE_5_LINK, count=1, html=True)
+
+    def test_a_doi_that_no_address_can_hold_leaves_the_page_as_text(self):
+        response = self.run_page(RUN, [{**FINDING, "doi": "10.1000/a\n10.1000/b"}])
+        self.assertNotContains(response, "/document/view/")
+        quote = response.content.decode().split('<blockquote class="quote">')[1]
+        quote = quote.split("</blockquote>")[0]
+        self.assertIn("p5", quote)
+        self.assertNotIn("<a ", quote)
+
+    def test_evidence_without_a_page_has_no_link(self):
+        evidence = {"quote": "a quote on no known page", "page": None, "verified": False}
+        value = {**FINDING["values"][0], "evidence": evidence}
+        statement = {"text": "Uses cheap metals", "evidence": evidence}
+        finding = {**FINDING, "values": [value], "statement": statement}
+        response = self.run_page(RUN, [finding])
+        self.assertContains(response, "a quote on no known page", count=2)
+        self.assertNotContains(response, "?page=")
+        self.assertNotContains(response, "pNone")
+
     def test_csv_downloads_are_proxied(self):
         self.backend()
         response = self.client.get(reverse("analysis_run_csv", args=["run1"]))
@@ -687,6 +731,52 @@ class DocumentPageTest(SimpleTestCase):
         self.assertIn(reverse("rendition", args=["pypdf", DOI_A]), content)
         self.assertNotIn('http-equiv="refresh"', content)
 
+    def tables(self, overrides=None):
+        """The HTML of the page's three tables with Documents, by their data-pages name."""
+        self.backend(overrides)
+        content = self.client.get(reverse("document")).content.decode()
+        return {
+            name: content.split(f'data-pages="{name}"', 1)[1].split("</table>", 1)[0]
+            for name in ("ground-truth", "documents", "not-ready")
+            if f'data-pages="{name}"' in content
+        }
+
+    def test_each_doi_opens_the_pdf_beside_its_ground_truth_in_a_new_tab(self):
+        tables = self.tables()
+        for name, dois in (
+            ("ground-truth", [NO_PDF, DOI_A]),
+            ("documents", [DOI_A, DOI_B]),
+            ("not-ready", [DOI_B, DOI_B]),
+        ):
+            with self.subTest(name):
+                links = re.findall(
+                    r'<a href="(/document/view/[^"]*)"([^>]*)>(.*?)</a>', tables[name]
+                )
+                self.assertEqual(
+                    [(href, text) for href, _, text in links],
+                    [(f"/document/view/{doi}/", doi) for doi in dois],
+                )
+                for _, attributes, _ in links:
+                    self.assertIn('target="_blank"', attributes)
+                    self.assertIn('title="Open the PDF beside its Ground Truth"', attributes)
+
+    def test_a_stored_doi_that_no_address_can_hold_is_shown_as_text(self):
+        # From a cell with two lines, which imports accepted once.
+        document = GROUND_TRUTH["documents"][0] | {"doi": "10.1000/a\n10.1000/b"}
+        stored = GROUND_TRUTH | {"documents": [document]}
+        table = self.tables({("GET", "/ground-truth"): (200, stored)})["ground-truth"]
+        self.assertIn('<td class="nowrap">10.1000/a\n10.1000/b', table)
+
+    def test_ground_truth_without_a_pdf_has_a_badge(self):
+        table = self.tables()["ground-truth"]
+        self.assertEqual(table.count(">no PDF</span>"), 1)
+        self.assertIn(">no PDF</span>", table.split(DOI_A, 1)[0])
+
+    def test_no_badge_when_the_documents_could_not_be_loaded(self):
+        table = self.tables({("GET", "/documents"): (500, {"detail": "broken"})})["ground-truth"]
+        self.assertIn(NO_PDF, table)
+        self.assertNotIn("no PDF", table)
+
     def test_shows_readiness_per_rendition_without_calling_corpus(self):
         self.backend()
         response = self.client.get(reverse("document"))
@@ -703,8 +793,9 @@ class DocumentPageTest(SimpleTestCase):
         self.assertIn("Documents not ready", content)
         not_ready = content.split("Documents not ready", 1)[1]
         self.assertIn("OCR server timed out", not_ready)
-        self.assertEqual(not_ready.count(f'<td class="nowrap">{DOI_B}</td>'), 2)
-        self.assertNotIn(f'<td class="nowrap">{DOI_A}</td>', not_ready.split("</table>")[0])
+        rows = not_ready.split("</table>")[0]
+        self.assertEqual(rows.count(f">{DOI_B}</a>"), 2)
+        self.assertNotIn(f">{DOI_A}</a>", rows)
         self.assertIn('name="action" value="delete"', not_ready)
 
     def test_the_not_ready_note_says_where_a_document_to_fix_may_hide(self):
@@ -1115,12 +1206,12 @@ class DocumentPageTest(SimpleTestCase):
         self.backend()
         card = self.ground_truth_card()
         self.assertIn("2 Documents · 80 materials", card)
-        row = card.split(f">{NO_PDF}</td>", 1)[1].split("</tr>", 1)[0]
+        row = card.split(f">{NO_PDF}</a>", 1)[1].split("</tr>", 1)[0]
         for text in (">3<", "overpotential", "other.csv", "2026-12-20T09:00:00"):
             self.assertIn(text, row)
         self.assertIn('name="action" value="ground_truth_delete"', row)
         self.assertIn(f'name="doi" value="{NO_PDF}"', row)
-        self.assertIn(f">{DOI_A}</td>", card)
+        self.assertIn(f">{DOI_A}</a>", card)
 
     def test_replacing_conflicting_documents_is_off_by_default(self):
         self.backend()
@@ -1781,6 +1872,269 @@ def yaml_response(body: bytes, file_name: str, content_type: str) -> httpx.Respo
             "content-disposition": f'attachment; filename="{file_name}"',
         },
     )
+
+
+class DocumentPdfTest(SimpleTestCase):
+    """The PDF as the UI passes it on, into the frame of the page beside the Ground Truth."""
+
+    def pdf(self, handler, doi=DOI_A):
+        self.asked = []
+
+        def answer(request):
+            self.asked.append(request.url.raw_path.decode())
+            return handler(request)
+
+        with fake_backend(answer):
+            return self.client.get(reverse("document_pdf", args=[doi]))
+
+    def refused(self, status, detail):
+        return self.pdf(lambda request: httpx.Response(status, json={"detail": detail}))
+
+    def test_the_pdf_is_passed_on_under_its_name_for_the_uis_own_pages_to_frame(self):
+        headers = {
+            "content-type": "application/octet-stream",
+            "content-disposition": 'inline; filename="10.1002_adfm.202107862.pdf"',
+        }
+        response = self.pdf(lambda request: httpx.Response(200, content=b"%PDF-1", headers=headers))
+        self.assertEqual((response.status_code, response.content), (200, b"%PDF-1"))
+        self.assertEqual(self.asked, [f"/documents/{DOI_A}/pdf"])
+        self.assertEqual(response["Content-Type"], "application/pdf")
+        self.assertEqual(response["Content-Disposition"], headers["content-disposition"])
+        self.assertEqual(response["X-Frame-Options"], "SAMEORIGIN")
+
+    def test_a_browser_never_keeps_the_pdf_of_a_replaced_document(self):
+        headers = {"cache-control": "max-age=600"}
+        response = self.pdf(lambda request: httpx.Response(200, content=b"%PDF-1", headers=headers))
+        self.assertEqual(response["Cache-Control"], "no-cache")
+
+    def test_a_doi_cannot_lead_to_another_backend_route(self):
+        self.pdf(lambda request: httpx.Response(200, content=b"%PDF-1"), doi="10.1/../a?b#c")
+        self.assertEqual(self.asked, ["/documents/10.1/%2E%2E/a%3Fb%23c/pdf"])
+
+    def test_without_a_pdf_the_frame_says_so(self):
+        response = self.refused(404, "No Document 10.1/x")
+        self.assertEqual(response.status_code, 404)
+        self.assertEqual(response.content.decode(), "No PDF for this Document")
+        self.assertEqual(response["Content-Type"], "text/plain; charset=utf-8")
+        self.assertEqual(response["X-Frame-Options"], "SAMEORIGIN")
+
+    def test_another_refusal_is_readable_text_with_the_backends_status(self):
+        response = self.refused(400, "not a DOI: '<b>x</b>'")
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("not a DOI: '<b>x</b>'", response.content.decode())
+        self.assertEqual(response["Content-Type"], "text/plain; charset=utf-8")
+
+    def test_an_unreachable_backend_is_a_502_with_the_reason(self):
+        def refuse(request):
+            raise httpx.ConnectError("connection refused")
+
+        response = self.pdf(refuse)
+        self.assertEqual(response.status_code, 502)
+        self.assertIn("connection refused", response.content.decode())
+
+
+def material(name, values=None, unparsed=None, economic_viability=None):
+    return {
+        "material": name,
+        "values": values or {},
+        "unparsed": unparsed or {},
+        "economic_viability": economic_viability,
+    }
+
+
+class GroundTruthValuesTest(SimpleTestCase):
+    """The part with the stored values, which the page's script loads."""
+
+    ALL = ["overpotential", "activation_energy", "stability", "economic_viability"]
+
+    def values(self, handler):
+        self.asked = []
+
+        def answer(request):
+            self.asked.append(request.url.path)
+            return handler(request)
+
+        with fake_backend(answer):
+            response = self.client.get(reverse("ground_truth_values", args=[DOI_A]))
+        # The page's script shows any other status as "Could not load this".
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode()
+
+    def stored(self, *materials, covered=ALL):
+        document = {
+            "doi": DOI_A,
+            "material_count": len(materials),
+            "covered_properties": covered,
+            "source_file": "first.xlsx",
+            "imported_at": "2026-12-10T09:00:00.123456+00:00",
+            "materials": list(materials),
+        }
+        return self.values(lambda request: httpx.Response(200, json=document))
+
+    def table(self, html):
+        """The table's texts, row by row, the headings first."""
+        return [
+            [
+                " ".join(strip_tags(cell).split())
+                for cell in re.findall(r"<t[hd]\b[^>]*>(.*?)</t[hd]>", row, re.DOTALL)
+            ]
+            for row in re.findall(r"<tr>(.*?)</tr>", html, re.DOTALL)
+        ]
+
+    def test_one_row_per_material_in_stored_order(self):
+        full = {
+            "overpotential_mV": 310.0,
+            "activation_energy_kJ_mol": 42.25,
+            "duration_h": 100.0,
+            "cycles": 1234567.0,
+            "performance_loss_pct": 0.5,
+            "catalyst_loss_pct": 0.0,
+        }
+        html = self.stored(material("S-FeCo", full, None, "cheap"), material("Ag", full))
+        self.assertEqual(self.asked, [f"/ground-truth/{DOI_A}"])
+        self.assertEqual(
+            self.table(html),
+            [
+                [
+                    "Material",
+                    "Overpotential (mV)",
+                    "Activation Energy (kJ/mol)",
+                    "Stability (h)",
+                    "Stability (cycles)",
+                    "Performance loss (%)",
+                    "Catalyst loss (%)",
+                    "Economic Viability",
+                ],
+                ["S-FeCo", "310", "42.25", "100", "1234567", "0.5", "0", "cheap"],
+                ["Ag", "310", "42.25", "100", "1234567", "0.5", "0", "-"],
+            ],
+        )
+
+    def test_says_where_the_values_come_from(self):
+        text = " ".join(strip_tags(self.stored(material("A"), material("B"))).split())
+        self.assertIn("first.xlsx", text)
+        self.assertIn("2026-12-10T09:00:00 ", text)
+        self.assertIn("2 materials", text)
+
+    def test_a_property_not_assessed_is_told_apart_from_a_value_not_reported(self):
+        html = self.stored(
+            material("Pt", {"duration_h": 5.0}), covered=["stability", "economic_viability"]
+        )
+        headings, row = self.table(html)
+        self.assertEqual(
+            [heading.endswith("not assessed") for heading in headings],
+            [False, True, True, False, False, False, False, False],
+        )
+        self.assertEqual(row, ["Pt", "", "", "5", "-", "-", "-", "-"])
+
+    def test_an_entry_that_is_not_a_number_keeps_its_text_and_is_marked(self):
+        html = self.stored(material("Pt", None, {"overpotential_mV": "~300"}))
+        self.assertEqual(self.table(html)[1][1], "~300 not a number")
+
+    def test_a_material_without_a_name_says_so(self):
+        self.assertEqual(self.table(self.stored(material(None)))[1][0], "(no name)")
+
+    def test_stored_text_is_escaped(self):
+        html = self.stored(material("<i>M", None, {"cycles": "<i>U"}, "<i>E"))
+        self.assertNotIn("<i>", html)
+        for text in ("&lt;i&gt;M", "&lt;i&gt;U", "&lt;i&gt;E"):
+            self.assertIn(text, html)
+
+    def test_a_document_without_ground_truth_is_no_error(self):
+        html = self.values(lambda request: httpx.Response(404, json={"detail": "none for it"}))
+        self.assertIn("No Ground Truth for this Document", html)
+        self.assertNotIn('class="error"', html)
+
+    def test_a_failure_shows_the_backends_own_reason(self):
+        for status in (502, 503):
+            with self.subTest(status):
+                detail = "Neo4j cannot be reached: <refused>"
+                html = self.values(
+                    lambda request, status=status: httpx.Response(status, json={"detail": detail})
+                )
+                self.assertIn('class="error"', html)
+                self.assertIn("Neo4j cannot be reached: &lt;refused&gt;", html)
+                self.assertNotIn("Prompt Sets", html)
+                self.assertNotIn("No Ground Truth for this Document", html)
+
+    def test_waits_until_the_backend_has_given_up_on_neo4j(self):
+        def slow(request):
+            if request.extensions["timeout"]["read"] < 60:
+                raise httpx.ReadTimeout("timed out", request=request)
+            return httpx.Response(503, json={"detail": "Neo4j cannot be reached"})
+
+        self.assertIn("Neo4j cannot be reached", self.values(slow))
+
+    def test_an_unreachable_backend_is_an_error(self):
+        def refuse(request):
+            raise httpx.ConnectError("connection refused")
+
+        html = self.values(refuse)
+        self.assertIn('class="error"', html)
+        self.assertIn("connection refused", html)
+
+
+class StylesheetTest(SimpleTestCase):
+    def address(self, css):
+        """The stylesheet's address on a page, when the file holds `css`."""
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder, "styles.css")
+            file.write_text(css, encoding="utf-8")
+            with patch("django.contrib.staticfiles.finders.find", return_value=str(file)):
+                page = self.client.get(reverse("home")).content.decode()
+        return re.search('<link rel="stylesheet" href="([^"]*)"', page)[1]
+
+    def test_a_changed_stylesheet_gets_another_address_so_no_browser_uses_an_old_copy(self):
+        first = self.address("a { color: red }")
+        self.assertTrue(first.startswith("/static/webapp/styles.css"), first)
+        self.assertEqual(self.address("a { color: red }"), first)
+        self.assertNotEqual(self.address("a { color: blue }"), first)
+
+
+class DocumentViewPageTest(SimpleTestCase):
+    """The page with the PDF beside the Ground Truth; its parts are routes of their own."""
+
+    def page(self, doi=DOI_A, query=""):
+        def refuse(request):
+            raise httpx.ConnectError("connection refused")
+
+        with fake_backend(refuse):  # the page opens without the backend
+            response = self.client.get(reverse("document_view", args=[doi]) + query)
+        self.assertEqual(response.status_code, 200)
+        return response.content.decode()
+
+    def test_shows_the_doi_the_pdf_and_a_place_for_the_values(self):
+        html = self.page()
+        self.assertInHTML(f"<h1>{DOI_A}</h1>", html)
+        self.assertIn(f'<iframe src="/document/pdf/{DOI_A}#', html)
+        self.assertIn(f'data-card="/document/ground-truth/values/{DOI_A}"', html)
+        self.assertIn('<a href="/document/">', html)
+        self.assertRegex(html, f'<a href="/document/pdf/{DOI_A}"[^>]*>Open PDF alone</a>')
+
+    def test_never_reloads_itself(self):
+        self.assertNotIn('http-equiv="refresh"', self.page())
+
+    def test_a_page_number_opens_the_pdf_there(self):
+        html = self.page(query="?page=5")
+        self.assertRegex(html, f'<iframe src="/document/pdf/{DOI_A}#page=5&amp;')
+        self.assertRegex(html, f'<a href="/document/pdf/{DOI_A}#page=5"[^>]*>Open PDF alone</a>')
+
+    def test_the_frame_shows_the_pages_as_wide_as_it_is_without_thumbnails(self):
+        for query in ("", "?page=5"):
+            with self.subTest(query):
+                address = re.search('<iframe src="([^"]*)"', self.page(query=query))[1]
+                options = QueryDict(address.replace("&amp;", "&").partition("#")[2])
+                self.assertEqual((options.get("navpanes"), options.get("view")), ("0", "FitH"))
+
+    def test_anything_but_a_positive_whole_number_is_ignored(self):
+        for value in ("", "0", "00", "x", "-1", "%2B5", "1.5", "5%0A", "5x", "%D9%A5", '5"'):
+            with self.subTest(value):
+                self.assertNotIn("#page", self.page(query=f"?page={value}"))
+
+    def test_a_doi_with_special_characters_is_escaped(self):
+        html = self.page(doi='10.1/<i>a?b#c"')
+        self.assertNotIn("<i>", html)
+        self.assertIn('<iframe src="/document/pdf/10.1/%3Ci%3Ea%3Fb%23c%22#', html)
 
 
 class PromptsPageTest(SimpleTestCase):

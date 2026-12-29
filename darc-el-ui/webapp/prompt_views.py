@@ -51,6 +51,12 @@ class BackendAnswer:
         self.error = error
         self.response = response
 
+    @property
+    def reason(self) -> str | None:
+        """Why there is no answer, in the backend's own words where it gave any. `error` is for
+        the Prompts page: of a 503 it says what Neo4j being away means there."""
+        return self.error if self.response is None else _error_detail(self.response)
+
 
 def _ask(
     method: str, endpoint: str, timeout: float = 20.0, expect_json: bool = True, **kwargs
@@ -220,6 +226,13 @@ def prompt_set_restore(request, prop: str, number: int):
     return redirect("prompt_set", prop=prop)
 
 
+def _file(sent: httpx.Response, content_type: str, disposition: str) -> HttpResponse:
+    """The backend's file under the name it gave; `disposition` when it gave none."""
+    response = HttpResponse(sent.content, content_type=content_type)
+    response["Content-Disposition"] = sent.headers.get("content-disposition", disposition)
+    return response
+
+
 def _download(request, endpoint: str, back: str, **kwargs) -> HttpResponse:
     """The backend's file as it sent it, its file name kept; on an error, back to `back`."""
     answer = _ask("GET", endpoint, timeout=60.0, expect_json=False, **kwargs)
@@ -227,11 +240,7 @@ def _download(request, endpoint: str, back: str, **kwargs) -> HttpResponse:
         messages.error(request, f"Not downloaded: {answer.error}")
         return redirect(back)
     sent = answer.response
-    download = HttpResponse(
-        sent.content, content_type=sent.headers.get("content-type", "application/octet-stream")
-    )
-    download["Content-Disposition"] = sent.headers.get("content-disposition", "attachment")
-    return download
+    return _file(sent, sent.headers.get("content-type", "application/octet-stream"), "attachment")
 
 
 def _posted_file(request) -> dict[str, Any] | None:

@@ -1,17 +1,17 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    {% load static %}
+    {% load static versioned_static %}
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{% block title %}DARC-EL UI{% endblock %}</title>
     <link rel="icon" type="image/png" href="{% static 'webapp/images/darc-el.png' %}">
     <link rel="apple-touch-icon" href="{% static 'webapp/images/darc-el.png' %}">
-    <link rel="stylesheet" href="{% static 'webapp/styles.css' %}">
+    <link rel="stylesheet" href="{% versioned_static 'webapp/styles.css' %}">
     {% block head %}{% endblock %}
 </head>
 <body>
-    <main class="page">
+    <main class="page{% block page_class %}{% endblock %}">
         <nav class="menu" aria-label="Main menu">
             <a href="{% url 'home' %}" class="brand" aria-label="DARC-EL Home">
                 <img class="brand-logo" src="{% static 'webapp/images/darc-el.png' %}" alt="DARC-EL logo">

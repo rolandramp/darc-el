@@ -276,6 +276,9 @@ class CorpusService:
         """DOI -> PDF for every Document in the source folder."""
         return document_pdfs(self.source_root, self.doi_overrides)
 
+    def pdf_path(self, doi: str) -> Path | None:
+        return self.pdfs().get(normalize_doi(doi))
+
     def rendition_path(self, doi: str, rendition: Rendition) -> Path | None:
         return self.renditions.available(rendition).get(normalize_doi(doi))
 
@@ -379,7 +382,7 @@ class CorpusService:
         if Path(file_name).suffix.lower() != ".pdf" or not data.startswith(b"%PDF"):
             raise UploadRejected(f"{file_name}: only PDF files can be uploaded")
         normalized, stem = self.resolve_upload_doi(file_name, doi)
-        existing = self.pdfs().get(normalized)
+        existing = self.pdf_path(normalized)
         if existing is not None:
             raise DuplicateDocument(f"Document {normalized} already exists ({existing.name})")
         target = self.source_root / f"{stem}.pdf"
@@ -394,7 +397,7 @@ class CorpusService:
         not stop the rest: `chunks_removed` is then 0 and `chunk_error` says why.
         """
         normalized = normalize_doi(doi)
-        pdf = self.pdfs().get(normalized)
+        pdf = self.pdf_path(normalized)
         if pdf is None:
             raise FileNotFoundError(f"No Document {normalized}")
         removed: list[str] = []
