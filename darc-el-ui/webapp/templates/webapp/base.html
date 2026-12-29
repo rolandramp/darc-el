@@ -11,7 +11,7 @@
     {% block head %}{% endblock %}
 </head>
 <body>
-    <main class="page">
+    <main class="page{% block page_class %}{% endblock %}">
         <nav class="menu" aria-label="Main menu">
             <a href="{% url 'home' %}" class="brand" aria-label="DARC-EL Home">
                 <img class="brand-logo" src="{% static 'webapp/images/darc-el.png' %}" alt="DARC-EL logo">

@@ -69,13 +69,16 @@ run("127.0.0.1", int(sys.argv[1]), StaticFilesHandler(get_wsgi_application()), t
 `;
 
 /** Start the UI and a browser. `routes(method, path)` answers the UI's backend calls with a JSON
- * value, or undefined for a 404. */
+ * value, a Buffer that holds a PDF, or undefined for a 404. */
 export async function start(routes) {
     const backend = http.createServer((request, response) => {
         request.resume();
         const body = routes(request.method, request.url.split("?")[0]);
-        response.writeHead(body === undefined ? 404 : 200, { "content-type": "application/json" });
-        response.end(JSON.stringify(body ?? { detail: "not in the fake backend" }));
+        const pdf = Buffer.isBuffer(body);
+        response.writeHead(body === undefined ? 404 : 200, {
+            "content-type": pdf ? "application/pdf" : "application/json",
+        });
+        response.end(pdf ? body : JSON.stringify(body ?? { detail: "not in the fake backend" }));
     });
     const backendPort = await listen(backend);
     const uiPort = await freePort();

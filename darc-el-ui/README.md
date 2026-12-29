@@ -51,7 +51,7 @@ docker compose up -d --build --force-recreate darc-el-ui
 - Monitor page: `/monitor` (health of every compose service, from the backend, plus the Provider Status of the Model Registry; the page opens at once and loads the two cards from `/monitor/services/` and `/monitor/models/`)
 - Models page: `/models` (add, edit and remove Providers, store their API keys, register models from what each endpoint lists or by name, edit each model's role and Model Parameters (a chat model's `temperature`, `top_p` and `reasoning_effort` can be "not sent", saved as `null`), and choose the default chat, embedding and OCR models; saved by the backend and live at once)
 - Prompts page: `/prompts` (the Prompt Sets, with one page per Property at `/prompts/<property>/` to edit, restore, download, upload (YAML, with an optional note) and try them; the whole prompt history as a zip, downloaded and uploaded here: after an upload a table shows per Property the versions added, how many were skipped and the latest, and a refused zip lists every problem)
-- Document page: `/document`
+- Document page: `/document`, with one page per Document at `/document/view/<doi>/` (its PDF beside its Ground Truth)
 - Analysis page: `/analysis` (Property Analysis), with one page per run at `/analysis/runs/<id>/`
 
 The UI includes a top menu with `Monitor`, `Document`, `Analysis`, `Prompts` and `Models` items.
@@ -82,7 +82,8 @@ warning names it with the file and date of the stored values, unless **Replace c
 ticked. The card lists every Document with Ground Truth, also those without a PDF, with its number of
 materials, its Properties, file and import date (`GET /ground-truth`), in pages of 25 rows. **Delete** removes one
 Document's Ground Truth (`DELETE /ground-truth/{doi}`) and **Delete all** all of it
-(`DELETE /ground-truth`); both ask for confirmation. **Download CSV** and **Download .xlsx**
+(`DELETE /ground-truth`); both ask for confirmation. A Document without a PDF has a **no PDF** badge, unless the
+Documents could not be loaded. **Download CSV** and **Download .xlsx**
 (`GET /ground-truth/file?format=csv|xlsx`, shown once something is stored) give the whole Ground Truth as a
 file that can be imported again. Columns the backend does not store, such as Tafel slope and Comment, are
 not in it.
@@ -96,8 +97,29 @@ Rendition always do. The browser remembers the columns and page size, and the ta
 Documents at page 1. The counts and the buttons for all Documents cover every Document, whatever the tables show. Unlike
 on the Analysis page, the menus do not say which hidden columns differ, since nearly all would. Without JavaScript every
 row and column is shown.
+In all three tables a DOI opens the [page of that Document](#pdf-beside-the-ground-truth) in a new tab.
 Actions are disabled while a Background Operation runs (the page then reloads every 5 s) and when the OCR server,
 embedding server or Neo4j they need is not up.
+
+## PDF beside the Ground Truth
+
+`/document/view/<doi>/` shows a Document's PDF, in the browser's own viewer, beside the Ground Truth stored for it, to
+check one against the other. It is read only: correct a wrong value in the file and import that again with **Replace
+conflicting Documents**. `?page=N` opens the PDF at page N of the file, which need not be the page number printed on it;
+anything but a positive whole number is ignored. **Open PDF alone** opens only the PDF. On a narrow window the
+values are below the PDF.
+
+The values are one row per material, in stored order, under the import file's name and date and the number of materials.
+**not assessed** in a column heading means that nobody looked for that Property in this Document, and its cells are
+empty; `-` means that the Document does not report the value. An entry that is **not a number** shows its original
+text, and a material without a name shows "(no name)".
+
+The page itself asks the backend for nothing. It loads two parts, and each says what is missing without stopping the other:
+
+- `/document/pdf/<doi>` passes the PDF on from `GET /documents/{doi}/pdf`, since the browser cannot reach the backend's
+  compose host name. Only the UI's own pages may frame it. An error is plain text with the backend's status code, or 502
+  when the backend cannot be reached.
+- `/document/ground-truth/values/<doi>` gives the values from `GET /ground-truth/{doi}`, loaded with JavaScript.
 
 ## Analysis Page
 
@@ -182,9 +204,9 @@ python manage.py test webapp
 The tests replace the backend with a fake, so no backend needs to run.
 
 They do not run the pages' JavaScript. The paging and Columns menus of the Analysis and document pages, the
-Analysis page's start form at phone width, and the cards that a page loads after it has opened, have browser tests in
-`browser_tests/`; run them
-from the repository root after changing those tables, that form, those cards or their scripts:
+Analysis page's start form at phone width, the cards that a page loads after it has opened, and the page with a PDF beside
+its Ground Truth have browser tests in `browser_tests/`; run them
+from the repository root after changing those tables, that form, those cards, that page or their scripts:
 
 ```bash
 make test-ui-browser   # .\make.ps1 test-ui-browser on Windows

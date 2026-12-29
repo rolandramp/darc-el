@@ -47,7 +47,7 @@ help:
 	@echo "  make lint-fix      - Run Ruff with auto-fixes"
 	@echo "  make format-check  - Ruff format --check on the Python files changed since main"
 	@echo "  make test          - Run the backend, UI and scripts test suites"
-	@echo "  make test-ui-browser - Analysis and document tables and loaded cards in headless Chrome (needs Node 22+ and Chrome; not in check)"
+	@echo "  make test-ui-browser - Analysis and document tables, loaded cards and the PDF beside the Ground Truth in headless Chrome (needs Node 22+ and Chrome; not in check)"
 	@echo "  make check         - lint + format-check + test: run before pushing"
 	@echo "  make hooks         - Install the git hooks (Ruff on staged files, no Claude attribution)"
 	@echo "  make neo4j-test-up - Start a throwaway Neo4j (compose project darc-el-test) for tests"

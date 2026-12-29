@@ -597,3 +597,73 @@ a.status-badge {
     line-height: 1.4;
     resize: vertical;
 }
+
+/* One Document's PDF beside its Ground Truth. */
+.document-view {
+    display: grid;
+    gap: 1rem;
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.document-view iframe {
+    box-sizing: border-box;
+    width: 100%;
+    height: 85vh;
+    background: var(--surface);
+    color-scheme: light; /* else "No PDF" is a black box where the system is set to dark */
+    border: 1px solid var(--border);
+    border-radius: 10px;
+}
+
+.page-fit h1 {
+    overflow-wrap: anywhere;
+}
+
+/* Side by side, the page is as high as the window, and a long list of rows scrolls in its frame. */
+@media (min-width: 1000px) {
+    .page-fit {
+        box-sizing: border-box;
+        height: 100vh;
+        min-height: 32rem;
+        display: flex;
+        flex-direction: column;
+        padding-bottom: 1.25rem;
+    }
+
+    .document-view {
+        flex: 1;
+        min-height: 0;
+        grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+        grid-template-rows: minmax(0, 1fr);
+    }
+
+    .document-view iframe {
+        height: 100%;
+    }
+
+    .document-view .card,
+    .document-values {
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+    }
+
+    .document-view .card {
+        align-self: start;
+        box-sizing: border-box;
+        max-height: 100%;
+    }
+
+    .document-values {
+        overflow-y: auto; /* a long error message */
+    }
+
+    .document-values .table-wrap {
+        overflow-y: auto;
+    }
+
+    .document-values th {
+        position: sticky;
+        top: 0;
+    }
+}

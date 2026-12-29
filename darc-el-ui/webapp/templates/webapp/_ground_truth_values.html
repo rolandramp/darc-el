@@ -1,0 +1,26 @@
+{# The stored values of one Document, or why there are none; loaded by the page's script. #}
+{% if error %}
+<p class="error">{{ error }}</p>
+{% elif not ground_truth %}
+<p>No Ground Truth for this Document</p>
+{% else %}
+<p>{{ ground_truth.source_file }} · imported {{ ground_truth.imported_at|slice:":19" }} · {{ ground_truth.material_count }} material{{ ground_truth.material_count|pluralize }}</p>
+<div class="table-wrap">
+    <table class="data-table">
+        <thead>
+            <tr>
+                <th>Material</th>
+                {% for column in columns %}<th>{{ column.heading }}{% if not column.assessed %} <span class="status-badge status-warn">not assessed</span>{% endif %}</th>{% endfor %}
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in rows %}
+            <tr>
+                <td>{% if row.material %}{{ row.material }}{% else %}<span class="muted">(no name)</span>{% endif %}</td>
+                {% for cell in row.cells %}<td>{{ cell.text }}{% if cell.unparsed %} <span class="status-badge status-warn">not a number</span>{% endif %}</td>{% endfor %}
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endif %}

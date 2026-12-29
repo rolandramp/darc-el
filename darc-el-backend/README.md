@@ -913,7 +913,8 @@ Documents, or the Neo4j password is not set.
   enough for Eₐ.
 - One row per material. A row with a DOI starts a Document; the rows below it, up to the next DOI, are
   further materials of the same Document. A DOI that occurs again adds rows to its Document. Rows above
-  the first DOI are left out and reported by number.
+  the first DOI are left out and reported by number. A DOI cell with a line break in it, such as one
+  that holds two DOIs, is refused with its row number.
 - A blank cell means "not reported". A cell that is not a number (`~300`, also `nan` and `inf`)
   counts as reported, without a value to compare.
 - `not assessed` (in any case) means that nobody looked for the Property in that Document, so it is
@@ -1421,7 +1422,7 @@ From the repository root (`.\make.ps1 <target>` on Windows takes the same target
 | `make lint` / `make lint-fix` | Ruff lint on the backend, the UI and `scripts/` |
 | `make format-check` | `ruff format --check` on the Python files changed since `main` (`CHECK_BASE` picks another ref) |
 | `make test` | The backend (`pytest`), UI (`manage.py test webapp`) and `scripts/tests` suites |
-| `make test-ui-browser` | The paging and Columns menus of the Analysis and document pages, the Analysis page's start form at phone width, and the cards that the entry page and the Monitor page load after they have opened, in headless Chrome. Not part of `make check`: it needs Node 22+ and Chrome. Run it after changing those tables, that form, those cards or their scripts. |
+| `make test-ui-browser` | The paging and Columns menus of the Analysis and document pages, the Analysis page's start form at phone width, and the cards that the entry page and the Monitor page load after they have opened, and the page with a PDF beside its Ground Truth, in headless Chrome. Not part of `make check`: it needs Node 22+ and Chrome. Run it after changing those tables, that form, those cards, that page or their scripts. |
 | `make hooks` | Once per clone: a pre-commit hook running Ruff lint and format on the staged files, and a commit-msg hook refusing Claude attribution lines |
 | `make test-neo4j` | The backend suite against a fresh throwaway Neo4j, deleted afterwards |
 

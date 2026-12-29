@@ -439,6 +439,7 @@ class ReadGroundTruthFileTest(unittest.TestCase):
             # An unquoted decimal comma would move the values into the wrong columns.
             ("a.csv", b"doi,material,x\n,,\n10.1000/a,A,12,5\n", "row 3 has more cells"),
             ("a.csv", b"doi,material\nsupplement,A\n", "row 2: not a DOI: 'supplement'"),
+            ("a.csv", b'doi,material\n"10.1000/a\n10.1000/b",A\n', "row 2: not a DOI: "),
         ]:
             with self.subTest(name=name, reason=reason, size=len(data)):
                 with self.assertRaisesRegex(ValueError, reason) as caught:

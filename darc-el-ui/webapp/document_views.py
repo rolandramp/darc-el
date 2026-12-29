@@ -14,23 +14,28 @@ Only one Background Operation runs at a time; the page reloads while one does.
 The page also manages the Ground Truth: it lists the Documents that have one, also those without
 a PDF, imports a file (.xlsx or .csv), downloads all of it as one, and deletes one Document's
 Ground Truth or all of it.
+
+Each DOI opens the page of that Document: its PDF beside the Ground Truth stored for it.
 """
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from urllib.parse import quote, urlencode
 
 import httpx
 from django.contrib import messages
+from django.http import HttpResponse
 from django.shortcuts import redirect, render
 from django.template.defaultfilters import pluralize
 from django.urls import reverse
+from django.views.decorators.clickjacking import xframe_options_sameorigin
 
 from webapp.analysis_views import _call, _error_detail, _url, chunk_version_choices
 from webapp.health import ServiceHealth, service_health
 from webapp.model_parameters import OCR_OVERRIDES, override_fields, overrides
-from webapp.prompt_views import _download
+from webapp.prompt_views import _ask, _download, _file
 from webapp.readiness import EXTRACTION_BADGES, INDEXING_BADGES, INDEXING_LABELS
 
 RENDITIONS = [("pypdf", "pypdf"), ("ocr", "OCR"), ("ocr_figures", "OCR with figures")]
@@ -50,8 +55,8 @@ OPERATIONS = [
 # Seconds between automatic reloads while one is running.
 REFRESH_SECONDS = 5
 
-# Seconds to wait for an import or a delete of Ground Truth: longer than the backend keeps trying
-# to reach Neo4j, so that the page shows its answer.
+# Seconds to wait when Ground Truth is imported, deleted or read for one Document: longer than the
+# backend keeps trying to reach Neo4j, so that the page shows its answer.
 GROUND_TRUTH_TIMEOUT = 60.0
 
 # Indexing states that "Index all that need it" works on.
@@ -59,6 +64,9 @@ NEEDS_INDEXING = {"not_indexed", "failed", "stale"}
 INDEX_ACTIONS = {"index", "index_pending"}
 # Indexing states that keep a Document out of Analysis Runs until fixed.
 NOT_READY_INDEXING = {"failed", "stale"}
+
+# What the page of one Document says in place of a part that does not exist.
+NO_PDF = "No PDF for this Document"
 
 
 def _doi_path(doi: str) -> str:
@@ -546,6 +554,10 @@ def document_page(request):
 
     listing, documents_error = _call("GET", "/documents")
     ground_truth, ground_truth_error = _call("GET", "/ground-truth")
+    if ground_truth and not documents_error:
+        with_pdf = {document["doi"] for document in listing["documents"]}
+        for document in ground_truth["documents"]:
+            document["no_pdf"] = document["doi"] not in with_pdf
     statuses = {}
     for endpoint, name in OPERATIONS:
         status, _ = _call("GET", endpoint)
@@ -648,3 +660,92 @@ def rendition_page(request, rendition: str, doi: str):
                 f"GET {endpoint}: backend returned {response.status_code}: {_error_detail(response)}"
             )
     return render(request, "webapp/rendition.html", context)
+
+
+# -- one Document beside its Ground Truth -------------------------------------
+
+
+def document_view_page(request, doi: str):
+    """?page=N opens the PDF at that page of the file. Both parts load by themselves, so the page
+    asks the backend for nothing and one part shows without the other."""
+    page = re.fullmatch("0*([1-9][0-9]*)", request.GET.get("page", ""))
+    context = {
+        "active_page": "document",
+        "doi": doi,
+        "pdf_fragment": f"#page={page[1]}" if page else "",
+    }
+    return render(request, "webapp/document_view.html", context)
+
+
+@xframe_options_sameorigin
+def document_pdf(request, doi: str):
+    """The PDF for the page's frame. An error is text to read in the frame, not a redirect."""
+    answer = _ask("GET", f"/documents/{_doi_path(doi)}/pdf", timeout=60.0, expect_json=False)
+    if answer.error:
+        missing = answer.status == 404
+        text = NO_PDF if missing else f"The PDF could not be loaded: {answer.reason}"
+        return HttpResponse(
+            text, status=answer.status or 502, content_type="text/plain; charset=utf-8"
+        )
+    sent = answer.response
+    pdf = _file(sent, "application/pdf", "inline")
+    # Without it a browser may show the PDF of a replaced Document.
+    pdf["Cache-Control"] = "no-cache"
+    return pdf
+
+
+# The columns after Material: the Property, its Quantity and the heading. Economic Viability has no
+# Quantity: it is recorded as text.
+GROUND_TRUTH_COLUMNS = [
+    ("overpotential", "overpotential_mV", "Overpotential (mV)"),
+    ("activation_energy", "activation_energy_kJ_mol", "Activation Energy (kJ/mol)"),
+    ("stability", "duration_h", "Stability (h)"),
+    ("stability", "cycles", "Stability (cycles)"),
+    ("stability", "performance_loss_pct", "Performance loss (%)"),
+    ("stability", "catalyst_loss_pct", "Catalyst loss (%)"),
+    ("economic_viability", None, "Economic Viability"),
+]
+
+
+def _value_cell(row: dict[str, Any], quantity: str | None) -> dict[str, Any]:
+    """What a material row says in a column of an assessed Property; "-" is "not reported"."""
+    if quantity is None:
+        return {"text": row["economic_viability"] or "-"}
+    if quantity in row["unparsed"]:
+        return {"text": row["unparsed"][quantity], "unparsed": True}
+    value = row["values"].get(quantity)
+    if value is None:
+        return {"text": "-"}
+    # As text, since a template would round it: 310.0 as "310".
+    return {"text": str(int(value) if value == int(value) else value)}
+
+
+def ground_truth_values(request, doi: str):
+    """The stored values, for the page's script. Always a 200: the script replaces any other answer
+    with a message of its own."""
+    answer = _ask("GET", f"/ground-truth/{_doi_path(doi)}", timeout=GROUND_TRUTH_TIMEOUT)
+    context: dict[str, Any] = {}
+    if answer.error:
+        if answer.status != 404:
+            context["error"] = f"The Ground Truth could not be loaded: {answer.reason}"
+    else:
+        ground_truth = answer.payload
+        assessed = ground_truth["covered_properties"]
+        context = {
+            "ground_truth": ground_truth,
+            "columns": [
+                {"heading": heading, "assessed": prop in assessed}
+                for prop, _, heading in GROUND_TRUTH_COLUMNS
+            ],
+            "rows": [
+                {
+                    "material": row["material"],
+                    "cells": [
+                        _value_cell(row, quantity) if prop in assessed else {"text": ""}
+                        for prop, quantity, _ in GROUND_TRUTH_COLUMNS
+                    ],
+                }
+                for row in ground_truth["materials"]
+            ],
+        }
+    return render(request, "webapp/_ground_truth_values.html", context)
