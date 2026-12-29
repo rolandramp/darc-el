@@ -9,6 +9,7 @@ from ground_truth import (
     read_ground_truth_file,
 )
 from openpyxl import Workbook, load_workbook
+from openpyxl.xml.constants import SHARED_STRINGS, SHEET_MAIN_NS
 from vocabulary import Property, Quantity
 
 HEADER = (
@@ -224,6 +225,23 @@ def with_part(data, name, old, new):
     return changed.getvalue()
 
 
+def workbook_with_shared_text(stored):
+    """A workbook with this material, kept in the part where Excel keeps texts."""
+    data = workbook_bytes([("doi", "Material"), ("10.1000/a", 0)])
+    data = with_part(data, "xl/worksheets/sheet1.xml", b'r="B2" t="n"', b'r="B2" t="s"')
+    part = "/xl/sharedStrings.xml"
+    data = with_part(
+        data,
+        "[Content_Types].xml",
+        b"</Types>",
+        f'<Override PartName="{part}" ContentType="{SHARED_STRINGS}"/></Types>'.encode(),
+    )
+    buffer = io.BytesIO(data)
+    with zipfile.ZipFile(buffer, "a") as archive:
+        archive.writestr(part[1:], f'<sst xmlns="{SHEET_MAIN_NS}"><si><t>{stored}</t></si></sst>')
+    return buffer.getvalue()
+
+
 def csv_bytes(rows=ROWS, delimiter=",", newline="\r\n", encoding="utf-8"):
     buffer = io.StringIO(newline="")
     csv.writer(buffer, delimiter=delimiter, lineterminator=newline).writerows(rows)
@@ -358,6 +376,24 @@ class ReadGroundTruthFileTest(unittest.TestCase):
                 )
                 truth = read_ground_truth_file("a.xlsx", data).ground_truth
                 self.assertEqual(truth.materials("10.1000/a")[0].material, "Ni\nFe")
+
+    def test_text_that_excel_saved_reads_as_it_was_typed(self):
+        """Excel keeps texts in a part of their own, and escapes one that looks like an escape."""
+        for stored, typed in (
+            ("Ni_x005F_x0041_Fe", "Ni_x0041_Fe"),
+            ("Ni_x005F_x2075_", "Ni_x2075_"),
+            ("Ni_x000B_Fe", "Ni\x0bFe"),
+        ):
+            with self.subTest(stored):
+                truth = read_ground_truth_file("a.xlsx", workbook_with_shared_text(stored))
+                [material] = truth.ground_truth.materials("10.1000/a")
+                self.assertEqual(material.material, typed)
+
+    def test_an_escape_of_half_a_character_stays_as_the_text_it_is(self):
+        """Neo4j could not store the character it would give."""
+        data = workbook_bytes([HEADER, row("10.1000/a", "Ni_xD83D_")])
+        truth = read_ground_truth_file("a.xlsx", data).ground_truth
+        self.assertEqual(truth.materials("10.1000/a")[0].material, "Ni_xD83D_")
 
     def test_a_workbook_that_cannot_be_read_says_why(self):
         data = with_part(workbook_bytes(), "xl/styles.xml", b"gray125", b"no-such-pattern")

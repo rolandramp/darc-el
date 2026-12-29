@@ -12,7 +12,8 @@ A Document that is possibly incomplete (a one-page PDF) has a badge; ?show=incom
 Only one Background Operation runs at a time; the page reloads while one does.
 
 The page also manages the Ground Truth: it lists the Documents that have one, also those without
-a PDF, imports a file (.xlsx or .csv) and deletes one Document's Ground Truth or all of it.
+a PDF, imports a file (.xlsx or .csv), downloads all of it as one, and deletes one Document's
+Ground Truth or all of it.
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ from django.urls import reverse
 from webapp.analysis_views import _call, _error_detail, _url, chunk_version_choices
 from webapp.health import ServiceHealth, service_health
 from webapp.model_parameters import OCR_OVERRIDES, override_fields, overrides
+from webapp.prompt_views import _download
 from webapp.readiness import EXTRACTION_BADGES, INDEXING_BADGES, INDEXING_LABELS
 
 RENDITIONS = [("pypdf", "pypdf"), ("ocr", "OCR"), ("ocr_figures", "OCR with figures")]
@@ -217,6 +219,12 @@ GROUND_TRUTH_ACTIONS = {
     "ground_truth_delete": _delete_ground_truth,
     "ground_truth_delete_all": _delete_all_ground_truth,
 }
+
+
+def ground_truth_file(request):
+    """?format=csv|xlsx: the whole Ground Truth as a file that can be imported again."""
+    params = {"format": str(request.GET.get("format", ""))}
+    return _download(request, "/ground-truth/file", reverse("document"), params=params)
 
 
 def ocr_parameters() -> dict[str, Any]:

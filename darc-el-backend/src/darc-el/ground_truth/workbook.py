@@ -13,6 +13,7 @@ Layout rules (agreed with the author):
 from __future__ import annotations
 
 import math
+import re
 from collections.abc import Sequence
 from typing import Any, BinaryIO
 
@@ -23,20 +24,24 @@ from vocabulary import PROPERTY_QUANTITIES, Property, Quantity
 from .models import DocumentGroundTruth, GroundTruth, MaterialRow
 
 DOI_COLUMN = "doi"
-MATERIAL_COLUMN = "material"
-ECONOMIC_VIABILITY_COLUMN = "economic viability"
+MATERIAL_HEADER = "Material"
+ECONOMIC_VIABILITY_HEADER = "Economic Viability"
+# Adding a column to the spreadsheet with one of these headers makes its Property scorable
+# without code changes.
+QUANTITY_HEADERS: dict[Quantity, str] = {
+    Quantity.OVERPOTENTIAL_MV: "Overpotential (mV)",
+    Quantity.ACTIVATION_ENERGY_KJ_MOL: "Activation energy (kJ/mol)",
+    Quantity.DURATION_H: "Stability test (h)",
+    Quantity.CYCLES: "Stability test (CV cycles)",
+    Quantity.PERFORMANCE_LOSS_PCT: "Performance loss (%)",
+    Quantity.CATALYST_LOSS_PCT: "Catalyst loss (%)",
+}
 # In every cell a Document has for a Property: the Property was not assessed for it.
 NOT_ASSESSED = "not assessed"
-# Normalized header -> Quantity. Adding a column to the spreadsheet with one of
-# these headers makes its Property scorable without code changes.
-QUANTITY_COLUMNS: dict[str, Quantity] = {
-    "overpotential (mv)": Quantity.OVERPOTENTIAL_MV,
-    "activation energy (kj/mol)": Quantity.ACTIVATION_ENERGY_KJ_MOL,
-    "stability test (h)": Quantity.DURATION_H,
-    "stability test (cv cycles)": Quantity.CYCLES,
-    "performance loss (%)": Quantity.PERFORMANCE_LOSS_PCT,
-    "catalyst loss (%)": Quantity.CATALYST_LOSS_PCT,
-}
+# The normalized headers, as `column_indexes` gives them.
+MATERIAL_COLUMN = MATERIAL_HEADER.lower()
+ECONOMIC_VIABILITY_COLUMN = ECONOMIC_VIABILITY_HEADER.lower()
+QUANTITY_COLUMNS = {header.lower(): quantity for quantity, header in QUANTITY_HEADERS.items()}
 
 
 class GroundTruthFileContent(BaseModel):
@@ -172,12 +177,29 @@ def unify_line_breaks(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
+# How a workbook holds a character that XML cannot (_x000B_), and the underscore of a text that
+# looks like that (_x005F_x0041_). Only these are undone: openpyxl already undoes _x005F_ in the
+# texts Excel saves, so any other _x0041_ was typed as it is.
+_ESCAPED = re.compile(r"_x(00[01][0-9a-f]|005f|fff[ef])_", re.IGNORECASE)
+_NOT_IN_XML = "\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff"
+# These characters, and an underscore that would start such an escape once they are escaped.
+_TO_ESCAPE = re.compile(
+    f"[{_NOT_IN_XML}]|_(?=x[0-9a-f]{{4}}[_{_NOT_IN_XML}])",
+    re.IGNORECASE,
+)
+
+
+def escape_for_workbook(text: str) -> str:
+    """The text as a workbook cell holds it; `workbook_rows` undoes this."""
+    return _TO_ESCAPE.sub(lambda found: f"_x{ord(found[0]):04X}_", text)
+
+
 def _as_in_a_csv(value: Any) -> Any:
     """What a CSV of the sheet gives for the cell, where openpyxl gives something else."""
     if isinstance(value, bool):
         return str(value).upper()  # as English-language Excel writes it
-    if isinstance(value, str):  # Excel stores a carriage return as this escape
-        return unify_line_breaks(value.replace("_x000D_", "\r"))
+    if isinstance(value, str):  # Excel stores a carriage return as an escape too
+        return unify_line_breaks(_ESCAPED.sub(lambda found: chr(int(found[1], 16)), value))
     return value
 
 

@@ -163,7 +163,54 @@ class GroundTruthRoutesTest(RoutesFixture):
     def test_the_workbook_routes_are_gone(self):
         self.assertEqual(self.http.put("/ground-truth").status_code, 405)
         self.assertEqual(self.http.post("/ground-truth/restore").status_code, 405)
-        self.assertEqual(self.http.get("/ground-truth/file").status_code, 405)
+
+
+class DownloadTest(RoutesFixture):
+    def download(self, format):
+        return self.http.get("/ground-truth/file", params={"format": format})
+
+    def test_a_download_imports_into_an_empty_store_and_is_skipped_by_the_same_one(self):
+        self.import_file(f"{A},S-FeCo,~300,not assessed", f'{B},"=Ni, ""x""",1.5,2', f"{B},,,")
+        stored = [(d.doi, d.ground_truth) for d in self.truth.read_all()]
+        full = self.truth
+        for format, media_type in (
+            ("csv", "text/csv; charset=utf-8"),
+            ("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+        ):
+            with self.subTest(format):
+                self.truth = full
+                response = self.download(format)
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertEqual(response.headers["content-type"], media_type)
+                self.assertEqual(
+                    response.headers["content-disposition"],
+                    f'attachment; filename="ground_truth.{format}"',
+                )
+                files = {"file": (f"ground_truth.{format}", response.content)}
+                again = self.http.post("/ground-truth/import", files=files).json()
+                self.assertEqual(sorted(again["skipped"]), sorted([A, B]))
+                self.truth = InMemoryGroundTruthStore()
+                self.http.post("/ground-truth/import", files=files)
+                self.assertEqual([(d.doi, d.ground_truth) for d in self.truth.read_all()], stored)
+
+    def test_two_csv_downloads_are_identical(self):
+        self.import_file(f"{B},Ni,1,2", f"{A},S-FeCo,310,")
+        first, second = self.download("csv"), self.download("csv")
+        self.assertEqual(first.status_code, 200, first.text)
+        self.assertEqual(first.content, second.content)
+
+    def test_without_ground_truth_it_is_404(self):
+        for format in ("csv", "xlsx"):
+            response = self.download(format)
+            self.assertEqual(response.status_code, 404)
+            self.assertIn("no Ground Truth", response.json()["detail"])
+
+    def test_an_unknown_format_is_refused(self):
+        self.import_file(f"{A},S-FeCo,310,")
+        for format in ("json", ""):
+            response = self.download(format)
+            self.assertEqual(response.status_code, 400)
+            self.assertIn("csv or xlsx", response.json()["detail"])
 
 
 class ConsumersTest(RoutesFixture):

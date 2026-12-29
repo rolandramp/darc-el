@@ -1,20 +1,28 @@
-"""HTTP routes of Ground Truth: what is stored, importing a file, and deleting one or all."""
+"""HTTP routes of Ground Truth: what is stored, importing and downloading a file, and deleting one
+or all."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING, Annotated, Any
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
+from fastapi.responses import Response
 from infra.doi import normalize_doi
+from infra.errors import NotFound
 from starlette.concurrency import run_in_threadpool
 
 from .file_reader import MAX_UPLOAD_BYTES, read_ground_truth_file
+from .file_writer import write_csv, write_xlsx
 from .store import ImportResult, StoredGroundTruth
 
 if TYPE_CHECKING:
     from contextlib import AbstractContextManager
 
 router = APIRouter()
+
+_CSV = "text/csv; charset=utf-8"
+_XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_DOWNLOADS = {"csv": (write_csv, _CSV), "xlsx": (write_xlsx, _XLSX)}
 
 _NEO4J_ERRORS: dict[int | str, dict[str, Any]] = {
     502: {"description": "Neo4j failed or is not configured."},
@@ -93,6 +101,41 @@ async def import_ground_truth(
             return workspace.ground_truth_store().import_file(content, replace=replace)
 
     return (await run_in_threadpool(run)).model_dump(mode="json")
+
+
+@router.get(
+    "/ground-truth/file",
+    summary="Download the Ground Truth",
+    description=(
+        "The whole Ground Truth as a file in the import format, with `format` `csv` or `xlsx`: a "
+        "backup, a file to edit and import again, or one to import on another install. It holds "
+        "only what is stored, so columns that an import ignores, such as Tafel slope and Comment, "
+        "are not in it. The same Ground Truth always gives the same CSV."
+    ),
+    response_class=Response,
+    responses={
+        200: {"content": {"text/csv": {}, _XLSX: {}}},
+        400: {"description": "Unknown format."},
+        404: {"description": "There is no Ground Truth."},
+        413: {"description": "A text does not fit in an .xlsx cell; the CSV has no such limit."},
+        **_NEO4J_ERRORS,
+    },
+)
+def download_ground_truth(request: Request, format: str) -> Response:
+    if format not in _DOWNLOADS:
+        raise ValueError("format must be csv or xlsx")
+    write, media_type = _DOWNLOADS[format]
+    with _workspace(request) as workspace:
+        documents = {
+            stored.doi: stored.ground_truth for stored in workspace.ground_truth_store().read_all()
+        }
+    if not documents:
+        raise NotFound("There is no Ground Truth to download")
+    return Response(
+        content=write(documents),
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="ground_truth.{format}"'},
+    )
 
 
 @router.delete(

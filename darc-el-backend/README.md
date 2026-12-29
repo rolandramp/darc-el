@@ -112,7 +112,7 @@ Property Analysis (see [Property Analysis](#property-analysis)):
 - `GET /chunk-versions` lists the [Chunk versions](#chunk-versions) with their values, and the default.
 - `POST /renditions/index`, `GET /renditions/index/status` cut, embed and store Rendition Chunks for the Retrieval Method, in the background.
 - `POST /benchmark` scores runs against the Ground Truth.
-- `POST /ground-truth/import` imports a Ground Truth file; `GET /ground-truth`, `DELETE /ground-truth` and `DELETE /ground-truth/{doi}` list the Ground Truth, delete all of it or one Document's (see [Managing the Ground Truth](#inputs)).
+- `POST /ground-truth/import` imports a Ground Truth file and `GET /ground-truth/file?format=csv|xlsx` downloads all of it as one; `GET /ground-truth`, `DELETE /ground-truth` and `DELETE /ground-truth/{doi}` list the Ground Truth, delete all of it or one Document's (see [Managing the Ground Truth](#inputs)).
 - `POST /pipeline`, `GET /pipeline/status`, `POST /pipeline/cancel` run everything from PDFs to the Benchmark.
 
 ## Model Registry
@@ -853,6 +853,22 @@ Documents that the file does not hold stay as they are. To undo a replace, impor
 Document's Ground Truth and `DELETE /ground-truth` all of it. Changes apply from the next request; runs
 already going on keep what they loaded.
 
+**Downloading it.** `GET /ground-truth/file?format=csv` or `format=xlsx`, or the links on the Documents page,
+give the whole Ground Truth as one file in the format below: a backup, a file to edit and import again, or
+one to import on another install. With nothing stored, the answer is 404.
+
+- It holds only what is stored: columns that an import ignores, such as Tafel slope and Comment, are not
+  in it, and neither are the names and dates of the files the values came from. Keep the original files.
+- Every row has its DOI. A Property that was not assessed for a Document says `not assessed`; one that was
+  assessed for none has no columns.
+- The CSV is UTF-8 with a byte order mark, semicolons and decimal commas, which Excel opens as a table where
+  the list separator is a semicolon (German, for example). In an English-language Excel, and for editing in
+  general, take the `.xlsx`: Excel may turn text in a CSV into something else, such as `=…` into a formula
+  or `5-10` into a date.
+- The same Ground Truth always gives the same CSV, so two backups can be compared.
+- An import takes at most 10 MB. That is tens of thousands of materials in a CSV and more in an `.xlsx`,
+  which is compressed, so take the `.xlsx` for a very large Ground Truth.
+
 With nothing stored, `POST /benchmark` answers 404, the pipeline skips the Benchmark, and a run without a
 scope covers the whole Corpus. Neo4j out of reach is an error instead (503) and starts nothing; only
 the Document list still loads, with `in_ground_truth` false for every Document.
@@ -1374,7 +1390,7 @@ and `expected_matched`, `found_values`, `found_matched` and `found_unscorable`, 
 | `text_extraction/` | Text Extraction: pypdf, OCR and reading figures, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation, and the `/extract` and `/ocr` routes |
 | `indexing/` | Indexing: Chunk cutting, the embedding model, the indexer, the chunk store (Neo4j and in memory), its Background Operation and `/renditions/index` routes |
 | `analysis/` | Analysis: the models (answers, Findings, runs, Finding keys), Prompt Sets (checking, fingerprints, the versioned repository in Neo4j and in memory, seeding), asking the chat model (few-shot messages, JSON schema, parsing answers), the Prompted and Retrieval Methods, quote verification, unit conversion, the retrieval check, Prompt Trials, Analysis Runs (planning, executing, reusing stored Findings, cancelling) as a Background Operation, the analysis store (Neo4j and in memory), Finding export, and the `/prompt-sets`, `/analysis/trial` and `/analysis/runs` routes |
-| `ground_truth/` | Ground Truth: the expected values and the assessed Properties per Document, reading `.xlsx` and `.csv` files, the store and its import rules (Neo4j and in memory), and the `/ground-truth` routes |
+| `ground_truth/` | Ground Truth: the expected values and the assessed Properties per Document, reading and writing `.xlsx` and `.csv` files, the store and its import rules (Neo4j and in memory), and the `/ground-truth` routes |
 | `benchmark/` | Benchmark: scoring Findings against the Ground Truth, the summaries, the CSV and text output, and the `/benchmark` route |
 | `corpus_analysis/` | Corpus Analysis: the Reporting Matrix, readiness, export, and the `/corpus` and `/corpus/export` routes |
 | `pipeline/` | Pipeline: the stage order from Text Extraction to the Benchmark, cancelling between stages, the stage reports, its Background Operation and the `/pipeline` routes |

@@ -1148,7 +1148,39 @@ class DocumentPageTest(SimpleTestCase):
         card = self.ground_truth_card()
         self.assertIn("Benchmarks are unavailable", card)
         self.assertNotIn("ground_truth_delete", card)
+        self.assertNotIn(reverse("ground_truth_file"), card)
         self.assertIn("ground_truth_import", card)
+
+    def test_the_ground_truth_card_links_both_downloads(self):
+        self.backend()
+        card = self.ground_truth_card()
+        for file_format, label in (("csv", "Download CSV"), ("xlsx", "Download .xlsx")):
+            link = f'href="{reverse("ground_truth_file")}?format={file_format}">{label}</a>'
+            self.assertIn(link, card)
+
+    def test_a_ground_truth_download_passes_through_with_its_file_name(self):
+        sent = httpx.Response(
+            200,
+            content=b"PK\x03\x04sheet",
+            headers={
+                "content-type": "application/x-sheet",
+                "content-disposition": 'attachment; filename="ground_truth.xlsx"',
+            },
+        )
+        self.backend({("GET", "/ground-truth/file"): (200, sent)})
+        response = self.client.get(reverse("ground_truth_file"), {"format": "xlsx"})
+        self.assertEqual(response.content, b"PK\x03\x04sheet")
+        self.assertEqual(response["Content-Type"], "application/x-sheet")
+        self.assertIn('filename="ground_truth.xlsx"', response["Content-Disposition"])
+        [request] = [kwargs for _, path, kwargs in self.requests if path == "/ground-truth/file"]
+        self.assertEqual(request["params"], {"format": "xlsx"})
+
+    def test_a_failed_ground_truth_download_says_why_on_the_page(self):
+        gone = (404, {"detail": "There is no Ground Truth to download"})
+        self.backend({("GET", "/ground-truth/file"): gone})
+        response = self.client.get(reverse("ground_truth_file"), {"format": "csv"}, follow=True)
+        self.assertRedirects(response, reverse("document"))
+        self.assertContains(response, "There is no Ground Truth to download")
 
     def test_the_ground_truth_card_says_why_it_cannot_be_read(self):
         self.backend({("GET", "/ground-truth"): (503, {"detail": "Neo4j cannot be reached"})})

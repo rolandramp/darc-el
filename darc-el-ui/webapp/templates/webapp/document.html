@@ -21,7 +21,7 @@
 <section class="card" id="ground-truth">
     <div class="title-row">
         <span>Ground Truth</span>
-        <span class="pill">GET · DELETE /ground-truth · POST /ground-truth/import</span>
+        <span class="pill">GET · DELETE /ground-truth · POST /ground-truth/import · GET /ground-truth/file</span>
     </div>
     <p class="muted">
         The values people recorded by hand, which Benchmarks score against. Import files to add Documents to it: one
@@ -82,6 +82,8 @@
         </table>
     </div>
     <div class="form-actions">
+        <a class="btn btn-link" href="{% url 'ground_truth_file' %}?format=csv">Download CSV</a>
+        <a class="btn btn-link" href="{% url 'ground_truth_file' %}?format=xlsx">Download .xlsx</a>
         <form method="post" class="inline-form"
               onsubmit="return confirm('Delete the whole Ground Truth ({{ ground_truth.document_count }} Document{{ ground_truth.document_count|pluralize }})? Benchmarks are unavailable until a file is imported. Property Findings are kept.');">
             {% csrf_token %}

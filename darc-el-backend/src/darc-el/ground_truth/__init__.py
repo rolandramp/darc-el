@@ -1,8 +1,8 @@
 """Ground Truth: the hand-made expected values (GLOSSARY.md).
 
 The expected values per Document and Property (`models`), what the rows of a file mean
-(`workbook`), reading an `.xlsx` or `.csv` import file (`file_reader`), and what importing one does
-and where the result is kept (`store`, `neo4j_store`). It imports no other slice. Its HTTP routes
+(`workbook`), reading an `.xlsx` or `.csv` import file (`file_reader`) and writing one
+(`file_writer`), and what importing one does and where the result is kept (`store`, `neo4j_store`). It imports no other slice. Its HTTP routes
 are in `ground_truth.routes`.
 """
 

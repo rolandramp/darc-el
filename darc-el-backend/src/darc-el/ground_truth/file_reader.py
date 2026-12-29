@@ -23,6 +23,9 @@ from .workbook import (
 )
 
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+# A cell may be as long as the file: by default `csv` refuses one over 131,072 characters, which
+# an .xlsx may hold and a CSV download then does too. Holds for the whole process.
+csv.field_size_limit(MAX_UPLOAD_BYTES)
 
 
 def _xlsx_rows(data: bytes) -> list[tuple[Any, ...]]:
