@@ -2,6 +2,7 @@ import json
 import unittest
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
+from typing import Any
 
 import httpx2
 import openai
@@ -32,6 +33,16 @@ GOOD = {
         }
     ],
 }
+
+
+class StatusError(RuntimeError):
+    """A provider's error answer, with what the asker reads from the OpenAI client's own."""
+
+    body: Any = None
+
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class AnswerSchemaTest(unittest.TestCase):
@@ -246,12 +257,11 @@ class PropertyAskerTest(unittest.TestCase):
     def test_provider_error_for_a_cut_off_answer_gets_a_bigger_budget(self):
         # Strata answers a JSON-schema request that ran out of tokens with a 502.
         def strata_cut_off():
-            error = RuntimeError(
+            return StatusError(
                 "Error code: 502 - structured output was incomplete (finish_reason=length); "
-                "increase the output budget"
+                "increase the output budget",
+                502,
             )
-            error.status_code = 502
-            return error
 
         client = FakeChatClient(lambda messages, n: strata_cut_off() if n == 1 else GOOD)
         answer = asker(client, max_tokens=100).ask(OVERPOTENTIAL, "text")
@@ -263,8 +273,7 @@ class PropertyAskerTest(unittest.TestCase):
             asker(client).ask(OVERPOTENTIAL, "text")
 
     def test_provider_400_fails_the_page_with_its_message(self):
-        error = RuntimeError("Error code: 400 - Provider returned error")
-        error.status_code = 400
+        error = StatusError("Error code: 400 - Provider returned error", 400)
         error.body = {
             "message": "Provider returned error",
             "metadata": {"raw": json.dumps({"message": "Assistant message must have content"})},
@@ -274,8 +283,7 @@ class PropertyAskerTest(unittest.TestCase):
             asker(client).ask(OVERPOTENTIAL, "text")
 
     def test_other_client_errors_still_propagate(self):
-        error = RuntimeError("unauthorized")
-        error.status_code = 401
+        error = StatusError("unauthorized", 401)
         client = FakeChatClient(lambda messages, n: error)
         with self.assertRaises(RuntimeError) as caught:
             asker(client).ask(OVERPOTENTIAL, "text")

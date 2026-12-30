@@ -16,6 +16,8 @@ from infra.llm_probe import listed_model_names, probe_providers, registry_status
 from infra.llm_registry import LlmRegistryFile, parse_registry
 from infra.routes import router
 
+from tests.typed import present
+
 REPO_REGISTRY = Path(__file__).resolve().parents[2] / "config" / "llm_models.yaml"
 CHAT = {
     "temperature": 0.0,
@@ -101,9 +103,9 @@ class ModelParameterTests(unittest.TestCase):
         config = LlmRegistryFile(REPO_REGISTRY, secrets_path="unused").load()
         for name, model in config.models.items():
             if model.role == "chat":
-                self.assertEqual(model.parameters.model_dump().keys(), CHAT.keys(), name)
+                self.assertEqual(present(model.parameters).model_dump().keys(), CHAT.keys(), name)
             elif model.role == "ocr":
-                self.assertEqual(model.parameters.model_dump().keys(), OCR.keys(), name)
+                self.assertEqual(present(model.parameters).model_dump().keys(), OCR.keys(), name)
             else:
                 self.assertIsNone(model.parameters, name)
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import threading
 import uuid
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from types import SimpleNamespace
@@ -358,7 +358,7 @@ class RecordingTraces:
         session_id: str | None = None,
         metadata: dict[str, Any] | None = None,
         tags: Sequence[str] = (),
-    ) -> Iterator[str]:
+    ) -> Generator[str]:
         scope = RecordedScope(
             name,
             session_id,

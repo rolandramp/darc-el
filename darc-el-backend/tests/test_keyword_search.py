@@ -5,18 +5,26 @@ import csv
 import io
 import json
 import unittest
+from typing import TYPE_CHECKING
 
 from vocabulary import AnalysisMethod
 
 from tests.fakes import markdown
-from tests.test_chunk_version_choice import CliFixture, RouteFixture
+from tests.test_chunk_version_choice import ChoiceFixture, CliFixture, RouteFixture
 from tests.test_pipeline import A
 
 PLAIN = "top_k=8;chunks=1200/150;embedding=fake-embed"
 WITH_KEYWORDS = PLAIN + ";keyword_search=on;keyword_search_revision=1"
 
 
-class HiddenAnswer:
+# Mixed into both the route and the CLI fixture; at run time it only adds to their setUp.
+if TYPE_CHECKING:
+    FixtureMixin = ChoiceFixture
+else:
+    FixtureMixin = object
+
+
+class HiddenAnswer(FixtureMixin):
     """The answer is on the page farthest from the queries' vectors, in their exact terms, so the
     8 Chunks sent to the model hold it only with keyword search."""
 

@@ -53,6 +53,7 @@ from tests.fakes import (
     markdown,
 )
 from tests.paths import REPO_ROOT
+from tests.typed import present
 
 PDF = b"%PDF-1.7\n%fake\n"
 DOI_A = "10.1002/adfm.202107862"
@@ -143,7 +144,7 @@ class MergeReportTest(unittest.TestCase):
             service = MarkdownExtractionService()
             service.write_report(out, report(outcome("a.pdf", ExtractionMethod.OCR, "failed", "x")))
             service.write_report(out, report(outcome("b.pdf", ExtractionMethod.OCR, "written")))
-            self.assertEqual(len(load_report(out).outcomes), 2)
+            self.assertEqual(len(present(load_report(out)).outcomes), 2)
 
 
 class ListDocumentsTest(CorpusFixture):
@@ -540,7 +541,8 @@ class DeleteTest(CorpusFixture):
         )
         self.corpus_with(self.chunks).delete(DOI_A)
         self.assertEqual(
-            [o.source for o in load_report(self.extracted).outcomes], ["10.1039_D3MH02090H.pdf"]
+            [o.source for o in present(load_report(self.extracted)).outcomes],
+            ["10.1039_D3MH02090H.pdf"],
         )
 
     def test_a_chunk_store_error_is_reported_and_the_files_still_go(self):

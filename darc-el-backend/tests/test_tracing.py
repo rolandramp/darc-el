@@ -12,11 +12,14 @@ import tempfile
 import types
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import openai
 from infra import tracing
 from opentelemetry import trace
+
+from tests.typed import ContractCase
 
 ENV = {
     "LANGFUSE_PUBLIC_KEY": "pk-lf-test",
@@ -94,14 +97,14 @@ def fake_propagate_attributes(**attributes):
 
 
 def fake_sdk(langfuse_class: type = FakeLangfuse) -> dict[str, types.ModuleType]:
-    langfuse = types.ModuleType("langfuse")
+    langfuse: Any = types.ModuleType("langfuse")
     langfuse.Langfuse = langfuse_class
     langfuse.propagate_attributes = fake_propagate_attributes
     langfuse.LangfuseOtelSpanAttributes = types.SimpleNamespace(
         OBSERVATION_TYPE="langfuse.observation.type"
     )
     langfuse.is_default_export_span = lambda span: True
-    langfuse_openai = types.ModuleType("langfuse.openai")
+    langfuse_openai: Any = types.ModuleType("langfuse.openai")
     langfuse_openai.OpenAI = TracedOpenAI
     langfuse.openai = langfuse_openai
     return {"langfuse": langfuse, "langfuse.openai": langfuse_openai}
@@ -336,7 +339,7 @@ class UrlOverrideClientsTest(EnabledTracingTestCase):
         self.assertIs(type(models.embedder().client), openai.OpenAI)
 
 
-class ClientRetriesTestCase:
+class ClientRetriesTestCase(ContractCase):
     """Chat clients don't retry by themselves (PropertyAsker does); OCR and embedding clients
     keep the OpenAI client's default."""
 
@@ -512,6 +515,11 @@ class DisabledTraceScopeTest(DisabledTracingTestCase):
 
 
 class TraceScopeTest(EnabledTracingTestCase):
+    def propagate_with(self, fake) -> None:
+        """Replace the fake SDK's `propagate_attributes`."""
+        langfuse: Any = sys.modules["langfuse"]
+        langfuse.propagate_attributes = fake
+
     def test_a_scope_yields_the_id_of_the_trace_it_opened(self):
         ids = []
         for doi in ("a", "b"):
@@ -523,7 +531,7 @@ class TraceScopeTest(EnabledTracingTestCase):
         def broken(**_):
             raise RuntimeError("bad attribute")
 
-        sys.modules["langfuse"].propagate_attributes = broken
+        self.propagate_with(broken)
         with self.assertLogs("infra.tracing", "WARNING"):
             with tracing.trace_scope("analysis") as trace_id:
                 self.assertIsNone(trace_id)
@@ -575,7 +583,7 @@ class TraceScopeTest(EnabledTracingTestCase):
         def broken(**_):
             raise RuntimeError("bad attribute")
 
-        sys.modules["langfuse"].propagate_attributes = broken
+        self.propagate_with(broken)
         ran = []
         with self.assertLogs("infra.tracing", "WARNING") as logs:
             for doi in ("a", "b"):
@@ -592,7 +600,7 @@ class TraceScopeTest(EnabledTracingTestCase):
             yield
             raise RuntimeError("export failed")
 
-        sys.modules["langfuse"].propagate_attributes = failing_on_exit
+        self.propagate_with(failing_on_exit)
         with self.assertLogs("infra.tracing", "WARNING") as logs:
             with tracing.trace_scope("analysis"):
                 pass

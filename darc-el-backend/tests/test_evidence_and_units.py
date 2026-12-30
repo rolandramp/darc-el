@@ -3,6 +3,8 @@ import unittest
 from analysis import EvidenceChecker, normalize_value, quote_in_text
 from vocabulary import Quantity
 
+from tests.typed import present
+
 
 class EvidenceTest(unittest.TestCase):
     def test_exact_quote(self):
@@ -45,7 +47,7 @@ class NormalizeValueTest(unittest.TestCase):
         self.assertEqual(normalize_value(Quantity.ACTIVATION_ENERGY_KJ_MOL, 45, "kJ mol⁻¹"), 45)
         self.assertEqual(normalize_value(Quantity.ACTIVATION_ENERGY_KJ_MOL, 45, "kJ·mol−1"), 45)
         self.assertAlmostEqual(
-            normalize_value(Quantity.ACTIVATION_ENERGY_KJ_MOL, 0.5, "eV"), 48.2425
+            present(normalize_value(Quantity.ACTIVATION_ENERGY_KJ_MOL, 0.5, "eV")), 48.2425
         )
 
     def test_duration(self):

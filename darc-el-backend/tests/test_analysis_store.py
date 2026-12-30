@@ -3,6 +3,7 @@ throwaway database (it is wiped), against Neo4j."""
 
 import os
 import unittest
+from typing import TYPE_CHECKING, Any
 
 from analysis import (
     AnalysisRunRequest,
@@ -19,11 +20,19 @@ from vocabulary import Property, Rendition
 from tests.fakes import WINDOW_SET
 from tests.paths import SEED_ZIP
 from tests.test_analysis_run_service import A, B, RunFixture, save_stricter
+from tests.typed import present
 
 NEO4J_TEST_URI = os.getenv("NEO4J_TEST_URI")
 
 
-class StoreContract:
+# As tests.typed.ContractCase, with the RunFixture that both stores' tests are built on.
+if TYPE_CHECKING:
+    RunFixtureMixin = RunFixture
+else:
+    RunFixtureMixin = object
+
+
+class StoreContract(RunFixtureMixin):
     def test_deleting_a_run_removes_only_the_findings_no_other_run_includes(self):
         first = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
         second = self.service().run(
@@ -48,29 +57,32 @@ class StoreContract:
         self.assertTrue(all(self.store.get_finding(f.key) is None for f in kept))
 
     def test_a_run_and_its_findings_keep_their_model_parameters(self):
-        sent = {"seed": 0, "presence_penalty": -0.5, "top_k": 20}
-        not_sent = dict.fromkeys(sent)
+        sent: dict[str, Any] = {"seed": 0, "presence_penalty": -0.5, "top_k": 20}
+        not_sent: dict[str, Any] = dict.fromkeys(sent)
         for parameters in (sent, not_sent):
             with self.subTest(parameters):
                 run = self.service().run(
                     AnalysisRunRequest(properties=[Property.OVERPOTENTIAL], **parameters)
                 )
-                for record in (self.store.get_run(run.id), *self.store.run_findings(run.id)):
+                for record in (
+                    present(self.store.get_run(run.id)),
+                    *self.store.run_findings(run.id),
+                ):
                     self.assertEqual({name: getattr(record, name) for name in sent}, parameters)
                     self.assertIs(record.use_json_schema, True)
 
     def test_a_run_keeps_the_chunk_version_it_searched(self):
         run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
-        self.assertIsNone(self.store.get_run(run.id).chunk_version)
+        self.assertIsNone(present(self.store.get_run(run.id)).chunk_version)
         self.store.save_run(run.model_copy(update={"chunk_version": "small"}))
-        self.assertEqual(self.store.get_run(run.id).chunk_version, "small")
+        self.assertEqual(present(self.store.get_run(run.id)).chunk_version, "small")
         self.assertEqual([r.chunk_version for r in self.store.list_runs()], ["small"])
 
     def test_a_run_keeps_whether_it_searched_by_keyword(self):
         run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
-        self.assertIs(self.store.get_run(run.id).keyword_search, False)
+        self.assertIs(present(self.store.get_run(run.id)).keyword_search, False)
         self.store.save_run(run.model_copy(update={"keyword_search": True}))
-        self.assertIs(self.store.get_run(run.id).keyword_search, True)
+        self.assertIs(present(self.store.get_run(run.id)).keyword_search, True)
 
     def test_deleting_an_unknown_run_removes_nothing(self):
         run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
@@ -89,12 +101,12 @@ class Neo4jStoreTest(StoreContract, RunFixture):
     def setUp(self):
         super().setUp()
         connection = Neo4jConnection(
-            uri=NEO4J_TEST_URI,
+            uri=present(NEO4J_TEST_URI),
             user=os.getenv("NEO4J_TEST_USER", "neo4j"),
             password=os.getenv("NEO4J_TEST_PASS", ""),
         )
-        self.store = Neo4jAnalysisStore(connection)
-        self.addCleanup(self.store.close)
+        self.store = self.neo4j = Neo4jAnalysisStore(connection)
+        self.addCleanup(self.neo4j.close)
         self.cypher("MATCH (n) DETACH DELETE n")
         reset_seeded()  # the database was wiped
         self.prompt_sets = Neo4jPromptSetRepository(connection, seed_zip=SEED_ZIP)
@@ -129,7 +141,7 @@ class Neo4jStoreTest(StoreContract, RunFixture):
                 {"property": "stability", "version_of": "stability", "number": stricter.number},
             ],
         )
-        self.assertEqual(self.store.get_run(run.id).prompt_numbers, run.prompt_numbers)
+        self.assertEqual(present(self.store.get_run(run.id)).prompt_numbers, run.prompt_numbers)
 
     def test_a_run_stored_before_versions_has_no_links_and_still_lists_and_loads(self):
         self.cypher(
@@ -141,14 +153,14 @@ class Neo4jStoreTest(StoreContract, RunFixture):
             """
         )
         self.assertEqual([run.id for run in self.store.list_runs()], ["old"])
-        old = self.store.get_run("old")
+        old = present(self.store.get_run("old"))
         self.assertEqual(old.prompt_versions, {Property.OVERPOTENTIAL: "v3+0123456789ab"})
         self.assertEqual(old.prompt_numbers, {})
         self.assertIs(old.keyword_search, False)
         self.assertEqual(self.used_prompts("old"), [])
 
     def cypher(self, query, **params):
-        with self.store._session() as session:
+        with self.neo4j._session() as session:
             return session.run(query, **params).data()
 
     def documents(self):
@@ -163,7 +175,7 @@ class Neo4jStoreTest(StoreContract, RunFixture):
         self.assertEqual(self.documents(), {A})
 
     def chunk_store(self):
-        store = Neo4jChunkStore(self.store.connection)
+        store = Neo4jChunkStore(self.neo4j.connection)
         self.addCleanup(store.close)
         return store
 

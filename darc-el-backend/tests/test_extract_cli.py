@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import extract_cli
 from tests.test_markdown_extraction_service import build_pdf
+from tests.typed import present
 
 
 class ExtractCliTest(unittest.TestCase):
@@ -65,7 +66,9 @@ class ExtractCliTest(unittest.TestCase):
         self.assertEqual(figures[0], "[1/2] ocr_figures skipped 10.1002_adfm.202107862.pdf")
         self.assertEqual([line.split()[1] for line in both[:-1]], ["pypdf"] * 2 + ["ocr"] * 2)
         # The status starts in the same column whatever the method.
-        starts = {re.search("written|skipped", line).start() for line in figures[:-1] + both[:-1]}
+        starts = {
+            present(re.search("written|skipped", line)).start() for line in figures[:-1] + both[:-1]
+        }
         self.assertEqual(len(starts), 1)
 
     def test_no_figures_is_an_unknown_argument(self):

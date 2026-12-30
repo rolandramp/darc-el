@@ -8,6 +8,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import text_extraction
@@ -130,7 +131,7 @@ FIGURE_CALLS = ["plain", "chart"] * 2
 
 
 class NewTextExtractionTest(FigureFixture):
-    def extract(self, *methods, **request):
+    def extract(self, *methods, **request: Any):
         """(the launch, [(method, status)], the outcomes)"""
         request = {"dois": [DOI_B], **request}
         payload = BatchExtractionRequest(methods=methods, **request)
@@ -204,12 +205,11 @@ class NewTextExtractionTest(FigureFixture):
 
     def test_when_the_ocr_fails_so_do_the_figures(self):
         self.client._reply = lambda *_: unreachable()
-        for number, request in enumerate(
-            [
-                {"methods": ["ocr_figures"]},
-                {"methods": ["ocr", "ocr_figures"], "overwrite": True},  # an ocr text survives
-            ]
-        ):
+        requests: list[dict[str, Any]] = [
+            {"methods": ["ocr_figures"]},
+            {"methods": ["ocr", "ocr_figures"], "overwrite": True},  # an ocr text survives
+        ]
+        for number, request in enumerate(requests):
             if number:
                 self.write_old("10.1039_D3MH02090H")
             with self.subTest(**request):

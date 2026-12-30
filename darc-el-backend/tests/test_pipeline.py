@@ -30,6 +30,7 @@ from tests.fakes import (
 from tests.paths import REPO_ROOT
 from tests.test_analysis_run_service import save_stricter
 from tests.test_retrieval import FakeEmbedder, answer_from_passage
+from tests.typed import present
 
 A, B, NO_PDF = "10.1039/d3mh02090h", "10.1002/adfm.202204086", "10.1000/no-pdf"
 
@@ -160,7 +161,7 @@ class PipelineServiceTest(PipelineFixture):
         self.assertEqual(stages(report)["extraction"].details["summary"]["written"], 2)
         self.assertEqual(stages(report)["indexing"].details["ocr"]["summary"]["indexed"], 2)
         self.assertEqual(len(report.run_ids), 2)
-        runs = [self.store.get_run(run_id) for run_id in report.run_ids]
+        runs = [present(self.store.get_run(run_id)) for run_id in report.run_ids]
         self.assertEqual(
             {(r.method, r.state) for r in runs},
             {(AnalysisMethod.PROMPTED, "completed"), (AnalysisMethod.RETRIEVAL, "completed")},
@@ -173,13 +174,13 @@ class PipelineServiceTest(PipelineFixture):
         report = self.service().run(
             PipelineRequest(properties=PROPERTIES, temperature=0.7, max_tokens=512)
         )
-        runs = [self.store.get_run(run_id) for run_id in report.run_ids]
+        runs = [present(self.store.get_run(run_id)) for run_id in report.run_ids]
         self.assertEqual(len(runs), 2)
         self.assertEqual({(r.temperature, r.max_tokens) for r in runs}, {(0.7, 512)})
 
     def test_without_overrides_every_run_uses_the_registry_parameters(self):
         report = self.service().run(PipelineRequest(properties=PROPERTIES))
-        runs = [self.store.get_run(run_id) for run_id in report.run_ids]
+        runs = [present(self.store.get_run(run_id)) for run_id in report.run_ids]
         self.assertEqual(
             {(r.temperature, r.max_tokens, r.top_p, r.reasoning_effort) for r in runs},
             {(0.0, 2048, None, None)},
@@ -189,7 +190,7 @@ class PipelineServiceTest(PipelineFixture):
         report = self.service().run(
             PipelineRequest(properties=PROPERTIES, top_p=0.9, reasoning_effort="high")
         )
-        runs = [self.store.get_run(run_id) for run_id in report.run_ids]
+        runs = [present(self.store.get_run(run_id)) for run_id in report.run_ids]
         self.assertEqual(
             {(r.temperature, r.top_p, r.reasoning_effort) for r in runs}, {(0.0, 0.9, "high")}
         )
@@ -200,9 +201,12 @@ class PipelineServiceTest(PipelineFixture):
         for numbers, expected in (({"stability": older}, older), ({}, newer)):
             with self.subTest(numbers):
                 report = self.service().run(
-                    PipelineRequest(properties=PROPERTIES, prompt_numbers=numbers)
+                    PipelineRequest(
+                        properties=PROPERTIES,
+                        prompt_numbers=numbers,  # ty: ignore[invalid-argument-type]  # strings, as JSON has them
+                    )
                 )
-                runs = [self.store.get_run(run_id) for run_id in report.run_ids]
+                runs = [present(self.store.get_run(run_id)) for run_id in report.run_ids]
                 self.assertEqual(
                     [r.prompt_numbers[Property.STABILITY] for r in runs], [expected] * 2
                 )
@@ -211,7 +215,7 @@ class PipelineServiceTest(PipelineFixture):
         # Missing is no override; present as null is "not sent", as for a run.
         request = PipelineRequest.model_validate({"properties": PROPERTIES, "temperature": None})
         report = self.service().run(request)
-        runs = [self.store.get_run(run_id) for run_id in report.run_ids]
+        runs = [present(self.store.get_run(run_id)) for run_id in report.run_ids]
         self.assertEqual({r.temperature for r in runs}, {None})
 
     def test_figures_are_read_only_for_ocr_figures(self):
@@ -235,7 +239,7 @@ class PipelineServiceTest(PipelineFixture):
                 self.assertEqual(
                     "2 values from 2 figures" in stages(report)["extraction"].message, expected
                 )
-                run = self.store.get_run(report.run_ids[0])
+                run = present(self.store.get_run(report.run_ids[0]))
                 self.assertEqual(run.figure_documents, 2 if expected else 0)
 
     def test_ocr_with_and_without_figures_side_by_side(self):
@@ -253,7 +257,7 @@ class PipelineServiceTest(PipelineFixture):
         )
         both = {(m, r) for m in ("prompted", "retrieval") for r in ("ocr", "ocr_figures")}
         self.assertEqual({(r.method, r.rendition) for r in report.benchmark.rows}, both)
-        runs = [self.store.get_run(run_id) for run_id in report.run_ids]
+        runs = [present(self.store.get_run(run_id)) for run_id in report.run_ids]
         self.assertEqual({(r.method.value, r.rendition.value) for r in runs}, both)
         for run in runs:
             with self.subTest(method=run.method.value, rendition=run.rendition.value):
@@ -294,7 +298,7 @@ class PipelineServiceTest(PipelineFixture):
         self.assertEqual(stages(report)["extraction"].details["summary"]["skipped"], 2)
         self.assertEqual(stages(report)["indexing"].details["ocr"]["summary"]["skipped"], 2)
         for run_id in report.run_ids:
-            self.assertEqual(self.store.get_run(run_id).summary()["reused"], 4)
+            self.assertEqual(present(self.store.get_run(run_id)).summary()["reused"], 4)
         self.assertEqual((len(self.client.calls), self.ocr.calls), (calls, ocr_calls))
 
     def test_prompted_only_skips_indexing(self):
@@ -408,7 +412,7 @@ class PipelineRouteTest(PipelineFixture):
                 )
                 self.assertEqual(response.status_code, 202, response.text)
                 status = self.wait_until_done()
-                runs = [self.store.get_run(run_id) for run_id in status["run_ids"]]
+                runs = [present(self.store.get_run(run_id)) for run_id in status["run_ids"]]
                 self.assertEqual(
                     [(r.seed, r.presence_penalty, r.top_k) for r in runs], [expected] * 2
                 )

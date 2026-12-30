@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from tests.fakes import answer_timeout, connect_timeout, unreachable
+from tests.typed import present
 
 SRC_ROOT = Path(__file__).resolve().parents[1] / "src"
 if str(SRC_ROOT) not in sys.path:
@@ -191,7 +192,7 @@ class MarkdownExtractionServiceTests(unittest.TestCase):
 
         self.assertEqual(ocr.ocr_document.call_count, 1)
         self.assertEqual(report.summary()["failed"], 2)
-        self.assertIn("Connection refused", report.outcomes[1].error)
+        self.assertIn("Connection refused", present(report.outcomes[1].error))
 
     def test_a_slow_answer_fails_only_its_own_file(self):
         ocr = fake_ocr_service(["text"])

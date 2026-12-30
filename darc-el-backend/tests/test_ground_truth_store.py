@@ -10,6 +10,7 @@ from analysis import Neo4jAnalysisStore, StoredFinding
 from corpus import SourceText
 from ground_truth import (
     GroundTruthFileContent,
+    GroundTruthStore,
     ImportConflict,
     ImportResult,
     InMemoryGroundTruthStore,
@@ -23,6 +24,7 @@ from neo4j.exceptions import ConstraintError
 from vocabulary import AnalysisMethod, Property, Rendition
 
 from tests.fakes import WINDOW_SET
+from tests.typed import ContractCase, present
 
 NEO4J_TEST_URI = os.getenv("NEO4J_TEST_URI")
 A, B, C = "10.1000/a", "10.1000/b", "10.1000/c"
@@ -37,8 +39,8 @@ def file(*rows: str, name: str = "first.csv", header: str = HEADER) -> GroundTru
     return read_ground_truth_file(name, "\n".join([header, *rows]).encode())
 
 
-class StoreContract:
-    store: object
+class StoreContract(ContractCase):
+    store: GroundTruthStore
 
     def fresh_store(self) -> None:
         """Make self.store an empty store."""
@@ -245,7 +247,7 @@ class UnreachableNeo4jTest(unittest.TestCase):
 class Neo4jStoreTest(StoreContract, unittest.TestCase):
     def setUp(self):
         self.connection = Neo4jConnection(
-            uri=NEO4J_TEST_URI,
+            uri=present(NEO4J_TEST_URI),
             user=os.getenv("NEO4J_TEST_USER", "neo4j"),
             password=os.getenv("NEO4J_TEST_PASS", ""),
         )

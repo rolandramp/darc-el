@@ -17,6 +17,7 @@ from workspace import MemoryStorage, Workspace
 import analyze_cli
 from tests.fakes import CHUNK_VERSIONS, FakeModels, RecordingOperation, cli_workspace
 from tests.test_analysis_run_service import GROUND_TRUTH, A, B, RunFixture, save_stricter
+from tests.typed import present
 
 
 class AnalysisRunOperationTest(RunFixture):
@@ -84,7 +85,7 @@ class AnalysisRunOperationTest(RunFixture):
                 "message": "2 analysed, 0 reused, 0 failed.",
             },
         )
-        stored = self.store.get_run(launch.fields["run_id"])
+        stored = present(self.store.get_run(launch.fields["run_id"]))
         self.assertEqual(stored.state, "completed")
         self.assertEqual(len(self.store.run_findings(stored.id)), 2)
 
@@ -108,7 +109,7 @@ class AnalysisRunOperationTest(RunFixture):
         self.assertEqual(result["state"], "cancelled")
         self.assertEqual(result["message"], "Run cancelled.")
         self.assertEqual(result["summary"]["analysed"], 1)
-        self.assertEqual(self.store.get_run(launch.fields["run_id"]).state, "cancelled")
+        self.assertEqual(present(self.store.get_run(launch.fields["run_id"])).state, "cancelled")
 
     def test_nothing_to_analyse_is_refused_before_anything_runs(self):
         with self.assertRaisesRegex(ValueError, "no Documents to analyse"):
@@ -157,7 +158,7 @@ class AnalyzeRunCliOutputTest(RunFixture):
         self.assertEqual(len(lines), 4, lines)
         match = re.fullmatch(r"run (\w{12}): 2 Documents x 1 Properties, prompted/ocr, m", lines[0])
         self.assertIsNotNone(match, lines[0])
-        run_id = match.group(1)
+        run_id = present(match).group(1)
         self.assertRegex(
             lines[1],
             rf"^\[1/2\] analysed {re.escape(A)} overpotential reported=True verified=True"

@@ -21,6 +21,7 @@ from tests.test_analysis_run_service import A as WITH_VALUE
 from tests.test_analysis_run_service import B as OTHER
 from tests.test_analysis_run_service import RunFixture
 from tests.test_retrieval import FakeEmbedder
+from tests.typed import present
 
 NEO4J_TEST_URI = os.getenv("NEO4J_TEST_URI")
 
@@ -332,9 +333,9 @@ class ImportOnNeo4jTest(GroundTruthCliFixture):
 
     def connection(self) -> Neo4jConnection:
         return Neo4jConnection(
-            uri=NEO4J_TEST_URI,
+            uri=present(NEO4J_TEST_URI),
             user=os.getenv("NEO4J_TEST_USER", "neo4j"),
-            password=os.getenv("NEO4J_TEST_PASS"),
+            password=present(os.getenv("NEO4J_TEST_PASS")),
         )
 
     def cypher(self, query: str) -> list[dict]:
@@ -361,7 +362,7 @@ class ImportOnNeo4jTest(GroundTruthCliFixture):
             contextlib.redirect_stdout(out),
             contextlib.redirect_stderr(err),
         ):
-            code = analyze_cli.main([*args, "--neo4j-uri", NEO4J_TEST_URI])
+            code = analyze_cli.main([*args, "--neo4j-uri", present(NEO4J_TEST_URI)])
         return code, out.getvalue(), err.getvalue()
 
     def test_reading_leaves_a_database_without_the_constraints_as_it_is(self):

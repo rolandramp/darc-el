@@ -3,7 +3,7 @@ import time
 import unittest
 from unittest.mock import patch
 
-from analysis import AnalysisRunRequest, Neo4jPromptSetRepository
+from analysis import AnalysisRunRequest, InMemoryAnalysisStore, Neo4jPromptSetRepository
 from fastapi.testclient import TestClient
 from infra import tracing
 from infra.neo4j import Neo4jConnection
@@ -106,7 +106,7 @@ class AnalysisRouteTest(RunFixture):
         self.assertEqual(response.status_code, 502, response.text)
 
     def test_store_value_error_is_502(self):
-        class Store:
+        class Store(InMemoryAnalysisStore):
             def list_runs(self):
                 raise ValueError("bad node")
 

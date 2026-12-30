@@ -3,6 +3,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import yaml
@@ -11,7 +12,19 @@ from indexing import CUTTERS, ChunkVersion, load_chunk_versions, resolve_chunk_v
 
 from tests.paths import REPO_ROOT
 
-WINDOW = {"cutter": "window", "size": 1200, "overlap": 150, "cleanup": False, "context": False}
+WINDOW: dict[str, Any] = {
+    "cutter": "window",
+    "size": 1200,
+    "overlap": 150,
+    "cleanup": False,
+    "context": False,
+}
+
+
+def changed(**changes: Any) -> ChunkVersion:
+    """WINDOW as a version, with these values changed."""
+    values: dict[str, Any] = WINDOW | changes
+    return ChunkVersion(name="any", **values)
 
 
 class ChunkVersionsFileTest(unittest.TestCase):
@@ -100,7 +113,7 @@ class RetrievalSettingsTest(unittest.TestCase):
         )
 
     def test_a_structure_version_lists_all_its_effective_values(self):
-        version = ChunkVersion(name="any", **WINDOW | {"cutter": "structure"})
+        version = changed(cutter="structure")
         self.assertEqual(
             retrieval_settings("nomic", version, top_k=8),
             "top_k=8;chunks=structure;revision=1;size=1200;overlap=150;cleanup=off;context=off;"
@@ -108,7 +121,7 @@ class RetrievalSettingsTest(unittest.TestCase):
         )
 
     def test_an_option_that_is_on_adds_its_revision(self):
-        version = ChunkVersion(name="any", **WINDOW | {"cleanup": True, "context": True})
+        version = changed(cleanup=True, context=True)
         self.assertEqual(
             retrieval_settings("nomic", version, top_k=8),
             "top_k=8;chunks=window;revision=1;size=1200;overlap=150;cleanup=on;context=on;"
@@ -117,7 +130,7 @@ class RetrievalSettingsTest(unittest.TestCase):
 
     def test_a_raised_revision_changes_the_settings_of_either_cutter(self):
         for cutter in ("window", "structure"):
-            version = ChunkVersion(name="any", **WINDOW | {"cutter": cutter})
+            version = changed(cutter=cutter)
             before = retrieval_settings("nomic", version)
             with patch.dict(CUTTERS, {cutter: CUTTERS[cutter]._replace(revision=2)}):
                 after = retrieval_settings("nomic", version)

@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import yaml
@@ -10,8 +11,10 @@ from analysis import (
     AnalysisRun,
     AnalysisRunRequest,
     AnalysisRunService,
+    AnalysisStore,
     InMemoryAnalysisStore,
     PromptSetNotFound,
+    PromptSetRepository,
     PropertyAsker,
     finding_key,
     finding_to_node,
@@ -36,6 +39,7 @@ from tests.fakes import (
     unreachable,
 )
 from tests.paths import SEED_ZIP
+from tests.typed import present
 
 GROUND_TRUTH = parse_ground_truth_rows(
     [
@@ -91,6 +95,9 @@ def first_csv_row(run, findings):
 
 
 class RunFixture(unittest.TestCase):
+    store: AnalysisStore
+    prompt_sets: PromptSetRepository
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -146,10 +153,10 @@ class AnalysisRunServiceTest(RunFixture):
         self.assertEqual(overpotential.file_name, "10.1039_D3MH02090H.pdf")
         self.assertEqual(overpotential.pages_asked, 2)
         self.assertEqual(
-            findings[(A, Property.ECONOMIC_VIABILITY)].statement.text, "No noble metals."
+            present(findings[(A, Property.ECONOMIC_VIABILITY)].statement).text, "No noble metals."
         )
         self.assertFalse(findings[(B, Property.OVERPOTENTIAL)].reported)
-        self.assertEqual(self.store.get_run(run.id).state, "completed")
+        self.assertEqual(present(self.store.get_run(run.id)).state, "completed")
 
     def test_second_run_reuses_findings(self):
         request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL])
@@ -281,7 +288,7 @@ class AnalysisRunServiceTest(RunFixture):
         self.assertEqual(second.prompt_numbers, first.prompt_numbers)
         self.assertNotEqual(second.prompt_versions[Property.STABILITY], recorded)
         self.assertEqual(
-            self.store.get_run(first.id).prompt_versions, {Property.STABILITY: recorded}
+            present(self.store.get_run(first.id)).prompt_versions, {Property.STABILITY: recorded}
         )
         self.assertEqual({f.prompt_version for f in self.store.run_findings(first.id)}, {recorded})
         self.assertEqual(self.service().run(request).summary()["reused"], 2)
@@ -305,7 +312,7 @@ class AnalysisRunServiceTest(RunFixture):
             run.prompt_numbers,
             {Property.OVERPOTENTIAL: overpotential.number, Property.STABILITY: before + 1},
         )
-        self.assertEqual(self.store.get_run(run.id).prompt_numbers, run.prompt_numbers)
+        self.assertEqual(present(self.store.get_run(run.id)).prompt_numbers, run.prompt_numbers)
 
     def test_a_run_uses_records_and_links_the_chosen_version_and_the_latest_of_the_others(self):
         chosen = self.prompt_sets.latest(Property.STABILITY)
@@ -316,7 +323,7 @@ class AnalysisRunServiceTest(RunFixture):
             AnalysisRunRequest(
                 properties=[Property.OVERPOTENTIAL, Property.STABILITY],
                 dois=[B],
-                prompt_numbers={"stability": chosen.number},
+                prompt_numbers={"stability": chosen.number},  # ty: ignore[invalid-argument-type]  # a string, as JSON has it
             )
         )
 
@@ -325,23 +332,26 @@ class AnalysisRunServiceTest(RunFixture):
             {Property.OVERPOTENTIAL: overpotential.tag, Property.STABILITY: chosen.tag},
         )
         self.assertEqual(
-            self.store.get_run(run.id).prompt_numbers,  # USED_PROMPT is made from it
+            present(self.store.get_run(run.id)).prompt_numbers,  # USED_PROMPT is made from it
             {Property.OVERPOTENTIAL: overpotential.number, Property.STABILITY: chosen.number},
         )
         asked = [call["messages"][0]["content"] for call in self.client.calls]
         self.assertEqual(["Be strict." in text for text in asked], [True, False])
 
     def test_a_version_for_a_property_outside_the_run_is_refused(self):
+        latest = self.prompt_sets.latest(Property.STABILITY)
         request = AnalysisRunRequest(
             properties=[Property.OVERPOTENTIAL],
-            prompt_numbers={"stability": self.prompt_sets.latest(Property.STABILITY).number},
+            prompt_numbers={"stability": latest.number},  # ty: ignore[invalid-argument-type]  # a string, as JSON has it
         )
         with self.assertRaisesRegex(ValueError, "stability"):
             self.service().plan(request)
         self.assertEqual(self.store.list_runs(), [])
 
     def test_an_unknown_version_is_refused(self):
-        request = AnalysisRunRequest(prompt_numbers={"stability": 99})
+        request = AnalysisRunRequest(
+            prompt_numbers={"stability": 99},  # ty: ignore[invalid-argument-type]  # a string, as JSON has it
+        )
         with self.assertRaisesRegex(PromptSetNotFound, "no version 99 of the stability"):
             self.service().plan(request)
         self.assertEqual(self.store.list_runs(), [])
@@ -415,7 +425,7 @@ class AnalysisRunServiceTest(RunFixture):
     def test_overrides_have_the_registry_bounds(self):
         for bad in ({"temperature": -0.1}, {"temperature": 2.1}, {"max_tokens": 0}):
             with self.assertRaises(ValueError):
-                AnalysisRunRequest(**bad)
+                AnalysisRunRequest(**bad)  # ty: ignore[invalid-argument-type]  # bad on purpose
         AnalysisRunRequest(temperature=2, max_tokens=1)
 
     def test_a_model_without_chat_parameters_is_refused_when_the_run_starts(self):
@@ -439,7 +449,7 @@ class AnalysisRunServiceTest(RunFixture):
         run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
         self.assertEqual(run.state, "failed")
         self.assertIn("connection refused", run.message)
-        self.assertIsNotNone(self.store.get_run(run.id).finished_at)
+        self.assertIsNotNone(present(self.store.get_run(run.id)).finished_at)
 
     def test_cancel_stops_between_findings(self):
         seen = []
@@ -459,7 +469,7 @@ class AnalysisRunServiceTest(RunFixture):
                         AnalysisRunRequest(properties=[Property.OVERPOTENTIAL])
                     )
                 self.assertIs(run.traced, active)
-                self.assertIs(self.store.get_run(run.id).traced, active)
+                self.assertIs(present(self.store.get_run(run.id)).traced, active)
 
     def test_a_running_run_is_already_stored_with_its_traced_flag(self):
         stored = []
@@ -473,7 +483,7 @@ class AnalysisRunServiceTest(RunFixture):
 
 
 # A registry entry that sends every nullable parameter, so "no override" and "not sent" differ.
-SENDING_EVERYTHING = {
+SENDING_EVERYTHING: dict[str, Any] = {
     **CHAT_PARAMETERS,
     "temperature": 0.2,
     "top_p": 0.9,
@@ -609,7 +619,7 @@ class NullableOverridesTest(RunFixture):
             {"top_k": 0},
         ):
             with self.subTest(bad), self.assertRaises(ValueError):
-                AnalysisRunRequest(**bad)
+                AnalysisRunRequest(**bad)  # ty: ignore[invalid-argument-type]  # bad on purpose
         AnalysisRunRequest(top_p=1, reasoning_effort="max", seed=0, presence_penalty=-2, top_k=1)
         AnalysisRunRequest(presence_penalty=2)
 
@@ -617,8 +627,9 @@ class NullableOverridesTest(RunFixture):
 class FindingKeyTest(unittest.TestCase):
     INPUTS = (A, Property.OVERPOTENTIAL, AnalysisMethod.PROMPTED, Rendition.OCR, "m", "v1", "")
 
-    def key(self, **parameters):
-        return finding_key(*self.INPUTS, **{"temperature": 0.0, "max_tokens": 2048, **parameters})
+    def key(self, **parameters: Any):
+        sent: dict[str, Any] = {"temperature": 0.0, "max_tokens": 2048, **parameters}
+        return finding_key(*self.INPUTS, **sent)
 
     def test_a_finding_that_sends_no_top_p_or_effort_keeps_its_old_key(self):
         # Pinned before top_p and reasoning_effort existed: stored Findings must stay valid.
