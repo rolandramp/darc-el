@@ -1,5 +1,5 @@
 # Development tools for the whole repo. The services' own images are built from
-# darc-el-backend/Dockerfile and darc-el-ui/Dockerfile (same Python version).
+# darc-el-backend/Dockerfile and darc-el-ui/Dockerfile (same Python and uv versions).
 FROM ghcr.io/astral-sh/uv:0.14.0 AS uv
 
 FROM mcr.microsoft.com/devcontainers/python:3.15-bookworm
