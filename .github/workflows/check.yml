@@ -1,5 +1,6 @@
 # The repo's checks (scripts/check.py: Ruff lint, Ruff format on changed files, the backend,
-# UI and scripts tests) on every push and pull request. Same command as `make check`.
+# UI and scripts tests) on every push and pull request. Same command as `make check`; the second job
+# is `make test-ui-browser`, with the Node and Chrome of the runner image.
 name: check
 
 on:
@@ -20,3 +21,12 @@ jobs:
         env:
           # After a push to main, origin/main is HEAD itself: compare with what main was before it.
           CHECK_BASE: ${{ github.ref == 'refs/heads/main' && github.event.before || 'origin/main' }}
+
+  ui-browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+      - run: uv run --no-project python scripts/check.py test-ui-browser

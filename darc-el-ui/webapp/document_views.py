@@ -15,7 +15,8 @@ The page also manages the Ground Truth: it lists the Documents that have one, al
 a PDF, imports a file (.xlsx or .csv), downloads all of it as one, and deletes one Document's
 Ground Truth or all of it.
 
-Each DOI opens the page of that Document: its PDF beside the Ground Truth stored for it.
+Each DOI opens the page of that Document: its PDF beside the Ground Truth stored for it or the text
+of one of its Renditions.
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from urllib.parse import quote, urlencode
 
 import httpx
 from django.contrib import messages
-from django.http import HttpResponse
+from django.http import Http404, HttpResponse
 from django.shortcuts import redirect, render
 from django.template.defaultfilters import pluralize
 from django.urls import reverse
@@ -662,17 +663,19 @@ def rendition_page(request, rendition: str, doi: str):
     return render(request, "webapp/rendition.html", context)
 
 
-# -- one Document beside its Ground Truth -------------------------------------
+# -- one Document beside its Ground Truth or a Rendition -----------------------
 
 
 def document_view_page(request, doi: str):
-    """?page=N opens the PDF at that page of the file. Both parts load by themselves, so the page
-    asks the backend for nothing and one part shows without the other."""
+    """?page=N opens the PDF at that page of the file. The PDF, the Ground Truth and
+    the Renditions load by themselves, so the page asks the backend for nothing and each shows
+    without the others."""
     page = re.fullmatch("0*([1-9][0-9]*)", request.GET.get("page", ""))
     context = {
         "active_page": "document",
         "doi": doi,
         "page": page[1] if page else None,
+        "renditions": RENDITIONS,
     }
     return render(request, "webapp/document_view.html", context)
 
@@ -749,3 +752,35 @@ def ground_truth_values(request, doi: str):
             ],
         }
     return render(request, "webapp/_ground_truth_values.html", context)
+
+
+# As the backend finds the pages of a Rendition (`corpus/renditions.py`), but without the white
+# space after the heading: a mark that ends inside a "\r\n" would show it as two line breaks.
+PAGE_HEADING = re.compile(r"^## Page (\d+)(?=\s*$)", re.MULTILINE)
+
+
+def _page_parts(markdown: str) -> list[dict[str, str]]:
+    """The whole text in parts, for the template to mark: each page's heading, with its number, and
+    what is between them."""
+    parts = []
+    end = 0
+    for heading in PAGE_HEADING.finditer(markdown):
+        parts.append({"text": markdown[end : heading.start()]})
+        parts.append({"text": heading[0], "page": heading[1].lstrip("0")})
+        end = heading.end()
+    return [*parts, {"text": markdown[end:]}]
+
+
+def document_text(request, rendition: str, doi: str):
+    """One Rendition as stored, but with its NULs visible, for the page's script. A 200 also when it
+    is missing or the backend fails: the answer says so."""
+    if rendition not in RENDITION_LABELS:
+        raise Http404(f"unknown Rendition {rendition!r}")
+    answer = _ask("GET", f"/documents/{_doi_path(doi)}/renditions/{rendition}", expect_json=False)
+    context = {"label": RENDITION_LABELS[rendition]}
+    if not answer.error:
+        # A browser drops a NUL, and pypdf can give one for a sign, such as the minus of "-167".
+        context["parts"] = _page_parts(answer.response.text.replace("\0", "\u2400"))
+    elif answer.status != 404:
+        context["error"] = f"The text could not be loaded: {answer.reason}"
+    return render(request, "webapp/_rendition_text.html", context)

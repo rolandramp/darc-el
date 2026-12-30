@@ -1422,7 +1422,7 @@ From the repository root (`.\make.ps1 <target>` on Windows takes the same target
 | `make lint` / `make lint-fix` | Ruff lint on the backend, the UI and `scripts/` |
 | `make format-check` | `ruff format --check` on the Python files changed since `main` (`CHECK_BASE` picks another ref) |
 | `make test` | The backend (`pytest`), UI (`manage.py test webapp`) and `scripts/tests` suites |
-| `make test-ui-browser` | The paging and Columns menus of the Analysis and document pages, the Analysis page's start form at phone width, and the cards that the entry page and the Monitor page load after they have opened, and the page with a PDF beside its Ground Truth, in headless Chrome. Not part of `make check`: it needs Node 22+ and Chrome. Run it after changing those tables, that form, those cards, that page or their scripts. |
+| `make test-ui-browser` | The paging and Columns menus of the Analysis and document pages, the Analysis page's start form at phone width, and the cards that the entry page and the Monitor page load after they have opened, and the page with a PDF beside its Ground Truth or a Rendition, in headless Chrome. Not part of `make check`: it needs Node 22+ and Chrome. Run it after changing those tables, that form, those cards, that page or their scripts. |
 | `make hooks` | Once per clone: a pre-commit hook running Ruff lint and format on the staged files, and a commit-msg hook refusing Claude attribution lines |
 | `make test-neo4j` | The backend suite against a fresh throwaway Neo4j, deleted afterwards |
 
@@ -1458,6 +1458,20 @@ empty database on first use, but there is no Ground Truth until you import a fil
 (`data/ground_truth/ground_truth.xlsx`, say). The live stack keeps running beside it. `./data`, `./extracted` and
 `./config` are still the repo's folders, so Document uploads and Model Registry saves there change
 the live install too. `make test-stack-down` removes it.
+
+**Checking a UI change with the real Documents.** In a git worktree the test stack has no Renditions
+(`extracted/` is gitignored). Run the UI alone on a free port instead, against the running live backend, from
+the checkout's `darc-el-ui`:
+
+```bash
+uv run python manage.py runserver 127.0.0.1:18091 --noreload   # BACKEND_BASE_URL defaults to http://localhost:8000
+```
+
+- This is the live install: open pages only. Uploads, deletes, imports, saves and starting an operation change it.
+- The live backend can be older than the checkout. If a route is missing there, or to see an error, set
+  `BACKEND_BASE_URL` to a fake backend, as `darc-el-ui/browser_tests/harness.mjs` does.
+- For Firefox where it is not installed, install Playwright and its Firefox in a temporary folder outside the repo.
+  Its Firefox shows PDFs only with the preference `pdfjs.disabled` set to `false`.
 
 ## Test File Upload Script
 
