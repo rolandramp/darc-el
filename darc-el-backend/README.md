@@ -13,7 +13,7 @@ The backend is organised by domain concept (corpus, text extraction, indexing, a
 Everything lives under `src/darc-el/`:
 
 - **Slices**, one package per concept: `corpus`, `text_extraction`, `indexing`, `analysis`,
-  `ground_truth`, `benchmark`, `corpus_analysis`, `pipeline` and `service_health`. A slice holds its HTTP routes
+  `ground_truth`, `benchmark`, `corpus_analysis`, `pipeline`, `service_health` and `figure_reference`. A slice holds its HTTP routes
   (`routes.py`), its Background Operation (`operation.py`) if it has one, its models and its
   storage: each store's interface sits next to its Neo4j and in-memory implementations. There
   is no separate persistence layer. A slice's `__init__` is its public interface.
@@ -24,7 +24,7 @@ Everything lives under `src/darc-el/`:
 - **`vocabulary`**: the shared enums (Property, Analysis Method, Rendition, Quantity) and which
   Quantities belong to each Property.
 - **The Workspace** (`workspace.py`): builds the slices from folders, models and storage, and
-  wires them together, for the server and both CLIs.
+  wires them together, for the server and the `extract-pdfs` and `analyze` CLIs.
 
 `src/main.py` builds the app's router from each slice's routes and the `infra` routes.
 
@@ -829,8 +829,10 @@ overall scores don't describe the whole Corpus; look at the groups. Figures the 
 
 - `Material` and `Quantity` are right when the label or chart title names them on their own (`NiFe` is not in
   `Ce-NiFe`); `Label` is both.
-- `Unit` is right when it is written after the number, or in brackets in the label or title.
+- `Unit` is right when it is written after the number, or in the label or title as `(mV)`, `[mV]` or ` / mV`.
 - A cell left empty means the figure doesn't show it, so there is nothing to get wrong, except that a unit read then is wrong.
+
+Figures that the OCR model failed to read, or that are gone from the Rendition after a repeated OCR, are named and not scored.
 
 `score.xlsx` in `extracted/figure_reference/` lists every value with its verdict. If a label is right but spelled
 differently, add the spelling after a `|` in the workbook. Estimated Readings and Key Facts are only counted.
@@ -1433,7 +1435,7 @@ and `expected_matched`, `found_values`, `found_matched` and `found_unscorable`, 
 | --- | --- |
 | `vocabulary/` | The shared enums: Property, Analysis Method, Rendition, Quantity |
 | `infra/` | Technical modules: LLM registry, Background Operation runner, base errors, atomic file writes, DOI, the current time, version, `/health` and `/llm/status` |
-| `workspace.py` | Builds and wires everything for the server and both CLIs |
+| `workspace.py` | Builds and wires everything for the server and the `extract-pdfs` and `analyze` CLIs |
 | `corpus/` | Corpus: the Documents, upload, the Document list and delete, reading Markdown Renditions (pages, back matter, fingerprints), their folders, and the `/documents` and `/upload` routes |
 | `text_extraction/` | Text Extraction: pypdf, OCR and reading figures, writing Markdown Renditions, the Text Extraction Outcomes, its Background Operation, and the `/extract` and `/ocr` routes |
 | `indexing/` | Indexing: Chunk cutting, the embedding model, the indexer, the chunk store (Neo4j and in memory), its Background Operation and `/renditions/index` routes |

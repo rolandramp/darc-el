@@ -9,6 +9,7 @@ Example (from darc-el-backend/):
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
@@ -58,9 +59,10 @@ def build_parser() -> argparse.ArgumentParser:
 def pdfs(args: argparse.Namespace) -> dict[str, Path]:
     """DOI -> PDF."""
     from corpus import document_pdfs
-    from infra.doi import load_doi_overrides
+    from infra.doi import DOI_OVERRIDES_PATH_ENV, load_doi_overrides
 
-    overrides = load_doi_overrides(REPO_ROOT / "config" / "doi_overrides.yaml")
+    configured = os.getenv(DOI_OVERRIDES_PATH_ENV, "").strip()
+    overrides = load_doi_overrides(configured or REPO_ROOT / "config" / "doi_overrides.yaml")
     return document_pdfs(Path(args.source), overrides)
 
 
@@ -138,7 +140,18 @@ def score(args: argparse.Namespace) -> int:
     if not done:
         print(f"No figure is done: mark them in the Done column of {workbook}.", file=sys.stderr)
         return 2
-    scores = score_figures(done, renditions(pdfs(args), args))
+    pdf_files = pdfs(args)
+    scores = score_figures(done, renditions(pdf_files, args), pdf_files.keys())
+    notes = [f"Not scored, {doi}: {problem}" for doi, problem in scores.problems.items()]
+    for why, numbers in (
+        ("the Rendition does not have them any more", scores.not_found),
+        ("they could not be read by the OCR model", scores.failed),
+    ):
+        if numbers:
+            notes.append(f"Figures not scored, because {why}: {', '.join(map(str, numbers))}")
+    if not scores.figures:
+        print("\n".join(notes), file=sys.stderr)
+        return 2
 
     print(scores_table(scores))
     print()
@@ -146,9 +159,8 @@ def score(args: argparse.Namespace) -> int:
     print(f"Key Facts: {sum(len(figure.key_facts) for figure in scores.figures)}")
     if len(done) < len(chosen):
         print(f"{len(chosen) - len(done)} of the {len(chosen)} figures are not done.")
-    if scores.not_found:
-        numbers = ", ".join(map(str, scores.not_found))
-        print(f"Figures not scored, because the Rendition does not have them any more: {numbers}")
+    for note in notes:
+        print(note)
     if not args.held_back:
         print(f"{len(sample) - len(chosen)} held-back figures are left out (--held-back).")
     values = Path(args.out) / ("score_held_back.xlsx" if args.held_back else "score.xlsx")

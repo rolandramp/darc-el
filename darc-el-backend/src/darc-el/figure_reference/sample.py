@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from enum import Enum
 from typing import NamedTuple
 
-from corpus import figure_reading_at
+from corpus import figure_reading_at, page_starts
 from text_extraction import Figure, tagged_figures
 
 
@@ -28,6 +28,11 @@ _CAPTION = re.compile(
     r".*(?:\n(?!\s*\n|\s*<).*)*",
     re.IGNORECASE | re.MULTILINE,
 )
+# Its kind and number: "Extended", "Fig", "2" for "**Extended Data Figure 2.**".
+_KIND_AND_NUMBER = re.compile(
+    r"[\s*#]*(Supplementary|Extended)?(?: Data)? ?(Fig|Scheme)(?:ure)?[.\s]*(\w+)", re.IGNORECASE
+)
+_POINTS_ELSEWHERE = re.compile(r"\bsee caption\b|\bcont(?:inued\b|d?\.)", re.IGNORECASE)
 # A caption with one of these may belong to a figure that shows one of the four Properties.
 _SUGGESTS_PROPERTY = re.compile(
     r"overpotential|polari[sz]ation curve|\bLSV|activation energ|arrhenius|stabilit|durab"
@@ -45,21 +50,41 @@ class SampledFigure(NamedTuple):
     group: Group
     held_back: bool
 
+    @property
+    def id(self) -> str:
+        """As in the `figures_failed` of a Rendition."""
+        return Figure(self.page, self.box, 0).id
+
 
 class SampleTooSmall(ValueError):
     """The Renditions hold too few figures of a group."""
 
 
+def _text(caption: re.Match[str]) -> str:
+    return " ".join(caption[0].split())
+
+
+def _identity(caption: str) -> tuple[str, ...]:
+    match = _KIND_AND_NUMBER.match(caption)
+    return tuple((part or "").casefold() for part in match.groups()) if match else (caption,)
+
+
 def _caption(markdown: str, figure: Figure) -> str:
-    """The first caption after the figure on its page, or else the last one before it."""
-    start = markdown.rfind("\n## Page ", 0, figure.end)
-    end = markdown.find("\n## Page ", figure.end)
-    page = markdown[start : None if end < 0 else end]
-    captions = list(_CAPTION.finditer(page))
-    if not captions:
+    """The first caption after the figure on its page, or else the last one before it. One that
+    only points to another page gives the longest caption with its number."""
+    starts = [start for start, _ in page_starts(markdown)]
+    start = max(start for start in starts if start < figure.end)
+    end = min((start for start in starts if start > figure.end), default=len(markdown))
+    everywhere = list(_CAPTION.finditer(markdown))
+    on_page = [caption for caption in everywhere if start <= caption.start() < end]
+    if not on_page:
         return ""
-    after = [caption for caption in captions if caption.start() >= figure.end - start]
-    return " ".join((after[0] if after else captions[-1])[0].split())
+    after = [caption for caption in on_page if caption.start() >= figure.end]
+    caption = _text(after[0] if after else on_page[-1])
+    if _POINTS_ELSEWHERE.search(caption):
+        same = [text for text in map(_text, everywhere) if _identity(text) == _identity(caption)]
+        return max(same, key=len)
+    return caption
 
 
 def draw_sample(renditions: Mapping[str, str], seed: int) -> list[SampledFigure]:

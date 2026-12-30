@@ -6,11 +6,11 @@ import io
 import re
 import unicodedata
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from decimal import Decimal
 from typing import NamedTuple
 
-from corpus import FigureReading, FigureValue, figure_reading_at
+from corpus import FigureReading, FigureValue, figure_reading_at, figures_read
 from text_extraction import number_and_unit, tagged_figures
 from vocabulary import Property
 
@@ -50,6 +50,8 @@ class ValueVerdict(NamedTuple):
 class Scores(NamedTuple):
     figures: list[RecordedFigure]  # the scored ones
     not_found: list[int]  # figures that the Rendition does not have any more
+    failed: list[int]  # figures that the OCR model could not read
+    problems: dict[str, str]  # DOI -> why none of the Document's figures is scored
     verdicts: list[ValueVerdict]
 
 
@@ -70,18 +72,27 @@ def _same_unit(unit: str) -> str:
     return re.sub(r"/([A-Za-z]+)(\d*)", lambda m: f"{m[1]}-{m[2] or 1}", unit)
 
 
+_SINGLE_BAR = re.compile(r"(?<!\|)\|(?!\|)")  # a double one is an electrolyser: Pt/C || RuO2
+
+
 def _spellings(recorded: str) -> list[str]:
-    return [spelling for part in recorded.split("|") if (spelling := part.strip())]
+    return [spelling for part in _SINGLE_BAR.split(recorded) if (spelling := part.strip())]
 
 
-def _names(text: str, recorded: str) -> bool:
-    """Whether the text names what was recorded, on its own: NiFe is not in Ce-NiFe. When nothing
-    was recorded, the figure names nothing that could be wrong."""
+def _names(text: str, recorded: str, joined: str = "") -> bool:
+    """Whether the text names what was recorded, on its own and with none of the characters
+    `joined` next to it. When nothing was recorded, the figure names nothing that could be wrong."""
     text = _same_spelling(text).casefold()
     spellings = [re.escape(_same_spelling(s).casefold()) for s in _spellings(recorded)]
     return not spellings or any(
-        re.search(rf"(?<![\w@/+.\-]){spelling}(?![\w@/+\-(]|\.\d)", text) for spelling in spellings
+        re.search(rf"(?<![\w{joined}.]){spelling}(?![\w{joined}(]|\.\d)", text)
+        if joined
+        else re.search(rf"(?<!\w){spelling}(?!\w)", text)
+        for spelling in spellings
     )
+
+
+_JOINS_MATERIALS = r"@/+\-"  # NiFe is not in Ce-NiFe, nor Co9S8 in Co9S8@Ni(OH)2
 
 
 def _number_and_unit(value: str) -> tuple[Decimal, str] | None:
@@ -89,17 +100,19 @@ def _number_and_unit(value: str) -> tuple[Decimal, str] | None:
     if not parts:
         return None
     number, unit = parts
-    if exponent := re.match(r"[eE]([-+]?\d+)", unit):  # 1.0E-4
-        return number.scaleb(int(exponent[1])), unit[exponent.end() :].strip()
+    # 1.0E-4 or 1.0 x 10^-4
+    if exponent := re.match(r"(?:[eE]|[x\u00d7\u00b7]\s*10)([-+]?\d+)", _same_spelling(unit)):
+        return number.scaleb(int(exponent[1])), _same_spelling(unit)[exponent.end() :].strip()
     return number, unit
 
 
 def _unit_is_right(recorded: str, unit: str, stated: str) -> bool:
-    """`stated` is the label and title, which can hold the unit in brackets."""
+    """`stated` is the label and title, which can hold the unit: E (mV), E [mV] or E / mV."""
     expected = {_same_unit(spelling) for spelling in _spellings(recorded)}
     if unit or not expected:
         return _same_unit(unit) in (expected or {""})
-    return any(_same_unit(text) in expected for text in re.findall(r"\(([^()]*)\)", stated))
+    units = re.findall(r"[(\[]([^()\[\]]*)[)\]]|\s/\s([^,;()\[\]]+)", stated)
+    return any(_same_unit(text) in expected for found in units for text in found if text)
 
 
 # -- Matching ------------------------------------------------------------------------------------
@@ -118,7 +131,7 @@ def _compare(
         recorded,
         read,
         title,
-        material=_names(stated, recorded.material),
+        material=_names(stated, recorded.material, _JOINS_MATERIALS),
         quantity=_names(stated, recorded.quantity),
         unit=_unit_is_right(recorded.unit, parts[1], stated),
     )
@@ -149,16 +162,31 @@ def _judge(recorded: RecordedFigure, reading: FigureReading) -> list[ValueVerdic
     ]
 
 
-def score_figures(done: Iterable[RecordedFigure], renditions: Mapping[str, str]) -> Scores:
-    """Score these figures against the Renditions, given by DOI."""
+def score_figures(
+    done: Iterable[RecordedFigure], renditions: Mapping[str, str], pdfs: Collection[str]
+) -> Scores:
+    """Score these figures against the Renditions, given by DOI. `pdfs` are the DOIs with a PDF."""
+    readings = {doi: figures_read(markdown) for doi, markdown in renditions.items()}
     ends = {
         (doi, figure.page, figure.box): figure.end
         for doi, markdown in renditions.items()
         for figure in tagged_figures(markdown)
     }
-    scores = Scores([], [], [])
+    scores = Scores([], [], [], {}, [])
     for recorded in done:
         figure = recorded.figure
+        if not (read := readings.get(figure.doi)):
+            scores.problems[figure.doi] = (
+                "no PDF"
+                if figure.doi not in pdfs
+                else "no Rendition"
+                if figure.doi not in renditions
+                else "figures not read"
+            )
+            continue
+        if figure.id in read.failed:
+            scores.failed.append(figure.number)
+            continue
         end = ends.get((figure.doi, figure.page, figure.box))
         if end is None:
             scores.not_found.append(figure.number)

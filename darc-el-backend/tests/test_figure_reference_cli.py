@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
+from unittest.mock import patch
 
 from openpyxl import load_workbook
 from PIL import Image
@@ -17,7 +18,7 @@ from tests.test_markdown_extraction_service import build_pdf
 STEM = "10.1002_adfm.202107862"
 KEPT_CAPTION = "Fig. 1 | Raman spectra."
 PROPERTY_CAPTION = "**Figure 2.** Overpotential at 10 mA cm-2\nof all samples."
-OTHER_CAPTION = "Scheme 3. The synthesis."
+OTHER_CAPTION = "Scheme 3. The\x07 synthesis."
 BLOCK = "\n\n<figure-values>\nChart title: Secret title\n- Secret label: 31 mV\n</figure-values>"
 
 
@@ -128,10 +129,43 @@ class SampleTest(CliFixture):
         value = [cell.value for cell in header].index("Value")
         self.assertEqual({row[value].number_format for row in rows}, {"@"})
 
+    def test_a_caption_that_is_elsewhere_is_found_by_its_number(self):
+        """Such as "See caption on next page": the group depends on the caption too."""
+        for pointer in ("FIGURE 2 (See caption on next page.)", "Figure 2. Cont."):
+            with self.subTest(pointer):
+                pages = rendition().replace(PROPERTY_CAPTION, pointer)
+                self.write_rendition(
+                    f"{pages}\n\n## Page 4\n\nFig. 1 | {'Longer. ' * 20}\n\n{PROPERTY_CAPTION}\n"
+                )
+                self.workbook.unlink(missing_ok=True)
+
+                code, _, _ = self.run_cli("sample")
+
+                self.assertEqual(code, 0)
+                captions = {row["Caption"] for row in self.rows("Sample") if row["Page"] == 2}
+                self.assertEqual(
+                    captions, {"**Figure 2.** Overpotential at 10 mA cm-2 of all samples."}
+                )
+
+    def test_the_configured_doi_overrides_are_used(self):
+        overrides = self.root / "overrides.yaml"
+        overrides.write_text(f"overrides:\n  {STEM}: 10.1000/other\n", encoding="utf-8")
+        with patch.dict("os.environ", {"DOI_OVERRIDES_PATH": str(overrides)}):
+            self.run_cli("sample")
+        self.assertEqual({row["DOI"] for row in self.rows("Sample")}, {"10.1000/other"})
+
     def test_excel_refuses_anything_but_the_choices(self):
         self.run_cli("sample")
         lists = load_workbook(self.workbook)["Figures"].data_validations.dataValidation
-        self.assertEqual([item.showErrorMessage for item in lists], [True] * 3)
+        self.assertTrue(all(item.showErrorMessage for item in lists))
+        self.assertEqual(
+            {str(item.sqref).split(":")[0]: item.formula1 for item in lists},
+            {
+                "F2": '"x"',
+                "G2": '"printed,estimated"',
+                "L2": '"overpotential,activation_energy,stability,economic_viability"',
+            },
+        )
 
     def test_the_visible_sheets_do_not_tell_what_the_model_read(self):
         _, output, _ = self.run_cli("sample")
@@ -205,14 +239,22 @@ class ImagesTest(CliFixture):
         self.assertEqual(code, 0)
         self.assertEqual(first.read_bytes(), before)
 
-    def test_a_damaged_pdf_is_named(self):
+    def test_a_damaged_pdf_is_named_and_the_others_still_work(self):
+        self.write_rendition(rendition(), "10.1039_other")
+        (self.source / "10.1039_other.pdf").write_bytes(build_pdf(["one", "two", "three"]))
         self.run_cli("sample")
+        for image in (self.out / "images").iterdir():
+            image.unlink()
         (self.source / f"{STEM}.pdf").write_bytes(b"%PDF-1.4 cut off")
 
         code, _, error = self.run_cli("images")
 
         self.assertEqual(code, 1)
-        self.assertIn("10.1002/adfm.202107862", error)
+        self.assertIn(f"10.1002/adfm.202107862: {STEM}.pdf could not be read", error)
+        others = [r["Figure"] for r in self.rows("Sample") if r["DOI"] == "10.1039/other"]
+        written = [int(image.stem) for image in (self.out / "images").iterdir()]
+        self.assertEqual(sorted(written), sorted(others))
+        self.assertTrue(others)
 
     def test_a_missing_pdf_is_named(self):
         self.run_cli("sample")
@@ -221,7 +263,7 @@ class ImagesTest(CliFixture):
         code, _, error = self.run_cli("images")
 
         self.assertEqual(code, 1)
-        self.assertIn("10.1002/adfm.202107862", error)
+        self.assertIn("10.1002/adfm.202107862: no PDF", error)
 
 
 class ScoreFixture(CliFixture):
@@ -259,7 +301,7 @@ class ScoreFixture(CliFixture):
         workbook.save(self.workbook)
         workbook.close()
 
-    def read_as(self, blocks, without=()):
+    def read_as(self, blocks, without=(), frontmatter="figures_read: 100"):
         """Make the Rendition hold these lines for the sampled figures, and no other values."""
         pages = {1: [], 2: [], 3: []}
         for row in self.sample:
@@ -271,7 +313,8 @@ class ScoreFixture(CliFixture):
                 text += f"\n\n<figure-values>\n{block}\n</figure-values>"
             pages[row["Page"]].append(text)
         self.write_rendition(
-            "\n\n".join(f"## Page {n}\n\n" + "\n\n".join(t) for n, t in pages.items())
+            f"---\n{frontmatter}\n---\n\n"
+            + "\n\n".join(f"## Page {n}\n\n" + "\n\n".join(t) for n, t in pages.items())
         )
 
     def score(self, *args):
@@ -319,11 +362,26 @@ class VerdictTest(ScoreFixture):
         block = "Chart title: Overpotential of different catalysts\n- Ni(OH)2: 222.7 mV"
         self.assert_parts(self.one([NICKEL], block), ["yes"] * 4)
 
-    def test_the_label_can_state_the_unit_in_brackets(self):
-        self.assert_parts(
-            self.one([NICKEL], "- Overpotential (mV), Ni(OH)₂: 222.7"),
-            ["yes"] * 4,
-        )
+    def test_the_label_can_state_the_unit(self):
+        for axis in (
+            "Overpotential (mV)",
+            "Overpotential(mV)",
+            "Overpotential [mV]",
+            "Overpotential / mV",
+        ):
+            with self.subTest(axis):
+                self.assert_parts(self.one([NICKEL], f"- {axis}, Ni(OH)₂: 222.7"), ["yes"] * 4)
+
+    def test_a_name_with_a_slash_does_not_state_a_unit(self):
+        row = {"Material": "Pt/C", "Value": "31", "Unit": "C"}
+        self.assert_parts(self.one([row], "- Pt/C: 31"), ["yes", "yes", "no", "no"])
+
+    def test_a_double_bar_is_part_of_a_material(self):
+        row = {"Material": "Pt/C || RuO2 | Pt/C//RuO2", "Value": "31"}
+        for read, right in (("Pt/C||RuO2", "no"), ("Pt/C || RuO2", "yes"), ("Pt/C", "no")):
+            with self.subTest(read):
+                [verdict] = self.one([row], f"- {read}: 31")
+                self.assertEqual(verdict["Material right"], right)
 
     def test_a_unit_can_be_written_in_other_ways(self):
         for recorded, read in (("mV/dec", "mV dec⁻¹"), ("mA/cm2", "mA cm⁻²"), ("m²/g", "m2 g-1")):
@@ -368,6 +426,9 @@ class VerdictTest(ScoreFixture):
             ("0,054", "0.054"),
             ("−31", "-31"),
             ("0.0001", "1.0E-4"),
+            ("3.5e-4", "3.5×10⁻⁴"),
+            ("3.5e-4", "3.5 x 10^-4"),
+            ("3500", "3.5·10^3"),
         ):
             with self.subTest(recorded):
                 row = {"Material": "Pt", "Value": recorded}
@@ -488,10 +549,51 @@ class ReportTest(ScoreFixture):
 
     def test_an_added_row_belongs_to_the_figure_above(self):
         first = self.numbers("kept values")[0]
-        self.fill({first: [{"Value": "1"}, {"Figure": None, "Value": "2"}]})
+        self.fill(
+            {
+                first: [
+                    {"Material": "Ir", "Value": "1"},
+                    {"Figure": None, "Material": "Pt", "Value": "2"},
+                ]
+            }
+        )
         self.read_as({first: "- Pt: 2"})
 
         self.assertEqual(self.table(self.score())["All"]["Found"], "1")
+
+    def test_figures_whose_reading_failed_are_named_and_not_scored(self):
+        first, second, _ = self.record()
+        box = {row["Figure"]: row["Box"] for row in self.sample}[second]
+        self.read_as(
+            {first: "- Pt: 31"}, frontmatter=f'figures_read: 99\nfigures_failed: ["1:{box}"]'
+        )
+        output = self.score()
+
+        self.assertEqual(self.table(output)["All"]["Figures"], "2")
+        self.assertRegex(output, rf"could not be read.*: {second}\b")
+
+    def test_nothing_is_written_when_no_figure_can_be_scored(self):
+        self.record()
+        pdf = self.source / f"{STEM}.pdf"
+        figures = self.extracted / "ocr" / "figures" / f"{STEM}.md"
+        for name, spoil in (
+            ("figures not read", lambda: self.read_as({}, frontmatter="page_count: 3")),
+            ("no Rendition", figures.unlink),
+            ("no PDF", pdf.unlink),
+        ):
+            with self.subTest(name):
+                spoil()
+                code, _, error = self.run_cli("score")
+                self.assertEqual(code, 2)
+                self.assertIn(f"10.1002/adfm.202107862: {name}", error)
+                self.assertEqual(self.verdicts(), [])
+
+    def test_a_value_must_say_what_it_belongs_to(self):
+        self.fill({self.numbers("kept values")[0]: [{"Value": "5"}]})
+        code, _, error = self.run_cli("score")
+
+        self.assertEqual(code, 2)
+        self.assertIn("Material or Quantity", error)
 
     def test_without_a_workbook_the_first_step_is_named(self):
         self.workbook.unlink()
@@ -525,12 +627,13 @@ class ReportTest(ScoreFixture):
 
     def test_mistakes_of_a_figure_that_is_not_done_can_wait(self):
         first, second = self.numbers("kept values")[:2]
-        self.fill({first: [{"Value": "1"}], second: [{"Material": "unfinished"}]})
+        self.fill({first: [{"Material": "Pt", "Value": "1"}], second: [{"Material": "unfinished"}]})
         workbook = load_workbook(self.workbook)
         for row in workbook["Figures"].iter_rows(min_row=2):
             if row[0].value == second:
                 row[5].value = None
         workbook.save(self.workbook)
+        self.read_as({})
 
         self.assertEqual(self.table(self.score())["All"]["Recorded"], "1")
 
@@ -575,8 +678,8 @@ class ReportTest(ScoreFixture):
         self.fill(
             {
                 first: [
-                    {"Value": "1,200", **fact},
-                    {"Value": "31 mV", **fact},
+                    {"Material": "Pt", "Value": "1,200", **fact},
+                    {"Material": "Pt", "Value": "31 mV", **fact},
                     {"Value": "5", "Kind": "guess", "Property": "colour", **fact},
                     {"Value": "5", "Kind": "estimated", **fact},
                     {"Material": "Pt"},

@@ -50,11 +50,11 @@ Kind: "{PRINTED}" (or empty) for a number written in the figure as a value. The 
 say what it is the value of: "T = 125 \u00b0C" counts, "1.0 M KOH" alone does not. Axis ticks and scale bars never do.
 Kind: "{ESTIMATED}" for a value you read off a curve or an axis. Only for the four Properties; Property is then required.
 Material: the sample or series the value belongs to. Empty when the figure names none.
-Quantity: what is measured, in the figure's words, such as Overpotential or Tafel slope. Empty when the figure does not say.
+Quantity: what is measured, in the figure's words, such as Overpotential or Tafel slope. Empty when the figure does not say. A printed value has at least one of Material and Quantity.
 Value: only the number, without thousands separators: 1200, not 1,200. A decimal comma is fine: 222,7.
 Unit: as in the figure, also when only the axis shows it. Empty when there is none.
 Property: only when the value is about one of the four Properties.
-Material, Quantity and Unit may give other spellings after a |, such as: Overpotential | \u03b7
+Material, Quantity and Unit may give other spellings after a |, such as: Overpotential | \u03b7. A double bar, as in Pt/C || RuO2, stays part of the name.
 Key Fact: what the figure shows about one of the four Properties, in a short sentence. One per row, at most {MAX_KEY_FACTS} per figure."""
 
 
@@ -228,6 +228,8 @@ def _read_value(
             mistake(f'Property is "{row["Property"]}", not one of the four')
     elif kind == ESTIMATED:
         mistake("an estimated value needs a Property")
+    if kind == PRINTED and not (row["Material"] or row["Quantity"]):
+        mistake("a printed value needs a Material or Quantity, or it is no value of the figure")
     try:
         number = _number(row["Value"])
     except ValueError:
