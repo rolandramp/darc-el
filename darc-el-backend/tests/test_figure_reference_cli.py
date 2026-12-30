@@ -390,7 +390,12 @@ class VerdictTest(ScoreFixture):
 
     def test_a_double_bar_is_part_of_a_material(self):
         row = {"Material": "Pt/C || RuO2 | Pt/C//RuO2", "Value": "31"}
-        for read, right in (("Pt/C||RuO2", "yes"), ("Pt/C || RuO2", "yes"), ("Pt/C", "no")):
+        for read, right in (
+            ("Pt/C||RuO2", "yes"),
+            ("Pt/C ∥ RuO2", "yes"),
+            ("Pt/C || RuO2", "yes"),
+            ("Pt/C", "no"),
+        ):
             with self.subTest(read):
                 [verdict] = self.one([row], f"- {read}: 31")
                 self.assertEqual(verdict["Material right"], right)
@@ -443,6 +448,9 @@ class VerdictTest(ScoreFixture):
             ("3500", "3.5·10^3"),
             ("3500", "3.5 × 10³"),
             ("3.5e-4", "3.5 x 10-4"),
+            ("3.5e-4", "3.5×10$^{-4}$"),
+            ("3.5e-4", "3.5 × $10^{-4}$"),
+            ("3.5e-4", "3.5·10^{-4}"),
         ):
             with self.subTest(recorded):
                 row = {"Material": "Pt", "Value": recorded}

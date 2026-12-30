@@ -98,8 +98,8 @@ _JOINS_MATERIALS = r"@/+|\-"  # NiFe is not in Ce-NiFe, nor Co9S8 in Co9S8@Ni(OH
 
 # 1.0E-4, 1.0 x 10^-4, 1.0 x 10\u207b\u2074 or 1.0 x 10-4, but not the product 3 x 100.
 _POWER_OF_TEN = re.compile(
-    r"(?:[eE]|[x\u00d7\u00b7]\s*10(?=[\^\-\u2070\u00b9\u00b2\u00b3\u2074-\u207b])\^?\{?)"
-    r"(?P<power>[-+\u207a\u207b]?[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079]+)\}?"
+    r"(?:[eE]|[x\u00d7\u00b7]\s*10(?=[\^\-\u2070\u00b9\u00b2\u00b3\u2074-\u207b])\^?)"
+    r"(?P<power>[-+\u207a\u207b]?[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079]+)"
 )
 
 
@@ -108,6 +108,7 @@ def _number_and_unit(value: str) -> tuple[Decimal, str] | None:
     if not parts:
         return None
     number, unit = parts
+    unit = re.sub("[${}]", "", unit)
     if exponent := _POWER_OF_TEN.match(unit):
         digits = unicodedata.normalize("NFKC", exponent["power"]).replace("\u2212", "-")
         return number.scaleb(int(digits)), unit[exponent.end() :].strip()
