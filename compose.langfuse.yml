@@ -6,7 +6,7 @@
 #
 # Based on the upstream file
 # https://raw.githubusercontent.com/langfuse/langfuse/main/docker-compose.yml
-# (checked 2026-12-19), with these changes:
+# (checked 2026-12-30), with these changes:
 #   - no langfuse-ai-gateway;
 #   - the data stores are named langfuse-postgres/-clickhouse/-redis/-minio, so
 #     they cannot clash with other services in this project;
@@ -112,7 +112,7 @@ services:
 
   langfuse-clickhouse:
     profiles: [langfuse]
-    image: docker.io/clickhouse/clickhouse-server:26.3.62.3
+    image: docker.io/clickhouse/clickhouse-server:26.3.87.14
     container_name: darc-el-langfuse-clickhouse
     restart: always
     user: "101:101"
