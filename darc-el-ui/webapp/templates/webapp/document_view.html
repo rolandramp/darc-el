@@ -15,15 +15,77 @@
     {# In the frame, Chrome and Edge leave out the thumbnails and fit the page to the width. #}
     <iframe src="{{ pdf_url }}#{% if page %}page={{ page }}&amp;{% endif %}navpanes=0&amp;view=FitH" title="PDF of {{ doi }}"></iframe>
     <section class="card">
-        <div class="title-row">
-            <span>Ground Truth</span>
-            <span class="pill">GET /ground-truth/…</span>
+        <div class="document-switch needs-script" role="group" aria-label="Beside the PDF">
+            <button type="button" aria-pressed="true" aria-controls="ground_truth">Ground Truth</button>
+            {% for key, label in renditions %}
+            <button type="button" aria-pressed="false" aria-controls="{{ key }}">{{ label }}</button>
+            {% endfor %}
         </div>
-        <div class="document-values" data-card="{% url 'ground_truth_values' doi %}" aria-busy="true">
+        <noscript>
+            <div class="title-row">
+                <span>Ground Truth</span>
+                <span class="pill">GET /ground-truth/…</span>
+            </div>
+        </noscript>
+        <div class="document-values" id="ground_truth" data-card="{% url 'ground_truth_values' doi %}" aria-busy="true">
             <p class="needs-script">Loading…</p>
             <noscript><p class="note">The values are loaded with JavaScript, which is turned off.</p></noscript>
+        </div>
+        {# One scrolling box for the three texts. #}
+        <div class="document-texts"{% if page %} data-start-page="{{ page }}"{% endif %} hidden>
+            {% for key, label in renditions %}
+            <div id="{{ key }}" data-text="{% url 'document_text' key doi %}" hidden></div>
+            {% endfor %}
         </div>
     </section>
 </div>
 {% include "webapp/_load_cards.html" %}
+<script>
+    // The switch in the panel. A text is large, so it is loaded only when it is picked.
+    (() => {
+        const buttons = document.querySelectorAll(".document-switch button");
+        const values = document.getElementById("ground_truth");
+        const box = document.querySelector(".document-texts");
+        const texts = box.querySelectorAll("[data-text]");
+
+        // The texts share one box, so the reader's place in each is kept here once it has loaded.
+        const places = new Map();
+        let shown;
+
+        // Scrolls the box, not the window: to the reader's place in this text or, the first time, to
+        // the page in the address, else to the top.
+        const goToPlace = (text) => {
+            const heading = text.querySelector(`[data-page="${box.dataset.startPage}"]`);
+            const start = heading ? heading.getBoundingClientRect().top - text.getBoundingClientRect().top : 0;
+            box.scrollTop = places.get(text) ?? start;
+        };
+
+        const load = async (text) => {
+            text.setAttribute("aria-busy", "true");
+            text.innerHTML = "<p>Loading…</p>";
+            await loadPart(text, text.dataset.text, (message, reason) => {
+                message.textContent = `The text could not be loaded: ${reason}`;
+                text.replaceChildren(message);
+            });
+            if (text === shown) goToPlace(text);
+        };
+
+        const show = (id) => {
+            // Before anything gets shorter: the styles then keep a narrow window from jumping.
+            if (id !== values.id) box.parentElement.classList.add("text-picked");
+            if (shown?.querySelector("pre")) places.set(shown, box.scrollTop);
+            buttons.forEach((button) => button.setAttribute("aria-pressed", button.getAttribute("aria-controls") === id));
+            texts.forEach((text) => { text.hidden = text.id !== id; });
+            const picked = [...texts].find((text) => text.id === id);
+            values.hidden = Boolean(picked);
+            box.hidden = !picked;
+            shown = picked;
+            if (!picked) return;
+            goToPlace(picked);
+            if (!picked.hasAttribute("aria-busy") && !picked.querySelector("pre")) load(picked);
+        };
+
+        buttons.forEach((button) => button.addEventListener("click", () => show(button.getAttribute("aria-controls"))));
+    })();
+</script>
 {% endblock %}

@@ -1,0 +1,11 @@
+{# One Markdown Rendition as stored, its NULs made visible, or why there is none; loaded by the page's script. #}
+{% if error %}
+<p class="error">{{ error }}</p>
+{% elif not parts %}
+<p>No {{ label }} Rendition for this Document</p>
+{% else %}
+{# The script scrolls to a page by the mark around its heading, which adds nothing to the text. #}
+{# HTML drops a line break right after <pre>: this one, so that the text keeps its own. #}
+<pre class="markdown-source">
+{% for part in parts %}{% if part.page %}<span data-page="{{ part.page }}">{{ part.text }}</span>{% else %}{{ part.text }}{% endif %}{% endfor %}</pre>
+{% endif %}

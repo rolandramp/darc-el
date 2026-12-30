@@ -111,7 +111,7 @@ p {
 /* What only makes sense while a script works on it, such as "Loading…". */
 @media (scripting: none) {
     .needs-script {
-        display: none;
+        display: none !important; /* wins over the display rules below, as for [hidden] */
     }
 }
 
@@ -598,7 +598,7 @@ a.status-badge {
     resize: vertical;
 }
 
-/* One Document's PDF beside its Ground Truth. */
+/* One Document's PDF beside its Ground Truth or one of its Renditions. */
 .document-view {
     display: grid;
     gap: 1rem;
@@ -617,6 +617,47 @@ a.status-badge {
 
 .page-fit h1 {
     overflow-wrap: anywhere;
+}
+
+/* What the panel beside the PDF shows. */
+.document-switch {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.3rem;
+    margin-bottom: 0.8rem;
+}
+
+.document-switch button {
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    padding: 0.25rem 0.65rem;
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    font-size: 0.88rem;
+    cursor: pointer;
+}
+
+.document-switch button:hover {
+    background: #f8fbfa;
+}
+
+.document-switch button[aria-pressed="true"] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #fff;
+}
+
+.document-texts {
+    box-sizing: border-box;
+    max-height: 85vh; /* as high as the PDF */
+    overflow-y: auto;
+}
+
+/* Below the PDF, a card that got shorter with a switch would make the page too short for where the
+   reader is, and the window would jump. So from the first text on it fills the window. */
+.document-view .text-picked {
+    min-height: 100vh; /* side by side, the card's own min-height below wins */
 }
 
 /* The DOI and the links share a line where they fit, which leaves more height for the PDF. */
@@ -685,6 +726,12 @@ a.status-badge {
 
     .document-values .table-wrap {
         overflow-y: auto;
+    }
+
+    .document-texts {
+        max-height: none; /* the card's height is the limit */
+        width: 40vw; /* the card's whole 40%, however short the lines are */
+        max-width: 100%;
     }
 
     .document-values th {

@@ -51,7 +51,7 @@ docker compose up -d --build --force-recreate darc-el-ui
 - Monitor page: `/monitor` (health of every compose service, from the backend, plus the Provider Status of the Model Registry; the page opens at once and loads the two cards from `/monitor/services/` and `/monitor/models/`)
 - Models page: `/models` (add, edit and remove Providers, store their API keys, register models from what each endpoint lists or by name, edit each model's role and Model Parameters (a chat model's `temperature`, `top_p` and `reasoning_effort` can be "not sent", saved as `null`), and choose the default chat, embedding and OCR models; saved by the backend and live at once)
 - Prompts page: `/prompts` (the Prompt Sets, with one page per Property at `/prompts/<property>/` to edit, restore, download, upload (YAML, with an optional note) and try them; the whole prompt history as a zip, downloaded and uploaded here: after an upload a table shows per Property the versions added, how many were skipped and the latest, and a refused zip lists every problem)
-- Document page: `/document`, with one page per Document at `/document/view/<doi>/` (its PDF beside its Ground Truth)
+- Document page: `/document`, with one page per Document at `/document/view/<doi>/` (its PDF beside its Ground Truth or one of its Renditions)
 - Analysis page: `/analysis` (Property Analysis), with one page per run at `/analysis/runs/<id>/`
 
 The UI includes a top menu with `Monitor`, `Document`, `Analysis`, `Prompts` and `Models` items.
@@ -106,22 +106,34 @@ embedding server or Neo4j they need is not up.
 `/document/view/<doi>/` shows a Document's PDF, in the browser's own viewer, beside the Ground Truth stored for it, to
 check one against the other. It is read only: correct a wrong value in the file and import that again with **Replace
 conflicting Documents**. `?page=N` opens the PDF at page N of the file, which need not be the page number printed on it;
-anything but a positive whole number is ignored. **Open PDF alone** opens only the PDF. The page uses the whole
+anything but a positive whole number is ignored. A Rendition's text starts at its `## Page N` heading too, the first
+time it is shown, or at the top when it has none. **Open PDF alone** opens only the PDF. The page uses the whole
 window: the values take only the width they need, at most 40%, and the PDF gets the rest. In Chrome and Edge the PDF
 opens without its thumbnails and as wide as its frame; the viewer's own buttons change both. On a narrow window the
 values are below the PDF.
+
+The buttons above the values switch the panel between the **Ground Truth**, with which the page always opens, and the raw
+text of one Markdown Rendition: **pypdf**, **OCR** or **OCR with figures**. A text shows as Text Extraction stored it,
+frontmatter included; its formulas stay LaTeX and its tables HTML. Only a NUL character, which a browser would drop,
+shows as "␀": the PDF's text layer gave a NUL there, sometimes for a lost sign such as a minus. The text takes the full
+40% and scrolls in its own box, on a narrow window too, while the PDF stays in view and is not loaded again. A text is
+loaded when it is first picked, and keeps its place when you switch away and back. The panel says when the Document
+lacks a Rendition; after an error, pick the Rendition again to try again. The choice is not in the address. Without
+JavaScript there are no buttons.
 
 The values are one row per material, in stored order, under the import file's name and date and the number of materials.
 **not assessed** in a column heading means that nobody looked for that Property in this Document, and its cells are
 empty; `-` means that the Document does not report the value. An entry that is **not a number** shows its original
 text, and a material without a name shows "(no name)".
 
-The page itself asks the backend for nothing. It loads two parts, and each says what is missing without stopping the other:
+The page itself asks the backend for nothing. It loads its parts by themselves, and each says what is missing without stopping the others:
 
 - `/document/pdf/<doi>` passes the PDF on from `GET /documents/{doi}/pdf`, since the browser cannot reach the backend's
   compose host name. Only the UI's own pages may frame it. An error is plain text with the backend's status code, or 502
   when the backend cannot be reached.
 - `/document/ground-truth/values/<doi>` gives the values from `GET /ground-truth/{doi}`, loaded with JavaScript.
+- `/document/text/<rendition>/<doi>` gives one text from `GET /documents/{doi}/renditions/{rendition}`, escaped and
+  with each NUL as "␀", loaded with JavaScript. `<rendition>` is `pypdf`, `ocr` or `ocr_figures`; any other is a 404.
 
 ## Analysis Page
 
@@ -210,7 +222,7 @@ The tests replace the backend with a fake, so no backend needs to run.
 
 They do not run the pages' JavaScript. The paging and Columns menus of the Analysis and document pages, the
 Analysis page's start form at phone width, the cards that a page loads after it has opened, and the page with a PDF beside
-its Ground Truth have browser tests in `browser_tests/`; run them
+its Ground Truth or a Rendition have browser tests in `browser_tests/`; run them
 from the repository root after changing those tables, that form, those cards, that page or their scripts:
 
 ```bash

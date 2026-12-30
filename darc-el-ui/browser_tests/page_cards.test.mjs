@@ -24,6 +24,14 @@ const block = (pattern) => async (page) => {
     await page.send("Network.enable");
     await page.send("Network.setBlockedURLs", { urls: [pattern] });
 };
+/** Answer everything the page's scripts load with this status, and note in `loads` how they asked. */
+const answerWith = (status) => (page) => page.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `window.loads = [];
+        window.fetch = async (url, options) => {
+            loads.push([url, options.cache]);
+            return new Response("<b>the UI's own page</b>", { status: ${status} });
+        };`,
+});
 const cardText = (page, url) =>
     page.run((path) => document.querySelector(`[data-card="${path}"]`).innerText, url);
 
@@ -40,6 +48,28 @@ describe("Monitor page cards", { concurrency: 1 }, () => {
             assert.match(services, /Could not load this/);
             assert.match(await cardText(page, "/monitor/models/"), /ministral/);
         }, block("*/monitor/services/")));
+});
+
+describe("A card that the UI answers with an error", { concurrency: 1 }, () => {
+    for (const [path, urls] of [
+        ["/", ["/numbers/"]],
+        ["/monitor/", ["/monitor/services/", "/monitor/models/"]],
+        ["/document/view/10.1/a/", ["/document/ground-truth/values/10.1/a"]],
+    ]) {
+        it(`says so under what it already showed, on ${path}`, () => onPage(path, async (page) => {
+            assert.deepEqual(await page.run(() => loads), urls.map((url) => [url, "no-store"]));
+            for (const url of urls) {
+                const { shown, last, error } = await page.run((address) => {
+                    const { innerText, lastElementChild } = document.querySelector(`[data-card="${address}"]`);
+                    return { shown: innerText, last: lastElementChild.innerText, error: lastElementChild.className };
+                }, url);
+                assert.equal(last, "Could not load this: the UI returned 500. Reload the page to try again.");
+                assert.equal(error, "error");
+                assert.notEqual(shown, last, "what the card showed before is still there");
+                assert.doesNotMatch(shown, /the UI's own page/);
+            }
+        }, answerWith(500)));
+    }
 });
 
 describe("Entry page numbers", { concurrency: 1 }, () => {

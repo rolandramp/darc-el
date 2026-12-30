@@ -13,6 +13,7 @@ from webapp.analysis_views import (
 from webapp.document_views import (
     document_page,
     document_pdf,
+    document_text,
     document_view_page,
     ground_truth_file,
     ground_truth_values,
@@ -49,6 +50,7 @@ urlpatterns = [
     ),
     path("document/view/<path:doi>/", document_view_page, name="document_view"),
     path("document/pdf/<path:doi>", document_pdf, name="document_pdf"),
+    path("document/text/<str:rendition>/<path:doi>", document_text, name="document_text"),
     path("document/rendition/<str:rendition>/<path:doi>/", rendition_page, name="rendition"),
     path("analysis/", analysis_page, name="analysis"),
     path("analysis/benchmark.csv", benchmark_csv, name="benchmark_csv"),

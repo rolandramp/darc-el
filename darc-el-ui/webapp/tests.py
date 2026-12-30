@@ -2,8 +2,10 @@ import json
 import re
 import tempfile
 import threading
+from html import unescape
 from pathlib import Path
 from unittest.mock import patch
+from urllib.parse import quote
 
 import httpx
 from django.conf import settings
@@ -2072,6 +2074,91 @@ class GroundTruthValuesTest(SimpleTestCase):
         html = self.values(refuse)
         self.assertIn('class="error"', html)
         self.assertIn("connection refused", html)
+
+
+class DocumentTextTest(SimpleTestCase):
+    """The part with one Rendition's text, which the page's script loads when it is picked."""
+
+    def text(self, handler, rendition="ocr", doi=DOI_A):
+        self.asked = []
+
+        def answer(request):
+            self.asked.append(request.url.raw_path.decode())
+            return handler(request)
+
+        with fake_backend(answer):
+            return self.client.get(f"/document/text/{rendition}/{quote(doi)}")
+
+    def test_the_stored_text_with_its_frontmatter_and_its_html_as_text(self):
+        stored = '---\nmethod: "ocr"\n---\n\n## Page 1\n<table><td>\u03b7 & $x$</table>\n<img src="a.png">\n'
+        response = self.text(lambda request: httpx.Response(200, text=stored))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.asked, [f"/documents/{DOI_A}/renditions/ocr"])
+        html = response.content.decode()
+        self.assertNotIn("<table", html)
+        self.assertNotIn("<img", html)
+        self.assertIn(stored, unescape(strip_tags(html)))
+
+    def test_a_nul_shows_as_a_visible_mark_and_the_rest_stays_as_stored(self):
+        stored = "reached \0 167 \ufffd\t\x1f V\0\0\n"
+        html = self.text(lambda request: httpx.Response(200, text=stored)).content.decode()
+        self.assertIn("reached \u2400 167 \ufffd\t\x1f V\u2400\u2400\n</pre>", html)
+
+    def test_marks_where_each_page_starts_and_nothing_that_only_looks_like_it(self):
+        stored = (
+            "## Page 1\nsee ## Page 7\n## Page 5 of the supplement\n### Page 6\n"
+            "## Page 5  \r\n\r\nfive\n## Page 012"
+        )
+        html = self.text(lambda request: httpx.Response(200, text=stored)).content.decode()
+        marks = re.findall(r'<span data-page="([^"]*)">(.*?)</span>', html, re.DOTALL)
+        self.assertEqual(
+            marks,
+            [("1", "## Page 1"), ("5", "## Page 5"), ("12", "## Page 012")],
+        )
+        self.assertIn(
+            f'<pre class="markdown-source">\n{stored}</pre>', re.sub("</?span[^>]*>", "", html)
+        )
+
+    def test_an_unknown_rendition_is_a_404_that_the_backend_is_not_asked_for(self):
+        response = self.text(lambda request: httpx.Response(200, text="x"), rendition="docx")
+        self.assertEqual((response.status_code, self.asked), (404, []))
+
+    def test_a_missing_rendition_is_named_and_is_no_error(self):
+        response = self.text(
+            lambda request: httpx.Response(404, json={"detail": "none for it"}), "ocr_figures"
+        )
+        self.assertEqual(response.status_code, 200)
+        html = response.content.decode()
+        self.assertIn("No OCR with figures Rendition for this Document", html)
+        self.assertNotIn('class="error"', html)
+        self.assertNotIn("<pre", html)
+
+    def test_a_failure_shows_the_backends_own_reason_and_no_text(self):
+        for status in (500, 503):
+            with self.subTest(status):
+                response = self.text(
+                    lambda request, status=status: httpx.Response(
+                        status, json={"detail": "cannot read <file>"}
+                    )
+                )
+                self.assertEqual(response.status_code, 200)
+                html = response.content.decode()
+                self.assertIn('class="error"', html)
+                self.assertIn("cannot read &lt;file&gt;", html)
+                self.assertNotIn("Prompt Sets", html)
+                self.assertNotIn("<pre", html)
+
+    def test_an_unreachable_backend_is_an_error(self):
+        def refuse(request):
+            raise httpx.ConnectError("connection refused")
+
+        html = self.text(refuse).content.decode()
+        self.assertIn('class="error"', html)
+        self.assertIn("connection refused", html)
+
+    def test_a_doi_cannot_lead_to_another_backend_route(self):
+        self.text(lambda request: httpx.Response(200, text="x"), doi="10.1/../a?b#c")
+        self.assertEqual(self.asked, ["/documents/10.1/%2E%2E/a%3Fb%23c/renditions/ocr"])
 
 
 class StylesheetTest(SimpleTestCase):
