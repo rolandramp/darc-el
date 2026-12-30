@@ -1,4 +1,4 @@
-FROM python:3.14.10-slim
+FROM python:3.15.3-slim
 
 # Keep the base image's Debian packages patched with the latest security updates.
 ARG DEBIAN_FRONTEND=noninteractive

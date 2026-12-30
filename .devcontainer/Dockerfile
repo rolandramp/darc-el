@@ -2,7 +2,7 @@
 # darc-el-backend/Dockerfile and darc-el-ui/Dockerfile (same Python version).
 FROM ghcr.io/astral-sh/uv:0.11.6 AS uv
 
-FROM mcr.microsoft.com/devcontainers/python:3.14-bookworm
+FROM mcr.microsoft.com/devcontainers/python:3.15-bookworm
 
 COPY --from=uv /uv /uvx /usr/local/bin/
 
