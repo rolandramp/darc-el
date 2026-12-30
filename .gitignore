@@ -20,3 +20,5 @@ config/.llm_secrets.yaml.tmp
 config/.llm_models.yaml.tmp
 darc-el-backend/uv.lock
 darc-el-ui/uv.lock
+# Django's development server creates it empty; the UI stores nothing.
+darc-el-ui/db.sqlite3

@@ -1459,6 +1459,20 @@ empty database on first use, but there is no Ground Truth until you import a fil
 `./config` are still the repo's folders, so Document uploads and Model Registry saves there change
 the live install too. `make test-stack-down` removes it.
 
+**Checking a UI change with the real Documents.** In a git worktree the test stack has no Renditions
+(`extracted/` is gitignored). Run the UI alone on a free port instead, against the running live backend, from
+the checkout's `darc-el-ui`:
+
+```bash
+uv run python manage.py runserver 127.0.0.1:18091 --noreload   # BACKEND_BASE_URL defaults to http://localhost:8000
+```
+
+- This is the live install: open pages only. Uploads, deletes, imports, saves and starting an operation change it.
+- The live backend can be older than the checkout. If a route is missing there, or to see an error, set
+  `BACKEND_BASE_URL` to a fake backend, as `darc-el-ui/browser_tests/harness.mjs` does.
+- For Firefox where it is not installed, install Playwright and its Firefox in a temporary folder outside the repo.
+  Its Firefox shows PDFs only with the preference `pdfjs.disabled` set to `false`.
+
 ## Test File Upload Script
 
 PowerShell helper script location:
