@@ -45,6 +45,14 @@ class MethodBuilder:
 
     def version(self, method: AnalysisMethod, chunking: str | None = None) -> ChunkVersion | None:
         """The Chunk version the method searches, None for Prompted. Raises as `check`."""
+        parts = self._retrieval_parts(method, chunking)
+        return None if parts is None else parts[2]
+
+    def _retrieval_parts(
+        self, method: AnalysisMethod, chunking: str | None
+    ) -> tuple[Any, ChunkStore, ChunkVersion] | None:
+        """The embedder, the chunk store and the Chunk version, None for Prompted. Raises as
+        `check`."""
         if method is not AnalysisMethod.RETRIEVAL:
             return None
         if self.embedder is None or self.chunks is None or self.versions is None:
@@ -52,7 +60,7 @@ class MethodBuilder:
                 "the retrieval method needs an embedding model, a chunk store and a Chunk version"
             )
             raise NotConfigured(f"{needs}: {self.missing}" if self.missing else needs)
-        return self.versions.get(chunking)
+        return self.embedder, self.chunks, self.versions.get(chunking)
 
     def keyword_search(self, method: AnalysisMethod, asked: bool) -> bool:
         """Whether the method ranks by keyword when `asked` to: never the Prompted Method."""
@@ -62,10 +70,11 @@ class MethodBuilder:
         self, method: AnalysisMethod, chunking: str | None = None, keyword_search: bool = False
     ) -> str:
         """Inputs besides model and Prompt Set that change what the method finds."""
-        version = self.version(method, chunking)
-        if version is None:
+        parts = self._retrieval_parts(method, chunking)
+        if parts is None:
             return PROMPTED_SETTINGS
-        return retrieval_settings(self.embedder.model_name, version, self.top_k, keyword_search)
+        embedder, _, version = parts
+        return retrieval_settings(embedder.model_name, version, self.top_k, keyword_search)
 
     def build(
         self,
@@ -74,16 +83,17 @@ class MethodBuilder:
         chunking: str | None = None,
         keyword_search: bool = False,
     ) -> PromptedMethod | RetrievalMethod:
-        version = self.version(method, chunking)
-        if version is not None:
-            return RetrievalMethod(
-                asker,
-                self.embedder,
-                self.chunks,
-                self.renditions,
-                version,
-                indexer=RenditionIndexService(self.renditions, self.embedder, self.chunks, version),
-                top_k=self.top_k,
-                keyword_search=keyword_search,
-            )
-        return PromptedMethod(asker, self.renditions)
+        parts = self._retrieval_parts(method, chunking)
+        if parts is None:
+            return PromptedMethod(asker, self.renditions)
+        embedder, chunks, version = parts
+        return RetrievalMethod(
+            asker,
+            embedder,
+            chunks,
+            self.renditions,
+            version,
+            indexer=RenditionIndexService(self.renditions, embedder, chunks, version),
+            top_k=self.top_k,
+            keyword_search=keyword_search,
+        )

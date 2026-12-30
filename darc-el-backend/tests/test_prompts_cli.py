@@ -59,6 +59,34 @@ class PromptsCliFixture(unittest.TestCase):
         return code, out.getvalue(), err.getvalue()
 
 
+class OutputStreamsTest(PromptsCliFixture):
+    """A stream without an encoding to set, such as a StringIO, is left as it is; the other one
+    is still set to UTF-8."""
+
+    def export(self, out, err) -> int:
+        storage = MemoryStorage(prompt_sets=lambda: database(*HISTORY))
+        with (
+            patch.object(analyze_cli, "neo4j_storage", lambda args, **_: storage),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            return analyze_cli.main(["prompts-export", "--file", str(self.file)])
+
+    def test_only_the_error_stream_is_replaced(self):
+        out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+
+        code = self.export(out, io.StringIO())
+
+        self.assertEqual((code, out.encoding), (0, "utf-8"))
+
+    def test_only_the_output_stream_is_replaced(self):
+        err = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+
+        code = self.export(io.StringIO(), err)
+
+        self.assertEqual((code, err.encoding), (0, "utf-8"))
+
+
 class ExportThenImportTest(PromptsCliFixture):
     def test_an_empty_database_gets_the_same_versions(self):
         exported, _, _ = self.run_cli("prompts-export", database(*HISTORY))

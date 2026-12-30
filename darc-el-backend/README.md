@@ -1429,7 +1429,7 @@ From the repository root (`.\make.ps1 <target>` on Windows takes the same target
 All of them are `scripts/check.py` and `scripts/test_stack.py`.
 
 **Use `uv run`.** Every tool runs as `uv run <tool>` in its project (`darc-el-backend`,
-`darc-el-ui`), which syncs the project's `.venv` with the `dev` dependency group (pytest, ruff)
+`darc-el-ui`), which syncs the project's `.venv` with the `dev` dependency group (pytest, ruff, ty)
 first. A bare `pytest`, `ruff` or `python` picks up whatever is on PATH, such as an activated conda
 env: another interpreter without this project's dependencies, or an older ruff. The scripts in
 `scripts/` need no project: the `make` targets start them with `uv run --no-project python`, and the

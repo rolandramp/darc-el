@@ -13,7 +13,7 @@ extra fields of its answer in `response_fields` (a zip upload's bad entries, for
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 
 from fastapi import FastAPI, HTTPException, Request
@@ -80,7 +80,7 @@ _DECIDED = tuple(e for e in DOMAIN_ERRORS if e is not ValueError) + (NotConfigur
 
 
 @contextmanager
-def upstream(label: str, *, invalid_request: bool = False) -> Iterator[None]:
+def upstream(label: str, *, invalid_request: bool = False) -> Generator[None]:
     """Any failure in the block that is not already decided becomes
     `Unavailable("<label> failed: …")`.
 

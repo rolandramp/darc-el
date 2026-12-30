@@ -23,6 +23,7 @@ Examples (from darc-el-backend/, with the gpu compose profile up):
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -920,9 +921,9 @@ def _run_on_store(command, args: argparse.Namespace, open_store) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
-        sys.stderr.reconfigure(encoding="utf-8")
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):  # not one that a caller put in its place
+            stream.reconfigure(encoding="utf-8")
     args = build_parser().parse_args(argv)
     store_commands = {
         "prompts-export": (cmd_prompts_export, lambda storage: storage.prompt_set_repository()),

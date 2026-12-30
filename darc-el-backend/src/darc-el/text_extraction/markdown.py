@@ -70,6 +70,12 @@ class MarkdownExtractionService(BaseModel):
         description="OcrService (or a fake with the same ocr_document signature). Needed for 'ocr' and 'ocr_figures'.",
     )
 
+    def required_ocr_service(self, purpose: str) -> Any:
+        """The OCR service; RuntimeError, naming the `purpose`, when there is none."""
+        if self.ocr_service is None:
+            raise RuntimeError(f"{purpose} requested but no OCR service is configured")
+        return self.ocr_service
+
     # -- single file ----------------------------------------------------
 
     def extract_pages(
@@ -90,9 +96,7 @@ class MarkdownExtractionService(BaseModel):
             return pages, meta
 
         if method == ExtractionMethod.OCR:
-            if self.ocr_service is None:
-                raise RuntimeError("OCR extraction requested but no OCR service is configured")
-            result = self.ocr_service.ocr_document(
+            result = self.required_ocr_service("OCR extraction").ocr_document(
                 file_name=pdf_path.name,
                 content_type="application/pdf",
                 data=data,
@@ -163,10 +167,9 @@ class MarkdownExtractionService(BaseModel):
         target: Path,
         before_figure: BeforeFigure,
     ) -> FigureCounts:
-        if self.ocr_service is None:
-            raise RuntimeError("Reading figures requested but no OCR service is configured")
+        ocr_service = self.required_ocr_service("Reading figures")
         markdown, figures = add_figure_values(
-            self.ocr_service, pdf_path.read_bytes(), markdown, before_figure
+            ocr_service, pdf_path.read_bytes(), markdown, before_figure
         )
         self._write(target, markdown, newline)
         return figures
@@ -200,7 +203,7 @@ class MarkdownExtractionService(BaseModel):
         failed are tried again; otherwise it is skipped. With `aborted_reason` nothing is asked,
         and what would be read fails with it. The flag is True when the OCR server was
         unreachable. StopExtraction, raised by `before_figure`, passes through."""
-        base = {
+        base: dict[str, Any] = {
             "source": pdf_path.name,
             "method": ExtractionMethod.OCR_FIGURES,
             "output_path": str(target),
@@ -323,7 +326,8 @@ class MarkdownExtractionService(BaseModel):
                         ocr_error=ocr_errors.get(pdf_path),
                         trace_session=trace_session,
                     )
-                    if method == ExtractionMethod.OCR and outcome.status == "failed":
+                    # Only a failed outcome has an error.
+                    if method == ExtractionMethod.OCR and outcome.error is not None:
                         ocr_errors[pdf_path] = outcome.error
                     if server_down and aborted_reason is None:
                         aborted_reason = f"Skipped after earlier failure: {outcome.error}"
@@ -374,7 +378,11 @@ class MarkdownExtractionService(BaseModel):
         """Extract one PDF; the flag is True when the extraction server was unreachable.
         `ocr_error` is why its OCR failed in this batch, which `ocr_figures` then fails with too."""
         target = self.target_path(output_dir, method, pdf_path)
-        base = {"source": pdf_path.name, "method": method, "output_path": str(target)}
+        base: dict[str, Any] = {
+            "source": pdf_path.name,
+            "method": method,
+            "output_path": str(target),
+        }
 
         if target.exists() and not overwrite:
             return FileOutcome(status="skipped", **base), False

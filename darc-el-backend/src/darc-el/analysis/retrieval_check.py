@@ -71,10 +71,17 @@ class Target(BaseModel):
     )
     in_budget: bool = False
 
+    def known_value(self) -> tuple[Quantity, float]:
+        """What a value target looks for; a quote target has a `quote` instead."""
+        if self.quantity is None or self.value is None:
+            raise ValueError(f"a {self.kind} target has no value")
+        return self.quantity, self.value
+
     def describe(self) -> str:
-        if self.kind == "quote":
-            return f'"{" ".join((self.quote or "").split())}"'
-        return f"{self.value:g} {_UNIT_LABELS[self.quantity]}"
+        if self.quote is not None:
+            return f'"{" ".join(self.quote.split())}"'
+        quantity, value = self.known_value()
+        return f"{value:g} {_UNIT_LABELS[quantity]}"
 
     def found_in_top(self, top_k: int) -> bool:
         return self.rank is not None and self.rank <= top_k
@@ -181,9 +188,9 @@ class _Text:
         self._quotes = EvidenceChecker(text)
 
     def contains(self, target: Target) -> bool:
-        if target.kind == "quote":
+        if target.quote is not None:
             return self._quotes.contains(target.quote)
-        return self._values.contains(target.quantity, target.value)
+        return self._values.contains(*target.known_value())
 
 
 class _OneAtATime:

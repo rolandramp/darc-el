@@ -41,6 +41,7 @@ analyze = "analyze_cli:main"
 dev = [
   "pytest>=9.2.0",
   "ruff>=0.17.8",
+  "ty>=1.5.0",
 ]
 
 [tool.ruff]
@@ -63,3 +64,7 @@ include = ["src/main.py", "src/extract_cli.py", "src/analyze_cli.py"]
 
 [tool.hatch.build.targets.sdist]
 include = ["src/main.py", "src/extract_cli.py", "src/analyze_cli.py", "README.md", "pyproject.toml"]
+
+# The same import roots as `tests/conftest.py`, plus the project folder for `tests.…` imports.
+[tool.ty.environment]
+root = ["./src", "./src/darc-el", "."]

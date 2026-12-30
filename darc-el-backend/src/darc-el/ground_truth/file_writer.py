@@ -101,12 +101,12 @@ def write_xlsx(documents: Mapping[str, DocumentGroundTruth]) -> bytes:
         for column, value in enumerate(row, start=1):
             if value is None:
                 continue
-            is_number = isinstance(value, float)
-            text = _number(value) if is_number else _workbook_text(value, row[0])
+            is_text = isinstance(value, str)
+            text = _workbook_text(value, row[0]) if is_text else _number(value)
             cell = sheet.cell(row_number, column, text)
             # openpyxl takes text that starts with "=" for a formula and "#N/A" for an error,
             # and rounds a float to 16 digits; as text it writes the number in full.
-            cell.data_type = "n" if is_number else "s"
+            cell.data_type = "s" if is_text else "n"
     data = io.BytesIO()
     workbook.save(data)
     return data.getvalue()
