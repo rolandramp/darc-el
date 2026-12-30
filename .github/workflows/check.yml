@@ -1,4 +1,4 @@
-# The repo's checks (scripts/check.py: Ruff lint, Ruff format on changed files, the backend,
+# The repo's checks (scripts/check.py: Ruff lint, Ruff format on changed files, ty, the backend,
 # UI and scripts tests) on every push and pull request. Same command as `make check`; the second job
 # is `make test-ui-browser`, with the Node and Chrome of the runner image.
 name: check

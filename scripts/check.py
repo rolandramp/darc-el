@@ -1,16 +1,18 @@
-"""The repo's checks: Ruff lint, Ruff format on changed files, the backend, UI and scripts tests.
+"""The repo's checks: Ruff lint, Ruff format on changed files, ty, the backend, UI and scripts tests.
 
 `make check` runs all of them, in this order, and runs every step even after one fails,
 then lists the failed steps, so one red suite can't hide another (`make lint`,
-`make format-check`, `make test` run parts). make.ps1 has the same targets.
+`make format-check`, `make types`, `make test` run parts). make.ps1 has the same targets.
 
-    uv run --no-project python scripts/check.py [lint] [format] [test-backend] [test-ui] [test-scripts]   (default: all)
+    uv run --no-project python scripts/check.py [lint] [format] [types] [test-backend] [test-ui] [test-scripts]   (default: all)
     uv run --no-project python scripts/check.py test-ui-browser   (only when named: it needs Node 22+ and Chrome)
 
 `format` checks only the Python files changed since the merge-base with `main`
 (committed or not, untracked included), so older unformatted files don't fail it.
-Set CHECK_BASE to compare against another ref. Every tool runs through `uv run` in its
-project, so it is the project's own ruff and pytest, not ones found elsewhere on PATH.
+Set CHECK_BASE to compare against another ref. `types` runs ty on every Python file of both
+projects and of `scripts/`, which uses the backend's environment. Every tool runs through
+`uv run` in its project, so it is the project's own ruff, ty and pytest, not ones found
+elsewhere on PATH.
 Standard library only.
 """
 
@@ -61,6 +63,15 @@ def format_check() -> int:
     return run([*RUFF, "format", "--check", *files], shown=shown)
 
 
+def types() -> int:
+    failed = False
+    for cwd, path in [(BACKEND, "."), (UI, "."), (BACKEND, "../scripts")]:
+        command = ["uv", "run", "ty", "check", path]
+        if run(command, cwd=cwd, shown=f"{' '.join(command)}   (in {cwd.name})"):
+            failed = True
+    return 1 if failed else 0
+
+
 def test_backend() -> int:
     return run(["uv", "run", "pytest", "-q"], cwd=BACKEND)
 
@@ -87,6 +98,7 @@ def test_ui_browser() -> int:
 STEPS = {
     "lint": lint,
     "format": format_check,
+    "types": types,
     "test-backend": test_backend,
     "test-ui": test_ui,
     "test-scripts": test_scripts,

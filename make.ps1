@@ -142,10 +142,11 @@ Available targets:
   .\make.ps1 lint          - Run static analysis with Ruff
   .\make.ps1 lint-fix      - Run Ruff with auto-fixes
   .\make.ps1 format-check  - Ruff format --check on the Python files changed since main
+  .\make.ps1 types         - Type check the backend, the UI and scripts/ with ty
   .\make.ps1 test          - Run the backend, UI and scripts test suites
   .\make.ps1 test-ui-browser - Analysis and document tables, loaded cards and the PDF beside the Ground Truth or a Rendition in headless Chrome (needs Node 22+ and Chrome; not in check)
-  .\make.ps1 check         - lint + format-check + test: run before pushing
-  .\make.ps1 hooks         - Install the git hooks (Ruff on staged files, no Claude attribution)
+  .\make.ps1 check         - lint + format-check + types + test: run before pushing
+  .\make.ps1 hooks         - Install the git hooks (Ruff on staged files, ty, no Claude attribution)
   .\make.ps1 neo4j-test-up - Start a throwaway Neo4j (compose project darc-el-test) for tests
   .\make.ps1 test-neo4j    - Backend tests against a fresh throwaway Neo4j, deleted afterwards
   .\make.ps1 test-stack-up - Throwaway Neo4j + backend + UI (:18000, :18081) for checks by hand
@@ -241,6 +242,7 @@ $targets = [ordered]@{
     'lint'          = { Invoke-Script @('scripts/check.py', 'lint') }
     'lint-fix'      = { Invoke-Native 'uv' (@('run', '--project', 'darc-el-backend', 'ruff', 'check', '--fix') + $LintPaths) }
     'format-check'  = { Invoke-Script @('scripts/check.py', 'format') }
+    'types'         = { Invoke-Script @('scripts/check.py', 'types') }
     'test'          = { Invoke-Script @('scripts/check.py', 'test-backend', 'test-ui', 'test-scripts') }
     'test-ui-browser' = { Invoke-Script @('scripts/check.py', 'test-ui-browser') }
     'check'         = { Invoke-Script @('scripts/check.py') }

@@ -1421,9 +1421,10 @@ From the repository root (`.\make.ps1 <target>` on Windows takes the same target
 | `make check` | All of the below; every step runs, and the failed ones are listed at the end. Run it before pushing. |
 | `make lint` / `make lint-fix` | Ruff lint on the backend, the UI and `scripts/` |
 | `make format-check` | `ruff format --check` on the Python files changed since `main` (`CHECK_BASE` picks another ref) |
+| `make types` | ty on all Python files of the backend, the UI and `scripts/`, tests included |
 | `make test` | The backend (`pytest`), UI (`manage.py test webapp`) and `scripts/tests` suites |
 | `make test-ui-browser` | The paging and Columns menus of the Analysis and document pages, the Analysis page's start form at phone width, and the cards that the entry page and the Monitor page load after they have opened, and the page with a PDF beside its Ground Truth or a Rendition, in headless Chrome. Not part of `make check`: it needs Node 22+ and Chrome. Run it after changing those tables, that form, those cards, that page or their scripts. |
-| `make hooks` | Once per clone: a pre-commit hook running Ruff lint and format on the staged files, and a commit-msg hook refusing Claude attribution lines |
+| `make hooks` | Once per clone: a pre-commit hook running Ruff lint and format on the staged Python files and `make types` on the whole working tree (nothing runs when no Python file is staged), and a commit-msg hook refusing Claude attribution lines |
 | `make test-neo4j` | The backend suite against a fresh throwaway Neo4j, deleted afterwards |
 
 All of them are `scripts/check.py` and `scripts/test_stack.py`.
@@ -1434,6 +1435,10 @@ first. A bare `pytest`, `ruff` or `python` picks up whatever is on PATH, such as
 env: another interpreter without this project's dependencies, or an older ruff. The scripts in
 `scripts/` need no project: the `make` targets start them with `uv run --no-project python`, and the
 `.python-version` at the repository root makes uv choose Python 3.15 for them.
+
+**ty findings are fixed, not silenced.** `# ty: ignore[rule]` is allowed only where the code is right
+and ty is wrong, or where a test passes bad input on purpose. It names its rule and gives the reason.
+No rule is switched off for a whole project or folder, and there is no baseline file.
 
 **In a git worktree**, `uv run` builds the worktree its own `.venv` on first use (gitignored). The
 main checkout's `.venv` also works there, because `tests/conftest.py` puts the worktree's `src`
