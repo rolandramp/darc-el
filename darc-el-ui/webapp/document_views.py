@@ -458,7 +458,9 @@ def _readiness(
     The same as the backend's GET /corpus readiness and problems, taken from the listing the page
     already has. A Rendition never extracted is not a problem; a failed or Stale one is.
     """
-    counts = {key: {"label": label, "extracted": 0, "indexed": 0} for key, label in RENDITIONS}
+    counts: dict[str, dict[str, Any]] = {
+        key: {"label": label, "extracted": 0, "indexed": 0} for key, label in RENDITIONS
+    }
     problems = []
     for document in documents:
         for key, label in RENDITIONS:
@@ -569,7 +571,9 @@ def document_page(request):
     health = _service_health()
 
     documents = _of_chunk_version((listing or {}).get("documents", []), versions, chunking)
-    rows = [{**document, "cells": _cells(document, busy, health)} for document in documents]
+    rows: list[dict[str, Any]] = [
+        {**document, "cells": _cells(document, busy, health)} for document in documents
+    ]
     incomplete = [row for row in rows if row.get("possibly_incomplete")]
     readiness, not_ready = _readiness(documents)
     pending = []
@@ -690,8 +694,7 @@ def document_pdf(request, doi: str):
         return HttpResponse(
             text, status=answer.status or 502, content_type="text/plain; charset=utf-8"
         )
-    sent = answer.response
-    pdf = _file(sent, "application/pdf", "inline")
+    pdf = _file(answer.required_response(), "application/pdf", "inline")
     # Without it a browser may show the PDF of a replaced Document.
     pdf["Cache-Control"] = "no-cache"
     return pdf
@@ -780,7 +783,8 @@ def document_text(request, rendition: str, doi: str):
     context = {"label": RENDITION_LABELS[rendition]}
     if not answer.error:
         # A browser drops a NUL, and pypdf can give one for a sign, such as the minus of "-167".
-        context["parts"] = _page_parts(answer.response.text.replace("\0", "\u2400"))
+        markdown = answer.required_response().text
+        context["parts"] = _page_parts(markdown.replace("\0", "\u2400"))
     elif answer.status != 404:
         context["error"] = f"The text could not be loaded: {answer.reason}"
     return render(request, "webapp/_rendition_text.html", context)

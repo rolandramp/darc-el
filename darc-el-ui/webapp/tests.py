@@ -4,6 +4,7 @@ import tempfile
 import threading
 from html import unescape
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 from urllib.parse import quote
 
@@ -48,7 +49,7 @@ ROW = {
     "unverified_rate": None,
 }
 REPORT = {"created_at": "2026-12-08T11:00:00", "excluded_dois": ["10.1/x"], "rows": [ROW]}
-FINDING = {
+FINDING: dict[str, Any] = {
     "doi": "10.1039/d3mh02090h",
     "property": "overpotential",
     "reported": True,
@@ -64,6 +65,14 @@ FINDING = {
     ],
     "statement": None,
 }
+
+
+def found(pattern, text, flags=0) -> re.Match[str]:
+    """The first match of `pattern`; a failed test without one."""
+    match = re.search(pattern, text, flags)
+    if match is None:
+        raise AssertionError(f"{pattern!r} is not in the text")
+    return match
 
 
 class FakeBackend:
@@ -627,7 +636,7 @@ def service(name, state="up"):
 
 
 NO_PDF = "10.1000/no-pdf"
-GROUND_TRUTH = {
+GROUND_TRUTH: dict[str, Any] = {
     "document_count": 2,
     "material_count": 80,
     "documents": [
@@ -903,12 +912,12 @@ class DocumentPageTest(SimpleTestCase):
         self.assertIn("OCR Server is not running", content)
         for value, blocked in (("pypdf", False), ("ocr", True), ("ocr_figures", True)):
             with self.subTest(value):
-                upload = re.search(rf'<input[^>]*name="extract" value="{value}"[^>]*>', content)
+                upload = found(rf'<input[^>]*name="extract" value="{value}"[^>]*>', content)
                 self.assertEqual("disabled" in upload[0], blocked)
                 pending = content.split(f'id="extract-pending-{value}"', 1)[1].split("</form>")[0]
                 self.assertEqual("OCR Server is not running" in pending, blocked)
                 # In the table: each Rendition's own Extract form.
-                cell = re.search(
+                cell = found(
                     rf'name="action" value="extract">(?:(?!</form>).)*value="{value}"'
                     r"(?:(?!</form>).)*</form>",
                     content,
@@ -1166,7 +1175,7 @@ class DocumentPageTest(SimpleTestCase):
     def test_upload_extracts_ocr_with_figures_only_when_ticked(self):
         self.backend()
         page = self.client.get(reverse("document")).content.decode()
-        box = re.search(r'<input[^>]*name="extract" value="ocr_figures"[^>]*>', page)
+        box = found(r'<input[^>]*name="extract" value="ocr_figures"[^>]*>', page)
         self.assertNotIn("checked", box[0])
         for extract in (["pypdf"], ["ocr_figures"]):
             upload = SimpleUploadedFile("a.pdf", b"%PDF-1.7", content_type="application/pdf")
@@ -1217,7 +1226,7 @@ class DocumentPageTest(SimpleTestCase):
 
     def test_replacing_conflicting_documents_is_off_by_default(self):
         self.backend()
-        box = re.search(r'<input[^>]*name="replace"[^>]*>', self.ground_truth_card())
+        box = found(r'<input[^>]*name="replace"[^>]*>', self.ground_truth_card())
         self.assertNotIn("checked", box[0])
 
     def test_every_ground_truth_delete_asks_for_confirmation(self):
@@ -1556,9 +1565,8 @@ class DocumentServiceHealthTest(SimpleTestCase):
 
         result = self.service_health(fail=refused)
         for key in ("ocr", "embed", "neo4j"):
-            self.assertIn(
-                "is unknown: Backend unreachable", document_views._unavailable(result, key)
-            )
+            unavailable = document_views._unavailable(result, key) or ""
+            self.assertIn("is unknown: Backend unreachable", unavailable)
 
 
 class EntryPageTest(SimpleTestCase):
@@ -2169,7 +2177,7 @@ class StylesheetTest(SimpleTestCase):
             file.write_text(css, encoding="utf-8")
             with patch("django.contrib.staticfiles.finders.find", return_value=str(file)):
                 page = self.client.get(reverse("home")).content.decode()
-        return re.search('<link rel="stylesheet" href="([^"]*)"', page)[1]
+        return found('<link rel="stylesheet" href="([^"]*)"', page)[1]
 
     def test_a_changed_stylesheet_gets_another_address_so_no_browser_uses_an_old_copy(self):
         first = self.address("a { color: red }")
@@ -2209,7 +2217,7 @@ class DocumentViewPageTest(SimpleTestCase):
     def test_the_frame_shows_the_pages_as_wide_as_it_is_without_thumbnails(self):
         for query in ("", "?page=5"):
             with self.subTest(query):
-                address = re.search('<iframe src="([^"]*)"', self.page(query=query))[1]
+                address = found('<iframe src="([^"]*)"', self.page(query=query))[1]
                 options = QueryDict(address.replace("&amp;", "&").partition("#")[2])
                 self.assertEqual((options.get("navpanes"), options.get("view")), ("0", "FitH"))
 
@@ -2224,7 +2232,9 @@ class DocumentViewPageTest(SimpleTestCase):
         self.assertIn('<iframe src="/document/pdf/10.1/%3Ci%3Ea%3Fb%23c%22#', html)
 
 
-class PromptsPageTest(SimpleTestCase):
+class PromptsBackendTestCase(SimpleTestCase):
+    """A backend with the Prompt Set of stability, for the tests of the Prompts pages."""
+
     def backend(self, overrides=None):
         routes = {
             ("GET", "/prompt-sets"): (
@@ -2268,6 +2278,8 @@ class PromptsPageTest(SimpleTestCase):
         target.start()
         self.addCleanup(target.stop)
 
+
+class PromptsPageTest(PromptsBackendTestCase):
     def test_list_shows_number_tag_and_time(self):
         self.backend()
         response = self.client.get(reverse("prompts"))
@@ -2703,7 +2715,7 @@ class PromptsPageTest(SimpleTestCase):
         ]
         self.assertIn('name="note"', upload_form.split("</form>")[0])
 
-    TRIAL_RESULT = {
+    TRIAL_RESULT: dict[str, Any] = {
         "doi": "10.1/a",
         "property": "stability",
         "method": "prompted",
@@ -3060,7 +3072,7 @@ class RunsTableTest(SimpleTestCase):
             with self.subTest(run["id"]):
                 html = self.page([run]).content.decode()
                 self.assertIn("<th>Prompt Set Versions</th>", html)
-                cell = re.search(r'<td class="prompt-set-versions wrap"[^>]*>(.*?)</td>', html)
+                cell = found(r'<td class="prompt-set-versions wrap"[^>]*>(.*?)</td>', html)
                 self.assertEqual(cell[1], shown)
 
     def test_the_column_menus_name_headers_of_their_tables(self):
@@ -3092,7 +3104,7 @@ class RunsTableTest(SimpleTestCase):
         for name, (attributes, headers) in tables.items():
             with self.subTest(table=name):
                 fixed, hidden = (
-                    set(re.search(rf'data-columns-{kind}="([^"]*)"', attributes)[1].split(","))
+                    set(found(rf'data-columns-{kind}="([^"]*)"', attributes)[1].split(","))
                     for kind in ("fixed", "hidden")
                 )
                 self.assertEqual((fixed, hidden), expected[name])
@@ -4263,7 +4275,7 @@ class DocumentPageChunkVersionTest(SimpleTestCase):
         second["renditions"]["pypdf"]["other_chunk_sets"] = [
             other_set("small", "set-elsewhere", "indexed", 9, embedding_model="old-embed")
         ]
-        self.routes = {
+        self.routes: dict[tuple[str, str], tuple[int, Any]] = {
             ("GET", "/documents"): (200, {"documents": [first, second], "index_error": None}),
             ("GET", "/chunk-versions"): (200, CHUNK_VERSIONS),
             ("POST", "/renditions/index"): (202, {"status": "started"}),
@@ -4452,7 +4464,7 @@ class AnalysisPromptSetVersionTest(SimpleTestCase):
     """The start form's choice of a Prompt Set Version per Property."""
 
     def backend(self, overrides=None):
-        routes = {
+        routes: dict[tuple[str, str], tuple[int, Any]] = {
             ("GET", f"/prompt-sets/{prop}/versions"): (
                 200,
                 {
@@ -4481,10 +4493,7 @@ class AnalysisPromptSetVersionTest(SimpleTestCase):
     def options(self, response, prop):
         """The dropdown's options as (value, text)."""
         html = response.content.decode()
-        select = re.search(
-            rf'<select[^>]* name="prompt_number_{prop}".*?</select>', html, re.DOTALL
-        )
-        self.assertIsNotNone(select, f"no dropdown for {prop}")
+        select = found(rf'<select[^>]* name="prompt_number_{prop}".*?</select>', html, re.DOTALL)
         return re.findall(r'<option value="(\d*)">(.*?)</option>', select[0])
 
     def test_each_property_lists_its_versions_newest_first_with_the_latest_preselected(self):
@@ -4592,9 +4601,8 @@ class AnalysisPromptSetVersionTest(SimpleTestCase):
         self.assertContains(response, "stability has no Prompt Set Version 9")
 
 
-class TrialChunkVersionTest(SimpleTestCase):
+class TrialChunkVersionTest(PromptsBackendTestCase):
     TRIAL_RESULT = PromptsPageTest.TRIAL_RESULT
-    backend = PromptsPageTest.backend
 
     def trial(self, method, **form):
         self.backend(

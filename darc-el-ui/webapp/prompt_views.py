@@ -51,6 +51,12 @@ class BackendAnswer:
         self.error = error
         self.response = response
 
+    def required_response(self) -> httpx.Response:
+        """The backend's response; every answer without an `error` has one."""
+        if self.response is None:
+            raise ValueError(f"no response from the backend: {self.error}")
+        return self.response
+
     @property
     def reason(self) -> str | None:
         """Why there is no answer, in the backend's own words where it gave any. `error` is for
@@ -239,7 +245,7 @@ def _download(request, endpoint: str, back: str, **kwargs) -> HttpResponse:
     if answer.error:
         messages.error(request, f"Not downloaded: {answer.error}")
         return redirect(back)
-    sent = answer.response
+    sent = answer.required_response()
     return _file(sent, sent.headers.get("content-type", "application/octet-stream"), "attachment")
 
 
