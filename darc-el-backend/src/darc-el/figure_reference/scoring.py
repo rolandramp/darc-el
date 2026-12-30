@@ -63,6 +63,7 @@ def _same_spelling(text: str) -> str:
     LaTeX marks, dashes and case."""
     text = unicodedata.normalize("NFKC", text)
     text = re.sub("[\u2010-\u2015\u2212]", "-", text).replace("\u2206", "\u0394")
+    text = re.sub(r"\s*(?:\|\||[\u2016\u2225])\s*", "||", text)  # Pt/C || RuO2
     return " ".join(re.sub(r"[$_^{}\\]", "", text).split())
 
 
@@ -92,7 +93,14 @@ def _names(text: str, recorded: str, joined: str = "") -> bool:
     )
 
 
-_JOINS_MATERIALS = r"@/+\-"  # NiFe is not in Ce-NiFe, nor Co9S8 in Co9S8@Ni(OH)2
+_JOINS_MATERIALS = r"@/+|\-"  # NiFe is not in Ce-NiFe, nor Co9S8 in Co9S8@Ni(OH)2
+
+
+# 1.0E-4, 1.0 x 10^-4, 1.0 x 10\u207b\u2074 or 1.0 x 10-4, but not the product 3 x 100.
+_POWER_OF_TEN = re.compile(
+    r"(?:[eE]|[x\u00d7\u00b7]\s*10(?=[\^\-\u2070\u00b9\u00b2\u00b3\u2074-\u207b])\^?\{?)"
+    r"(?P<power>[-+\u207a\u207b]?[\d\u2070\u00b9\u00b2\u00b3\u2074-\u2079]+)\}?"
+)
 
 
 def _number_and_unit(value: str) -> tuple[Decimal, str] | None:
@@ -100,9 +108,9 @@ def _number_and_unit(value: str) -> tuple[Decimal, str] | None:
     if not parts:
         return None
     number, unit = parts
-    # 1.0E-4 or 1.0 x 10^-4
-    if exponent := re.match(r"(?:[eE]|[x\u00d7\u00b7]\s*10)([-+]?\d+)", _same_spelling(unit)):
-        return number.scaleb(int(exponent[1])), _same_spelling(unit)[exponent.end() :].strip()
+    if exponent := _POWER_OF_TEN.match(unit):
+        digits = unicodedata.normalize("NFKC", exponent["power"]).replace("\u2212", "-")
+        return number.scaleb(int(digits)), unit[exponent.end() :].strip()
     return number, unit
 
 

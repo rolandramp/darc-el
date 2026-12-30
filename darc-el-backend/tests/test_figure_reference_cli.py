@@ -376,9 +376,21 @@ class VerdictTest(ScoreFixture):
         row = {"Material": "Pt/C", "Value": "31", "Unit": "C"}
         self.assert_parts(self.one([row], "- Pt/C: 31"), ["yes", "yes", "no", "no"])
 
+    def test_half_of_a_pair_is_not_the_material(self):
+        for recorded, read in (("Pt/C", "Pt/C || RuO2"), ("RuO2", "Pt/C||RuO2"), ("Pt", "Pt ‖ Ir")):
+            with self.subTest(read):
+                row = {"Material": recorded, "Value": "31"}
+                self.assert_parts(self.one([row], f"- {read}: 31"), ["no", "yes", "yes", "no"])
+
+    def test_a_product_is_no_power_of_ten(self):
+        row = {"Material": "Pt", "Value": "3", "Unit": "nm"}
+        for read in ("3 x 100 nm", "3 x 105 nm"):
+            with self.subTest(read):
+                self.assert_parts(self.one([row], f"- Pt: {read}"), ["yes", "yes", "no", "no"])
+
     def test_a_double_bar_is_part_of_a_material(self):
         row = {"Material": "Pt/C || RuO2 | Pt/C//RuO2", "Value": "31"}
-        for read, right in (("Pt/C||RuO2", "no"), ("Pt/C || RuO2", "yes"), ("Pt/C", "no")):
+        for read, right in (("Pt/C||RuO2", "yes"), ("Pt/C || RuO2", "yes"), ("Pt/C", "no")):
             with self.subTest(read):
                 [verdict] = self.one([row], f"- {read}: 31")
                 self.assertEqual(verdict["Material right"], right)
@@ -429,6 +441,8 @@ class VerdictTest(ScoreFixture):
             ("3.5e-4", "3.5×10⁻⁴"),
             ("3.5e-4", "3.5 x 10^-4"),
             ("3500", "3.5·10^3"),
+            ("3500", "3.5 × 10³"),
+            ("3.5e-4", "3.5 x 10-4"),
         ):
             with self.subTest(recorded):
                 row = {"Material": "Pt", "Value": recorded}
