@@ -1,18 +1,19 @@
 COMPOSE ?= docker compose
 SERVICE ?= darc-el-backend
 UI_SERVICE ?= darc-el-ui
-PYTHON ?= python
 VERSION ?=
 PROMPTS_ZIP ?=
 GROUND_TRUTH_FILE ?=
 GROUND_TRUTH_REPLACE ?=
+# scripts/ needs only the standard library: uv supplies the Python (.python-version), no project.
+RUN_SCRIPT = uv run --no-project python
 LANGFUSE_SERVICES = langfuse-web langfuse-worker langfuse-postgres langfuse-clickhouse langfuse-redis langfuse-minio
 
 .PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix format-check test test-ui-browser check hooks neo4j-test-up test-neo4j test-stack-up test-stack-down prompts-export prompts-import ground-truth-import clean release
 
 help:
 	@echo "Available targets:"
-	@echo "  make build        - Build backend Python package with Hatch"
+	@echo "  make build        - Build backend Python package with uv"
 	@echo "  make compose-build - Build services defined in docker-compose.yml"
 	@echo "  make docker-build  - Alias for compose-build"
 	@echo "  make up            - Start the full Compose stack"
@@ -61,7 +62,7 @@ help:
 	@echo "  make release       - Set version (VERSION=x.y.z), commit, tag and push the release"
 
 build:
-	cd darc-el-backend && hatch build
+	cd darc-el-backend && uv build
 
 compose-build:
 	$(COMPOSE) build
@@ -139,7 +140,7 @@ strata-shell:
 	$(COMPOSE) --profile strata exec darc-el-strata-backend sh
 
 langfuse-env:
-	$(PYTHON) scripts/langfuse_env.py
+	$(RUN_SCRIPT) scripts/langfuse_env.py
 
 langfuse-up:
 	$(COMPOSE) --profile langfuse up langfuse-web langfuse-worker
@@ -151,37 +152,37 @@ langfuse-down:
 	$(COMPOSE) --profile langfuse rm --stop --force $(LANGFUSE_SERVICES)
 
 lint:
-	$(PYTHON) scripts/check.py lint
+	$(RUN_SCRIPT) scripts/check.py lint
 
 lint-fix:
 	uv run --project darc-el-backend ruff check --fix darc-el-backend/src darc-el-backend/tests darc-el-ui scripts
 
 format-check:
-	$(PYTHON) scripts/check.py format
+	$(RUN_SCRIPT) scripts/check.py format
 
 test:
-	$(PYTHON) scripts/check.py test-backend test-ui test-scripts
+	$(RUN_SCRIPT) scripts/check.py test-backend test-ui test-scripts
 
 test-ui-browser:
-	$(PYTHON) scripts/check.py test-ui-browser
+	$(RUN_SCRIPT) scripts/check.py test-ui-browser
 
 check:
-	$(PYTHON) scripts/check.py
+	$(RUN_SCRIPT) scripts/check.py
 
 hooks:
 	git config core.hooksPath scripts/hooks
 
 neo4j-test-up:
-	$(PYTHON) scripts/test_stack.py neo4j-up
+	$(RUN_SCRIPT) scripts/test_stack.py neo4j-up
 
 test-neo4j:
-	$(PYTHON) scripts/test_stack.py pytest
+	$(RUN_SCRIPT) scripts/test_stack.py pytest
 
 test-stack-up:
-	$(PYTHON) scripts/test_stack.py up
+	$(RUN_SCRIPT) scripts/test_stack.py up
 
 test-stack-down:
-	$(PYTHON) scripts/test_stack.py down
+	$(RUN_SCRIPT) scripts/test_stack.py down
 
 # Without PROMPTS_ZIP the CLI uses its own default, config/prompts/prompt-sets.zip.
 prompts-export prompts-import:

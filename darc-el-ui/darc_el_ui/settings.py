@@ -17,7 +17,7 @@ def _ui_version() -> str:
     try:
         with (BASE_DIR / "pyproject.toml").open("rb") as handle:
             return str(tomllib.load(handle)["project"]["version"])
-    except (OSError, KeyError, tomllib.TOMLDecodeError):
+    except OSError, KeyError, tomllib.TOMLDecodeError:
         pass
     try:
         return version("darc-el-ui")

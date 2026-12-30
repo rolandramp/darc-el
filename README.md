@@ -29,6 +29,9 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
 
 - Docker installed and running
 - Docker Compose v2 (`docker compose`) or the legacy `docker-compose` command
+- [uv](https://docs.astral.sh/uv/) 0.13 or newer for everything that runs Python outside the containers: the CLIs, `make check`,
+  `make langfuse-env` and the other `make` targets with Python. It is the only prerequisite for Python: uv downloads
+  Python 3.15 if it is missing, and creates each service's `.venv`
 - A configured `.env` file for backend, UI, Neo4j, and optional LLM provider keys
 - Neo4j runs as part of the compose stack at `bolt://darc-el-neo4j-kg:7687`
 
@@ -182,7 +185,7 @@ Quick start, with the stack running (`docker compose --profile llamacpp up -d`, 
 
 ```bash
 cd darc-el-backend
-python src/analyze_cli.py pipeline --renditions ocr,pypdf \
+uv run python src/analyze_cli.py pipeline --renditions ocr,pypdf \
   --ocr-base-url http://localhost:8200 --llm-base-url http://localhost:1235 \
   --embed-base-url http://localhost:8201
 ```

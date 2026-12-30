@@ -1,10 +1,10 @@
 """Extract PDFs to Markdown from the command line, without the API.
 
 Example (from darc-el-backend/):
-    python src/extract_cli.py --source ../data --out ../extracted --method pypdf
-    python src/extract_cli.py --source ../data --out ../extracted --method ocr \\
+    uv run python src/extract_cli.py --source ../data --out ../extracted --method pypdf
+    uv run python src/extract_cli.py --source ../data --out ../extracted --method ocr \\
         --ocr-base-url http://localhost:8200
-    python src/extract_cli.py --figures-only --ocr-base-url http://localhost:8200
+    uv run python src/extract_cli.py --figures-only --ocr-base-url http://localhost:8200
 """
 
 from __future__ import annotations

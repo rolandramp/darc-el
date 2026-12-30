@@ -4,8 +4,8 @@
 then lists the failed steps, so one red suite can't hide another (`make lint`,
 `make format-check`, `make test` run parts). make.ps1 has the same targets.
 
-    python scripts/check.py [lint] [format] [test-backend] [test-ui] [test-scripts]   (default: all)
-    python scripts/check.py test-ui-browser   (only when named: it needs Node 22+ and Chrome)
+    uv run --no-project python scripts/check.py [lint] [format] [test-backend] [test-ui] [test-scripts]   (default: all)
+    uv run --no-project python scripts/check.py test-ui-browser   (only when named: it needs Node 22+ and Chrome)
 
 `format` checks only the Python files changed since the merge-base with `main`
 (committed or not, untracked included), so older unformatted files don't fail it.

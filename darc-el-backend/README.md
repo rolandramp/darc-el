@@ -50,7 +50,7 @@ function that returns them when reading them can be slow or fail.
 ## Run locally
 
 ```bash
-python src/main.py --llm-config-path ../config/llm_models.yaml
+uv run python src/main.py --llm-config-path ../config/llm_models.yaml
 ```
 
 ## Run with Docker Compose
@@ -789,13 +789,13 @@ outcomes and a final summary.
 
 ```bash
 cd darc-el-backend
-python src/extract_cli.py --source ../data --out ../extracted --method pypdf
-python src/extract_cli.py --source ../data --out ../extracted --method ocr \
+uv run python src/extract_cli.py --source ../data --out ../extracted --method pypdf
+uv run python src/extract_cli.py --source ../data --out ../extracted --method ocr \
   --ocr-base-url http://localhost:8200      # OCR container's host port
-python src/extract_cli.py --source ../data --out ../extracted --method ocr_figures \
+uv run python src/extract_cli.py --source ../data --out ../extracted --method ocr_figures \
   --ocr-base-url http://localhost:8200
 # "Read figures": from the existing ocr files only
-python src/extract_cli.py --figures-only --ocr-base-url http://localhost:8200
+uv run python src/extract_cli.py --figures-only --ocr-base-url http://localhost:8200
 ```
 
 `--method` accepts `pypdf` (the default), `ocr`, `ocr_figures` or `both` (`pypdf` and `ocr`). Add `--overwrite` to
@@ -893,7 +893,7 @@ a scope covers the whole Corpus. Keep the file, and `ground_truth.previous.xlsx`
 **Importing from the command line** follows the same rules and needs only Neo4j:
 
 ```bash
-python src/analyze_cli.py ground-truth-import --file PATH [--replace] [--neo4j-uri URI]
+uv run python src/analyze_cli.py ground-truth-import --file PATH [--replace] [--neo4j-uri URI]
 ```
 
 `make ground-truth-import GROUND_TRUTH_FILE=PATH` runs it too, with `GROUND_TRUTH_REPLACE=1` for `--replace`
@@ -1106,8 +1106,8 @@ To back up the prompt history or move it to another install, download the zip an
 there, or use the CLI, which needs only Neo4j:
 
 ```bash
-python src/analyze_cli.py prompts-export [--file PATH] [--force] [--neo4j-uri URI]
-python src/analyze_cli.py prompts-import [--file PATH] [--neo4j-uri URI]
+uv run python src/analyze_cli.py prompts-export [--file PATH] [--force] [--neo4j-uri URI]
+uv run python src/analyze_cli.py prompts-import [--file PATH] [--neo4j-uri URI]
 ```
 
 `PATH` is `config/prompts/prompt-sets.zip` in the repository unless given; `make prompts-export`
@@ -1131,7 +1131,7 @@ and `make prompts-import` run the same commands. Both print what they did per Pr
    values next to it:
 
    ```bash
-   python src/analyze_cli.py trial --doi 10.1039/D3MH02090H --property stability \
+   uv run python src/analyze_cli.py trial --doi 10.1039/D3MH02090H --property stability \
      --rendition ocr --llm-base-url http://localhost:1235
    # retrieval: add --method retrieval --embed-base-url http://localhost:8201
    # an older version: add --version 2 (default: the latest)
@@ -1158,46 +1158,46 @@ memory. Prompt Sets and the Ground Truth are always read from Neo4j, also with `
 
 ```bash
 # which Ground Truth Documents have which Rendition
-python src/analyze_cli.py documents
+uv run python src/analyze_cli.py documents
 
 # one Analysis Run: one method x one Rendition over Documents x Properties
-python src/analyze_cli.py run --method prompted --rendition ocr --llm-base-url http://localhost:1235
-python src/analyze_cli.py run --method retrieval --rendition ocr \
+uv run python src/analyze_cli.py run --method prompted --rendition ocr --llm-base-url http://localhost:1235
+uv run python src/analyze_cli.py run --method retrieval --rendition ocr \
   --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
 
 # index Rendition Chunks ahead of time (runs also index missing Documents themselves)
-python src/analyze_cli.py index --rendition ocr --embed-base-url http://localhost:8201
+uv run python src/analyze_cli.py index --rendition ocr --embed-base-url http://localhost:8201
 # index, run, trial and pipeline take another Chunk version of config/chunking.yaml
-python src/analyze_cli.py index --rendition ocr --chunking <name> --embed-base-url http://localhost:8201
+uv run python src/analyze_cli.py index --rendition ocr --chunking <name> --embed-base-url http://localhost:8201
 
 # run, trial and pipeline can also rank the Chunks by keyword
-python src/analyze_cli.py run --method retrieval --rendition ocr --keyword-search \
+uv run python src/analyze_cli.py run --method retrieval --rendition ocr --keyword-search \
   --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
 
 # run and pipeline can use older Prompt Set Versions (default: the latest of each Property)
-python src/analyze_cli.py run --prompt-versions stability=2,overpotential=3 \
+uv run python src/analyze_cli.py run --prompt-versions stability=2,overpotential=3 \
   --llm-base-url http://localhost:1235
 
 # score the newest completed run of each group (see "Benchmark metrics")
-python src/analyze_cli.py benchmark --latest
+uv run python src/analyze_cli.py benchmark --latest
 
 # how often retrieval finds known values and quotes (embedding model only, no chat model)
-python src/analyze_cli.py retrieval-check --embed-base-url http://localhost:8201
+uv run python src/analyze_cli.py retrieval-check --embed-base-url http://localhost:8201
 # the same for another Chunk version of config/chunking.yaml
-python src/analyze_cli.py retrieval-check --chunking <name> --embed-base-url http://localhost:8201
+uv run python src/analyze_cli.py retrieval-check --chunking <name> --embed-base-url http://localhost:8201
 # the same with keyword search on top (or: neighbours)
-python src/analyze_cli.py retrieval-check --option keyword --embed-base-url http://localhost:8201
+uv run python src/analyze_cli.py retrieval-check --option keyword --embed-base-url http://localhost:8201
 
 # everything: PDFs -> Markdown -> Chunks -> 4 runs -> Benchmark
-python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \
+uv run python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \
   --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
 
 # the prompt history to and from a file (see Prompt Sets)
-python src/analyze_cli.py prompts-export
-python src/analyze_cli.py prompts-import
+uv run python src/analyze_cli.py prompts-export
+uv run python src/analyze_cli.py prompts-import
 
 # add a file to the Ground Truth (see Inputs)
-python src/analyze_cli.py ground-truth-import --file ../data/ground_truth/ground_truth.xlsx
+uv run python src/analyze_cli.py ground-truth-import --file ../data/ground_truth/ground_truth.xlsx
 ```
 
 Options that matter:
@@ -1430,8 +1430,10 @@ All of them are `scripts/check.py` and `scripts/test_stack.py`.
 
 **Use `uv run`.** Every tool runs as `uv run <tool>` in its project (`darc-el-backend`,
 `darc-el-ui`), which syncs the project's `.venv` with the `dev` dependency group (pytest, ruff)
-first. A bare `pytest` or `ruff`, or `python -m pytest` with an activated conda env, picks up
-whatever is on PATH: another interpreter without this project's dependencies, or an older ruff.
+first. A bare `pytest`, `ruff` or `python` picks up whatever is on PATH, such as an activated conda
+env: another interpreter without this project's dependencies, or an older ruff. The scripts in
+`scripts/` need no project: the `make` targets start them with `uv run --no-project python`, and the
+`.python-version` at the repository root makes uv choose Python 3.15 for them.
 
 **In a git worktree**, `uv run` builds the worktree its own `.venv` on first use (gitignored). The
 main checkout's `.venv` also works there, because `tests/conftest.py` puts the worktree's `src`

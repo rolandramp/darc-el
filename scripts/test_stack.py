@@ -5,10 +5,10 @@ run this (and the same targets of make.ps1). Every command uses the compose proj
 `darc-el-test`, never the live one, so the live `darc-el-neo4j-kg` and its data are
 never touched.
 
-    python scripts/test_stack.py neo4j-up   start only the test Neo4j; print the NEO4J_TEST_* settings
-    python scripts/test_stack.py pytest     fresh test Neo4j, the backend suite against it, then delete it
-    python scripts/test_stack.py up         test Neo4j + backend + UI, built from this checkout
-    python scripts/test_stack.py down       stop the test stack and delete its volumes
+    uv run --no-project python scripts/test_stack.py neo4j-up   start only the test Neo4j; print the NEO4J_TEST_* settings
+    uv run --no-project python scripts/test_stack.py pytest     fresh test Neo4j, the backend suite against it, then delete it
+    uv run --no-project python scripts/test_stack.py up         test Neo4j + backend + UI, built from this checkout
+    uv run --no-project python scripts/test_stack.py down       stop the test stack and delete its volumes
 
 Extra arguments after `pytest` go to pytest. Standard library only.
 """

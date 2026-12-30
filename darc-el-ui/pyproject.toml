@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatch>=1.18.2", "hatchling>=1.33.0"]
+requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
@@ -11,18 +11,13 @@ license = { file = "LICENSE" }
 authors = [
   { name = "Roland Ramp" },
 ]
-requires-python = ">=3.12"
+requires-python = ">=3.15"
 dependencies = [
   "Django>=6.1.4",
   "httpx>=0.29.0",
   "python-dotenv>=1.2.5",
   # Security floor: resolve urllib3 to a patched release if it is pulled in.
   "urllib3>=2.8.0",
-]
-
-[project.optional-dependencies]
-dev = [
-  "ruff>=0.17.8",
 ]
 
 # `uv run` installs this group, so `uv run pytest` and `uv run ruff` use the
@@ -33,7 +28,7 @@ dev = [
 ]
 
 [tool.ruff]
-target-version = "py313"
+target-version = "py315"
 line-length = 100
 src = ["."]
 

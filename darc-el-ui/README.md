@@ -12,8 +12,8 @@ For project-wide architecture and full-stack orchestration, see [`../README.md`]
 From the `darc-el-ui` folder:
 
 ```bash
-python manage.py migrate
-python manage.py runserver 0.0.0.0:8081
+uv run python manage.py migrate
+uv run python manage.py runserver 0.0.0.0:8081
 ```
 
 Set `BACKEND_BASE_URL` to point to the FastAPI backend (default `http://localhost:8000`).
@@ -215,7 +215,7 @@ cannot reach the backend's compose host name.
 ## Tests
 
 ```bash
-python manage.py test webapp
+uv run python manage.py test webapp
 ```
 
 The tests replace the backend with a fake, so no backend needs to run.
