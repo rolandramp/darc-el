@@ -3,7 +3,7 @@
 #
 # STRATA_VERSION is the single pin. Upstream image tags follow `<X.Y.Z>-<variant>`;
 # see README.md ("Bumping Strata") before changing it.
-ARG STRATA_VERSION=0.2.35
+ARG STRATA_VERSION=0.2.47
 # cuda13 is the variant this project runs; the service in compose.yml states it too.
 ARG STRATA_VARIANT=cuda13
 FROM ghcr.io/niko1221/strata:${STRATA_VERSION}-${STRATA_VARIANT}
