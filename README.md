@@ -39,6 +39,8 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
 
 - `darc-el-backend/` contains the FastAPI backend, its `pyproject.toml`, and backend Dockerfile
 - `darc-el-ui/` contains the Django web UI, its `pyproject.toml`, and UI Dockerfile
+- `darc-el-analysis/` contains the notebook `co2data.ipynb`. It uses the backend's `.venv` as its kernel: run
+  `uv sync --project darc-el-backend` once, then pick `darc-el-backend/.venv` as the kernel in VS Code
 - `docker-compose.yml` builds and runs backend + UI together with Neo4j and LLM providers
 - `config/` holds the model registry (`llm_models.yaml`), the DOI overrides for Property
   Analysis and the prompt history (`prompts/prompt-sets.zip`) that fills a fresh Neo4j database

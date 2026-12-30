@@ -37,8 +37,10 @@ analyze = "analyze_cli:main"
 
 # `uv run` installs this group, so `uv run pytest` and `uv run ruff` use the
 # project's .venv and not a pytest or ruff found elsewhere on PATH (e.g. conda).
+# ipykernel: the kernel of darc-el-analysis/*.ipynb.
 [dependency-groups]
 dev = [
+  "ipykernel>=7.4.0",
   "pytest>=9.2.0",
   "ruff>=0.17.8",
   "ty>=1.5.0",
