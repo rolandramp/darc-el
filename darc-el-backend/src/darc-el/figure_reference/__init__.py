@@ -8,10 +8,11 @@ from __future__ import annotations
 
 from .images import write_images
 from .sample import SampledFigure, SampleTooSmall, draw_sample
-from .scoring import Scores, estimated_line, score_figures, scores_table, verdicts_csv
+from .scoring import Scores, estimated_line, score_figures, scores_table, verdicts_workbook
 from .workbook import (
     RecordedFigure,
     SheetMistakes,
+    WorkbookDamaged,
     new_workbook,
     read_recorded,
     read_sample,
@@ -23,6 +24,7 @@ __all__ = [
     "SampledFigure",
     "Scores",
     "SheetMistakes",
+    "WorkbookDamaged",
     "draw_sample",
     "estimated_line",
     "new_workbook",
@@ -30,6 +32,6 @@ __all__ = [
     "read_sample",
     "score_figures",
     "scores_table",
-    "verdicts_csv",
+    "verdicts_workbook",
     "write_images",
 ]

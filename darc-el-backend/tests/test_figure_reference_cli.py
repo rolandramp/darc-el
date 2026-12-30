@@ -1,7 +1,6 @@
 """The Figure Reference Set CLI: drawing the sample, its workbook and images, and the scores."""
 
 import contextlib
-import csv
 import io
 import re
 import tempfile
@@ -129,6 +128,11 @@ class SampleTest(CliFixture):
         value = [cell.value for cell in header].index("Value")
         self.assertEqual({row[value].number_format for row in rows}, {"@"})
 
+    def test_excel_refuses_anything_but_the_choices(self):
+        self.run_cli("sample")
+        lists = load_workbook(self.workbook)["Figures"].data_validations.dataValidation
+        self.assertEqual([item.showErrorMessage for item in lists], [True] * 3)
+
     def test_the_visible_sheets_do_not_tell_what_the_model_read(self):
         _, output, _ = self.run_cli("sample")
 
@@ -201,6 +205,15 @@ class ImagesTest(CliFixture):
         self.assertEqual(code, 0)
         self.assertEqual(first.read_bytes(), before)
 
+    def test_a_damaged_pdf_is_named(self):
+        self.run_cli("sample")
+        (self.source / f"{STEM}.pdf").write_bytes(b"%PDF-1.4 cut off")
+
+        code, _, error = self.run_cli("images")
+
+        self.assertEqual(code, 1)
+        self.assertIn("10.1002/adfm.202107862", error)
+
     def test_a_missing_pdf_is_named(self):
         self.run_cli("sample")
         (self.source / f"{STEM}.pdf").unlink()
@@ -266,13 +279,15 @@ class ScoreFixture(CliFixture):
         self.assertEqual((code, error), (0, ""))
         return output
 
-    def verdicts(self, name="score.csv"):
+    def verdicts(self, name="score.xlsx"):
         """The rows of the list of values."""
         path = self.out / name
         if not path.exists():
             return []
-        with path.open(encoding="utf-8-sig", newline="") as file:
-            return list(csv.DictReader(file))
+        header, *rows = load_workbook(io.BytesIO(path.read_bytes())).active.iter_rows(
+            values_only=True
+        )
+        return [dict(zip(header, (cell or "" for cell in row), strict=True)) for row in rows]
 
     def one(self, recorded, block):
         """The verdicts for one figure."""
@@ -335,6 +350,7 @@ class VerdictTest(ScoreFixture):
         for recorded, read in (
             ("Ni(OH)2", "Ni(OH)$_{2}$"),
             ("S-Fe", "S–Fe"),
+            ("\u0394G", "\u2206G"),
             ("bulk Pt", "Bulk Pt"),
         ):
             with self.subTest(recorded):
@@ -449,7 +465,7 @@ class ReportTest(ScoreFixture):
         self.assertIn("20 held-back figures are left out", usual)
         self.assertEqual(self.table(final)["All"]["Figures"], "1")
         self.assertNotIn("Pd", [v["Material"] for v in self.verdicts()])
-        self.assertEqual([v["Material"] for v in self.verdicts("score_held_back.csv")], ["Pd"])
+        self.assertEqual([v["Material"] for v in self.verdicts("score_held_back.xlsx")], ["Pd"])
 
     def test_a_figure_the_rendition_no_longer_has_is_named_and_not_scored(self):
         first, second, third = self.record()
@@ -487,12 +503,58 @@ class ReportTest(ScoreFixture):
 
     def test_a_list_of_values_that_cannot_be_replaced_is_named_after_the_scores(self):
         self.record()
-        (self.out / "score.csv").mkdir(parents=True)  # as when Excel has it open
+        (self.out / "score.xlsx").mkdir(parents=True)  # as when Excel has it open
         code, output, error = self.run_cli("score")
 
         self.assertEqual(code, 1)
         self.assertEqual(self.table(output)["All"]["Figures"], "3")
-        self.assertIn("score.csv", error)
+        self.assertIn("score.xlsx", error)
+
+    def test_done_figures_of_the_other_part_are_mentioned_when_there_is_nothing_to_score(self):
+        self.fill({self.numbers("kept values", "x")[0]: []})
+        code, _, error = self.run_cli("score")
+        self.assertEqual(code, 2)
+        self.assertIn("1 done figure is held back", error)
+        self.assertNotIn("No figure is done", error)
+
+        self.workbook.write_bytes(ScoreFixture.drawn)
+        self.fill({self.numbers("kept values")[0]: []})
+        code, _, error = self.run_cli("score", "--held-back")
+        self.assertEqual(code, 2)
+        self.assertIn("1 done figure is not held back", error)
+
+    def test_mistakes_of_a_figure_that_is_not_done_can_wait(self):
+        first, second = self.numbers("kept values")[:2]
+        self.fill({first: [{"Value": "1"}], second: [{"Material": "unfinished"}]})
+        workbook = load_workbook(self.workbook)
+        for row in workbook["Figures"].iter_rows(min_row=2):
+            if row[0].value == second:
+                row[5].value = None
+        workbook.save(self.workbook)
+
+        self.assertEqual(self.table(self.score())["All"]["Recorded"], "1")
+
+    def test_text_read_by_the_model_is_never_a_formula_or_a_reason_to_stop(self):
+        [verdict] = self.one([], "- =1+1\x07: 5")
+        self.assertEqual(verdict["Label read"], "=1+1")
+
+    def test_a_damaged_workbook_is_named(self):
+        def without_sheet(workbook):
+            del workbook["Sample"]
+
+        def without_column(workbook):
+            workbook["Figures"]["J1"] = "Number"
+
+        for name, damage in (("sheet", without_sheet), ("column", without_column), ("file", None)):
+            with self.subTest(name):
+                self.workbook.write_bytes(ScoreFixture.drawn if damage else b"no workbook")
+                if damage:
+                    workbook = load_workbook(self.workbook)
+                    damage(workbook)
+                    workbook.save(self.workbook)
+                code, _, error = self.run_cli("score")
+                self.assertEqual(code, 2)
+                self.assertIn(str(self.workbook), error)
 
     def test_a_figure_that_was_not_drawn_is_a_mistake(self):
         self.fill({1: [{"Figure": 999, "Value": "1"}]})

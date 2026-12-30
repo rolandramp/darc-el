@@ -832,7 +832,7 @@ overall scores don't describe the whole Corpus; look at the groups. Figures the 
 - `Unit` is right when it is written after the number, or in brackets in the label or title.
 - A cell left empty means the figure doesn't show it, so there is nothing to get wrong, except that a unit read then is wrong.
 
-`score.csv` in `extracted/figure_reference/` lists every value with its verdict. If a label is right but spelled
+`score.xlsx` in `extracted/figure_reference/` lists every value with its verdict. If a label is right but spelled
 differently, add the spelling after a `|` in the workbook. Estimated Readings and Key Facts are only counted.
 
 20 figures are held back (8, 8 and 4 of the groups). `score --held-back` scores them; do that once, when the reading

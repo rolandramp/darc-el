@@ -115,7 +115,7 @@ def score(args: argparse.Namespace) -> int:
         read_sample,
         score_figures,
         scores_table,
-        verdicts_csv,
+        verdicts_workbook,
     )
     from infra.files import write_atomically
 
@@ -128,6 +128,13 @@ def score(args: argparse.Namespace) -> int:
     sample = read_sample(workbook)
     chosen = [figure for figure in sample if figure.held_back == args.held_back]
     done = [figure for figure in recorded if figure.figure.held_back == args.held_back]
+    if not done and recorded:
+        count = f"{len(recorded)} done figure{' is' if len(recorded) == 1 else 's are'}"
+        if args.held_back:
+            print(f"{count} not held back, and none that is held back.", file=sys.stderr)
+        else:
+            print(f"{count} held back, and none that is not: see --held-back.", file=sys.stderr)
+        return 2
     if not done:
         print(f"No figure is done: mark them in the Done column of {workbook}.", file=sys.stderr)
         return 2
@@ -144,9 +151,9 @@ def score(args: argparse.Namespace) -> int:
         print(f"Figures not scored, because the Rendition does not have them any more: {numbers}")
     if not args.held_back:
         print(f"{len(sample) - len(chosen)} held-back figures are left out (--held-back).")
-    values = Path(args.out) / ("score_held_back.csv" if args.held_back else "score.csv")
+    values = Path(args.out) / ("score_held_back.xlsx" if args.held_back else "score.xlsx")
     try:
-        write_atomically(values, verdicts_csv(scores))
+        write_atomically(values, verdicts_workbook(scores))
     except OSError as exc:
         print(f"{values} could not be written; is it open in Excel? {exc}", file=sys.stderr)
         return 1
@@ -159,8 +166,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.command != "sample" and not Path(args.workbook).exists():
         print(f"{args.workbook} does not exist; `sample` makes it.", file=sys.stderr)
         return 2
+    from figure_reference import WorkbookDamaged
+
     commands = {"sample": make_sample, "images": make_images, "score": score}
-    return commands[args.command](args)
+    try:
+        return commands[args.command](args)
+    except WorkbookDamaged as exc:
+        print(exc, file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

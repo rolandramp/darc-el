@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import csv
 import io
 import re
 import unicodedata
@@ -16,7 +15,7 @@ from text_extraction import number_and_unit, tagged_figures
 from vocabulary import Property
 
 from .sample import Group, SampledFigure
-from .workbook import RecordedFigure, RecordedValue, image_name
+from .workbook import RecordedFigure, RecordedValue, cell_text, image_name
 
 
 class ValueVerdict(NamedTuple):
@@ -61,7 +60,7 @@ def _same_spelling(text: str) -> str:
     """The text without what the same thing is written differently with: sub- and superscripts,
     LaTeX marks, dashes and case."""
     text = unicodedata.normalize("NFKC", text)
-    text = re.sub("[\u2010-\u2015\u2212]", "-", text)
+    text = re.sub("[\u2010-\u2015\u2212]", "-", text).replace("\u2206", "\u0394")
     return " ".join(re.sub(r"[$_^{}\\]", "", text).split())
 
 
@@ -240,23 +239,47 @@ def estimated_line(scores: Scores) -> str:
     return f"Estimated Readings, which ocr_figures never holds: {found}"
 
 
-def verdicts_csv(scores: Scores) -> bytes:
-    """Every value with its verdict, to see what to improve. With a BOM, for Excel."""
+_VERDICT_COLUMNS = {
+    "Figure": 8,
+    "Image": 10,
+    "DOI": 26,
+    "Page": 6,
+    "Group": 17,
+    "Verdict": 17,
+    "Material": 24,
+    "Quantity": 24,
+    "Value": 11,
+    "Unit": 12,
+    "Property": 20,
+    "Title read": 40,
+    "Label read": 40,
+    "Value read": 20,
+    "Material right": 14,
+    "Quantity right": 14,
+    "Unit right": 11,
+    "All right": 11,
+}
+
+
+def verdicts_workbook(scores: Scores) -> bytes:
+    """Every value with its verdict, to see what to improve. A workbook and no CSV: what Excel
+    makes of a CSV depends on its language, down to a date for 1.12."""
+    from openpyxl import Workbook
+    from openpyxl.utils import get_column_letter
 
     def yes(right: bool, verdict: ValueVerdict) -> str:
         return ("yes" if right else "no") if verdict.recorded and verdict.read else ""
 
-    text = io.StringIO()
-    writer = csv.writer(text, lineterminator="\n")
-    writer.writerow(
-        "Figure,Image,DOI,Page,Group,Verdict,Material,Quantity,Value,Unit,Property,"
-        "Title read,Label read,Value read,Material right,Quantity right,Unit right,All right".split(
-            ","
-        )
-    )
+    workbook = Workbook()
+    sheet = workbook.active
+    sheet.title = "Values"
+    sheet.freeze_panes = "B2"
+    sheet.append(list(_VERDICT_COLUMNS))
+    for column, width in enumerate(_VERDICT_COLUMNS.values(), start=1):
+        sheet.column_dimensions[get_column_letter(column)].width = width
     for v in scores.verdicts:
         r = v.recorded
-        writer.writerow(
+        sheet.append(
             [
                 v.figure.number,
                 image_name(v.figure.number),
@@ -264,14 +287,19 @@ def verdicts_csv(scores: Scores) -> bytes:
                 v.figure.page,
                 v.figure.group.value,
                 v.verdict,
-                *((r.material, r.quantity, r.number, r.unit) if r else [""] * 4),
+                *((r.material, r.quantity, str(r.number), r.unit) if r else [""] * 4),
                 r.property.value if r and r.property else "",
-                v.title,
-                *(v.read or ["", ""]),
+                *map(cell_text, (v.title, *(v.read or ("", "")))),
                 yes(v.material, v),
                 yes(v.quantity, v),
                 yes(v.unit, v),
                 yes(v.all_right, v),
             ]
         )
-    return text.getvalue().encode("utf-8-sig")
+        for cell in sheet[sheet.max_row]:
+            if cell.data_type == "f":  # a text that starts with "="
+                cell.data_type = "s"
+    sheet.auto_filter.ref = sheet.dimensions
+    data = io.BytesIO()
+    workbook.save(data)
+    return data.getvalue()

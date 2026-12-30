@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import io
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from decimal import Decimal
 from pathlib import Path
 from typing import Any, NamedTuple
+from zipfile import BadZipFile
 
 from vocabulary import Property
 
@@ -78,6 +79,33 @@ class SheetMistakes(ValueError):
     """What to correct in the sheet, one line per mistake."""
 
 
+class WorkbookDamaged(ValueError):
+    """The file is no workbook that `sample` made, or a sheet or column of it is gone."""
+
+
+def _load(path: Path, sheet: str, columns: Iterable[str]) -> Any:
+    """The sheet, which has these columns. Read from memory, so the file can stay open in Excel."""
+    from openpyxl import load_workbook
+
+    try:
+        workbook = load_workbook(io.BytesIO(path.read_bytes()))
+    except (BadZipFile, KeyError) as exc:
+        raise WorkbookDamaged(f"{path} is no Excel workbook: {exc}") from exc
+    if sheet not in workbook.sheetnames:
+        raise WorkbookDamaged(f'{path} has no sheet "{sheet}" any more')
+    header = {cell.value for cell in workbook[sheet][1]}
+    if gone := [name for name in columns if name not in header]:
+        raise WorkbookDamaged(f'{path}: no column "{gone[0]}" in the sheet "{sheet}" any more')
+    return workbook[sheet]
+
+
+def cell_text(text: str) -> str:
+    """The text without the control characters that a workbook cannot hold."""
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+
+    return ILLEGAL_CHARACTERS_RE.sub("", text)
+
+
 def new_workbook(sample: list[SampledFigure]) -> bytes:
     from openpyxl import Workbook
     from openpyxl.styles import Alignment, Font
@@ -95,7 +123,13 @@ def new_workbook(sample: list[SampledFigure]) -> bytes:
         sheet.column_dimensions[letters[name]].width = width
     for figure in sample:
         sheet.append(
-            [figure.number, image_name(figure.number), figure.doi, figure.page, figure.caption]
+            [
+                figure.number,
+                image_name(figure.number),
+                figure.doi,
+                figure.page,
+                cell_text(figure.caption),
+            ]
         )
         sheet[f"{letters['Caption']}{sheet.max_row}"].alignment = Alignment(vertical="top")
         for _ in range(ROWS_PER_FIGURE - 1):
@@ -110,7 +144,10 @@ def new_workbook(sample: list[SampledFigure]) -> bytes:
     }
     for name, allowed in choices.items():
         validation = DataValidation(
-            type="list", formula1=f'"{",".join(allowed)}"', allow_blank=True
+            type="list",
+            formula1=f'"{",".join(allowed)}"',
+            allow_blank=True,
+            showErrorMessage=True,
         )
         validation.add(f"{letters[name]}2:{letters[name]}{sheet.max_row + 1000}")
         sheet.add_data_validation(validation)
@@ -129,7 +166,7 @@ def new_workbook(sample: list[SampledFigure]) -> bytes:
                 figure.doi,
                 figure.page,
                 "_".join(map(str, figure.box)),
-                figure.caption,
+                cell_text(figure.caption),
                 figure.group.value,
                 "x" if figure.held_back else None,
             )
@@ -145,9 +182,7 @@ def image_name(number: int) -> str:
 
 def read_sample(path: Path) -> list[SampledFigure]:
     """The figures the workbook is about."""
-    from openpyxl import load_workbook
-
-    rows = load_workbook(io.BytesIO(path.read_bytes()))[SAMPLE_SHEET].iter_rows(
+    rows = _load(path, SAMPLE_SHEET, _SAMPLE_COLUMNS).iter_rows(
         min_row=2, max_col=len(_SAMPLE_COLUMNS), values_only=True
     )
     return [
@@ -203,13 +238,12 @@ def _read_value(
 
 
 def read_recorded(path: Path) -> list[RecordedFigure]:
-    """The figures that are done. SheetMistakes lists what is wrong in any row."""
-    from openpyxl import load_workbook
-
+    """The figures that are done. SheetMistakes lists what is wrong in their rows, and rows of no
+    figure; a figure that is not done may be unfinished."""
     recorded = {f.number: RecordedFigure(f, [], [], []) for f in read_sample(path)}
     done: set[int] = set()
-    mistakes: list[str] = []
-    rows = load_workbook(io.BytesIO(path.read_bytes()))[SHEET].iter_rows(values_only=True)
+    mistakes: list[tuple[int | None, str]] = []
+    rows = _load(path, SHEET, _COLUMNS).iter_rows(values_only=True)
     header = next(rows)
     current: Any = None
     for row_number, cells in enumerate(rows, start=2):
@@ -222,7 +256,7 @@ def read_recorded(path: Path) -> list[RecordedFigure]:
             continue
 
         def mistake(text: str) -> None:
-            mistakes.append(f"Row {row_number}: {text}")
+            mistakes.append((figure and figure.figure.number, f"Row {row_number}: {text}"))
 
         figure = recorded.get(int(current)) if str(current).isdigit() else None
         if figure is None:
@@ -237,6 +271,6 @@ def read_recorded(path: Path) -> list[RecordedFigure]:
         if not any(row[n] for n in ("Kind", "Material", "Quantity", "Value", "Unit", "Property")):
             continue
         _read_value(row, figure, mistake)
-    if mistakes:
-        raise SheetMistakes("\n".join(mistakes))
+    if lines := [text for number, text in mistakes if number is None or number in done]:
+        raise SheetMistakes("\n".join(lines))
     return [figure for number, figure in recorded.items() if number in done]

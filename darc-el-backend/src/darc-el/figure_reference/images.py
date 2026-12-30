@@ -26,7 +26,11 @@ def write_images(
             problems[doi] = "no PDF"
             continue
         figures = list(on_page)
-        images = ocr.crop_figures(pdfs[doi].read_bytes(), page, [f.box for f in figures])
+        try:
+            images = ocr.crop_figures(pdfs[doi].read_bytes(), page, [f.box for f in figures])
+        except Exception as exc:  # whatever pdfium makes of a damaged PDF: the others still work
+            problems[doi] = f"{pdfs[doi].name} could not be read: {exc}"
+            continue
         for figure, image in zip(figures, images, strict=True):
             (folder / image_name(figure.number)).write_bytes(image)
     return problems
