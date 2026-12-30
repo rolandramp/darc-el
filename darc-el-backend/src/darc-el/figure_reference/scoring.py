@@ -1,0 +1,277 @@
+"""Scoring the Figure Values of the `ocr_figures` Renditions against the Figure Reference Set."""
+
+from __future__ import annotations
+
+import csv
+import io
+import re
+import unicodedata
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping
+from decimal import Decimal
+from typing import NamedTuple
+
+from corpus import FigureReading, FigureValue, figure_reading_at
+from text_extraction import number_and_unit, tagged_figures
+from vocabulary import Property
+
+from .sample import Group, SampledFigure
+from .workbook import RecordedFigure, RecordedValue, image_name
+
+
+class ValueVerdict(NamedTuple):
+    """A recorded value, the value read for it, or both when their numbers are equal."""
+
+    figure: SampledFigure
+    recorded: RecordedValue | None
+    read: FigureValue | None
+    title: str = ""  # of the chart, as read
+    # Only told when there are both.
+    material: bool = False
+    quantity: bool = False
+    unit: bool = False
+
+    @property
+    def label(self) -> bool:
+        return self.material and self.quantity
+
+    @property
+    def all_right(self) -> bool:
+        return self.label and self.unit
+
+    @property
+    def verdict(self) -> str:
+        if self.read is None:
+            return "missed"
+        if self.recorded is None:
+            return "not in the figure"
+        return "right" if self.all_right else "partly right"
+
+
+class Scores(NamedTuple):
+    figures: list[RecordedFigure]  # the scored ones
+    not_found: list[int]  # figures that the Rendition does not have any more
+    verdicts: list[ValueVerdict]
+
+
+# -- Comparing texts -----------------------------------------------------------------------------
+
+
+def _same_spelling(text: str) -> str:
+    """The text without what the same thing is written differently with: sub- and superscripts,
+    LaTeX marks, dashes and case."""
+    text = unicodedata.normalize("NFKC", text)
+    text = re.sub("[\u2010-\u2015\u2212]", "-", text)
+    return " ".join(re.sub(r"[$_^{}\\]", "", text).split())
+
+
+def _same_unit(unit: str) -> str:
+    """mV/dec, mV dec-1 and mV·dec⁻¹ give the same. Case stays: mW is not MW."""
+    unit = re.sub(r"[\s·⋅*]", "", _same_spelling(unit))
+    return re.sub(r"/([A-Za-z]+)(\d*)", lambda m: f"{m[1]}-{m[2] or 1}", unit)
+
+
+def _spellings(recorded: str) -> list[str]:
+    return [spelling for part in recorded.split("|") if (spelling := part.strip())]
+
+
+def _names(text: str, recorded: str) -> bool:
+    """Whether the text names what was recorded, on its own: NiFe is not in Ce-NiFe. When nothing
+    was recorded, the figure names nothing that could be wrong."""
+    text = _same_spelling(text).casefold()
+    spellings = [re.escape(_same_spelling(s).casefold()) for s in _spellings(recorded)]
+    return not spellings or any(
+        re.search(rf"(?<![\w@/+.\-]){spelling}(?![\w@/+\-(]|\.\d)", text) for spelling in spellings
+    )
+
+
+def _number_and_unit(value: str) -> tuple[Decimal, str] | None:
+    parts = number_and_unit(value)
+    if not parts:
+        return None
+    number, unit = parts
+    if exponent := re.match(r"[eE]([-+]?\d+)", unit):  # 1.0E-4
+        return number.scaleb(int(exponent[1])), unit[exponent.end() :].strip()
+    return number, unit
+
+
+def _unit_is_right(recorded: str, unit: str, stated: str) -> bool:
+    """`stated` is the label and title, which can hold the unit in brackets."""
+    expected = {_same_unit(spelling) for spelling in _spellings(recorded)}
+    if unit or not expected:
+        return _same_unit(unit) in (expected or {""})
+    return any(_same_unit(text) in expected for text in re.findall(r"\(([^()]*)\)", stated))
+
+
+# -- Matching ------------------------------------------------------------------------------------
+
+
+def _compare(
+    figure: SampledFigure, recorded: RecordedValue, read: FigureValue, title: str
+) -> ValueVerdict | None:
+    """None when the numbers differ."""
+    parts = _number_and_unit(read.value)
+    if not parts or parts[0] != recorded.number:
+        return None
+    stated = f"{read.label} ; {title}"
+    return ValueVerdict(
+        figure,
+        recorded,
+        read,
+        title,
+        material=_names(stated, recorded.material),
+        quantity=_names(stated, recorded.quantity),
+        unit=_unit_is_right(recorded.unit, parts[1], stated),
+    )
+
+
+def _judge(recorded: RecordedFigure, reading: FigureReading) -> list[ValueVerdict]:
+    """Each value is matched at most once, the pairs that agree most first."""
+    pairs = [
+        (verdict, i, j)
+        for i, value in enumerate(recorded.printed)
+        for j, read in enumerate(reading.values)
+        if (verdict := _compare(recorded.figure, value, read, reading.title))
+    ]
+    pairs.sort(key=lambda p: (-(p[0].material + p[0].quantity + p[0].unit), p[1], p[2]))
+    matched: dict[int, ValueVerdict] = {}
+    used: set[int] = set()
+    for verdict, i, j in pairs:
+        if i not in matched and j not in used:
+            matched[i] = verdict
+            used.add(j)
+    return [
+        matched.get(i) or ValueVerdict(recorded.figure, value, None)
+        for i, value in enumerate(recorded.printed)
+    ] + [
+        ValueVerdict(recorded.figure, None, read, reading.title)
+        for j, read in enumerate(reading.values)
+        if j not in used
+    ]
+
+
+def score_figures(done: Iterable[RecordedFigure], renditions: Mapping[str, str]) -> Scores:
+    """Score these figures against the Renditions, given by DOI."""
+    ends = {
+        (doi, figure.page, figure.box): figure.end
+        for doi, markdown in renditions.items()
+        for figure in tagged_figures(markdown)
+    }
+    scores = Scores([], [], [])
+    for recorded in done:
+        figure = recorded.figure
+        end = ends.get((figure.doi, figure.page, figure.box))
+        if end is None:
+            scores.not_found.append(figure.number)
+            continue
+        scores.figures.append(recorded)
+        scores.verdicts.extend(_judge(recorded, figure_reading_at(renditions[figure.doi], end)))
+    return scores
+
+
+# -- Output --------------------------------------------------------------------------------------
+
+_TABLE = (
+    "Figures",
+    "Recorded",
+    "Read",
+    "Found",
+    "Recall",
+    "Precision",
+    "Material",
+    "Quantity",
+    "Label",
+    "Unit",
+    "All right",
+)
+
+
+def _percent(part: int, whole: int) -> str:
+    return f"{100 * part / whole:.0f}%" if whole else "-"
+
+
+def _table_row(verdicts: list[ValueVerdict], figures: int, *, read_known: bool) -> list[str]:
+    recorded = sum(v.recorded is not None for v in verdicts)
+    read = sum(v.read is not None for v in verdicts)
+    found = [v for v in verdicts if v.recorded and v.read]
+    parts: list[Callable[[ValueVerdict], bool]] = [
+        lambda v: v.material,
+        lambda v: v.quantity,
+        lambda v: v.label,
+        lambda v: v.unit,
+        lambda v: v.all_right,
+    ]
+    return [
+        str(figures),
+        str(recorded),
+        str(read) if read_known else "-",
+        str(len(found)),
+        _percent(len(found), recorded),
+        _percent(len(found), read) if read_known else "-",
+        *(f"{sum(map(part, found))}/{len(found)}" for part in parts),
+    ]
+
+
+def scores_table(scores: Scores) -> str:
+    """Found: recorded values whose number was read; the columns after Precision are out of those.
+    What was read cannot be told per Property, so neither can the precision."""
+    rows = {"All": _table_row(scores.verdicts, len(scores.figures), read_known=True)}
+    for group in Group:
+        rows[group.value] = _table_row(
+            [v for v in scores.verdicts if v.figure.group == group],
+            sum(f.figure.group == group for f in scores.figures),
+            read_known=True,
+        )
+    for item in Property:
+        about = [v for v in scores.verdicts if v.recorded and v.recorded.property == item]
+        if about:
+            figures = len({v.figure.number for v in about})
+            rows[item.value] = _table_row(about, figures, read_known=False)
+    width = max(map(len, rows)) + 2
+    return "\n".join(
+        name.ljust(width) + "".join(cell.rjust(11) for cell in cells)
+        for name, cells in {"": _TABLE, **rows}.items()
+    )
+
+
+def estimated_line(scores: Scores) -> str:
+    counts = Counter(v.property.value for f in scores.figures for v in f.estimated if v.property)
+    found = ", ".join(f"{name} {count}" for name, count in sorted(counts.items())) or "none"
+    return f"Estimated Readings, which ocr_figures never holds: {found}"
+
+
+def verdicts_csv(scores: Scores) -> bytes:
+    """Every value with its verdict, to see what to improve. With a BOM, for Excel."""
+
+    def yes(right: bool, verdict: ValueVerdict) -> str:
+        return ("yes" if right else "no") if verdict.recorded and verdict.read else ""
+
+    text = io.StringIO()
+    writer = csv.writer(text, lineterminator="\n")
+    writer.writerow(
+        "Figure,Image,DOI,Page,Group,Verdict,Material,Quantity,Value,Unit,Property,"
+        "Title read,Label read,Value read,Material right,Quantity right,Unit right,All right".split(
+            ","
+        )
+    )
+    for v in scores.verdicts:
+        r = v.recorded
+        writer.writerow(
+            [
+                v.figure.number,
+                image_name(v.figure.number),
+                v.figure.doi,
+                v.figure.page,
+                v.figure.group.value,
+                v.verdict,
+                *((r.material, r.quantity, r.number, r.unit) if r else [""] * 4),
+                r.property.value if r and r.property else "",
+                v.title,
+                *(v.read or ["", ""]),
+                yes(v.material, v),
+                yes(v.quantity, v),
+                yes(v.unit, v),
+                yes(v.all_right, v),
+            ]
+        )
+    return text.getvalue().encode("utf-8-sig")

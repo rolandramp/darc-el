@@ -66,15 +66,21 @@ def _leaves(node: Any, labels: tuple[str, ...] = ()) -> Iterator[tuple[tuple[str
         yield labels, node
 
 
+def number_and_unit(value: str) -> tuple[Decimal, str] | None:
+    """The number of a chart's value, and what is written after it; None when it is no number."""
+    match = _VALUE.fullmatch(value)
+    return (Decimal(match["number"]), match["unit"].strip()) if match else None
+
+
 def _candidate(labels: tuple[str, ...], text: str) -> _Candidate | None:
     """A value of the chart, when it is a number. The model often repeats it as its own label."""
     text = _plain(text)
-    match = _VALUE.fullmatch(text)
-    if not match:
+    parts = number_and_unit(text)
+    if not parts:
         return None
     names = [name for name in map(_plain, labels) if name and name != text]
     value = FigureValue(label=", ".join(names), value=text)
-    return _Candidate(value, Decimal(match["number"]))
+    return _Candidate(value, parts[0])
 
 
 def has_numbers(plain: str) -> bool:
@@ -145,7 +151,9 @@ def read_chart(answer: str, plain: str) -> FigureReading:
 _IMAGE_TAG = re.compile(r"<img\s[^>]*?bbox_(\d+)_(\d+)_(\d+)_(\d+)[^>]*>")
 
 
-class _Figure(NamedTuple):
+class Figure(NamedTuple):
+    """A figure that the OCR tagged."""
+
     page: int
     box: tuple[int, int, int, int]
     end: int  # of its image tag, in the Markdown
@@ -155,7 +163,7 @@ class _Figure(NamedTuple):
         return f"{self.page}:{'_'.join(map(str, self.box))}"
 
 
-def _figures(markdown: str) -> list[_Figure]:
+def tagged_figures(markdown: str) -> list[Figure]:
     """The figures in reading order. A tag whose box is empty is none."""
     starts = page_starts(markdown)
     figures = []
@@ -163,7 +171,7 @@ def _figures(markdown: str) -> list[_Figure]:
         page = max((s for s in starts if s[0] < tag.start()), default=None)
         left, top, right, bottom = (min(int(number), 1000) for number in tag.groups())
         if page and left < right and top < bottom:
-            figures.append(_Figure(page[1], (left, top, right, bottom), tag.end()))
+            figures.append(Figure(page[1], (left, top, right, bottom), tag.end()))
     return figures
 
 
@@ -188,7 +196,7 @@ def add_figure_values(
     `before_figure(number, total)` raises, to stop.
     """
     earlier = figures_read(markdown)
-    figures = [f for f in _figures(markdown) if earlier is None or f.id in earlier.failed]
+    figures = [f for f in tagged_figures(markdown) if earlier is None or f.id in earlier.failed]
     blocks: list[tuple[int, str]] = []
     failed: list[str] = []
     values = earlier.values if earlier else 0

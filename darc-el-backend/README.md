@@ -36,6 +36,7 @@ Slices depend on each other in one direction only:
 - Analysis → Corpus, Indexing, Ground Truth
 - Indexing → Corpus
 - Text Extraction → Corpus
+- Figure Reference → Corpus, Text Extraction (only used by its CLI)
 
 `tests/test_import_rules.py` enforces these rules, and also that:
 
@@ -803,6 +804,40 @@ re-extract with the chosen method and `--dois` to choose Documents. Once the
 package is installed, the same command is available as `extract-pdfs`
 (and `analyze_cli.py` as `analyze`).
 
+### How well figures are read
+
+The Figure Reference Set is 100 figures whose values a person recorded by hand, in `config/figure_reference.xlsx`
+(in git). From `darc-el-backend/`:
+
+```bash
+uv run python src/figure_reference_cli.py sample   # once: draws the figures, writes the workbook and the images
+uv run python src/figure_reference_cli.py images   # the images again, from the PDFs
+uv run python src/figure_reference_cli.py score    # compares ocr_figures with the figures marked as done
+```
+
+The images go to `extracted/figure_reference/images/` and are not in git. `sample` never replaces an existing workbook.
+
+**Recording.** Open an image, fill in the rows of its number and put an `x` in `Done`, also when the figure has no
+values. The sheet "How to" says what counts. Don't look at the `ocr_figures` text first: a value the model missed is
+easily missed too. The hidden sheet `Sample` tells which figures have kept values and which are held back.
+
+**The sample** has 40 figures with kept values, 40 without any whose caption suggests a Property and 20 others, so its
+overall scores don't describe the whole Corpus; look at the groups. Figures the OCR did not tag are not in it.
+
+**Scores.** `Found` counts recorded values whose number was read. `Recall` is their share of the recorded values and
+`Precision` their share of the values read. The other columns are out of the found ones:
+
+- `Material` and `Quantity` are right when the label or chart title names them on their own (`NiFe` is not in
+  `Ce-NiFe`); `Label` is both.
+- `Unit` is right when it is written after the number, or in brackets in the label or title.
+- A cell left empty means the figure doesn't show it, so there is nothing to get wrong, except that a unit read then is wrong.
+
+`score.csv` in `extracted/figure_reference/` lists every value with its verdict. If a label is right but spelled
+differently, add the spelling after a `|` in the workbook. Estimated Readings and Key Facts are only counted.
+
+20 figures are held back (8, 8 and 4 of the groups). `score --held-back` scores them; do that once, when the reading
+is no longer changed.
+
 ## Property Analysis
 
 Finds four Properties in the Documents of the Ground Truth and measures how well that
@@ -1407,10 +1442,12 @@ and `expected_matched`, `found_values`, `found_matched` and `found_unscorable`, 
 | `benchmark/` | Benchmark: scoring Findings against the Ground Truth, the summaries, the CSV and text output, and the `/benchmark` route |
 | `corpus_analysis/` | Corpus Analysis: the Reporting Matrix, readiness, export, and the `/corpus` and `/corpus/export` routes |
 | `pipeline/` | Pipeline: the stage order from Text Extraction to the Benchmark, cancelling between stages, the stage reports, its Background Operation and the `/pipeline` routes |
+| `figure_reference/` | Figure Reference Set: drawing the sample, its workbook and images, and scoring `ocr_figures` against it |
 | `service_health/` | Service Health: probing each compose service for its state and version (Strata's `/props` with the registry key), and the `/services/health` route |
 | `src/main.py` | The server: app state, and the router built from every slice's routes |
 | `src/extract_cli.py` | The `extract-pdfs` CLI |
 | `src/analyze_cli.py` | The `analyze` CLI |
+| `src/figure_reference_cli.py` | Makes and scores the Figure Reference Set |
 
 ## Checks and tests
 

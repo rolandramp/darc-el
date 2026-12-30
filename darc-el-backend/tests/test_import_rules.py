@@ -36,6 +36,7 @@ SLICES = frozenset(
         "corpus_analysis",
         "pipeline",
         "service_health",
+        "figure_reference",
     }
 )
 
@@ -52,6 +53,7 @@ BELOW: dict[str, frozenset[str]] = {
         {"corpus", "ground_truth", "text_extraction", "indexing", "analysis", "benchmark"}
     ),
     "service_health": frozenset(),
+    "figure_reference": frozenset({"corpus", "text_extraction"}),
 }
 assert set(BELOW) == SLICES
 
@@ -238,6 +240,7 @@ class ImportRuleTests(unittest.TestCase):
                 "corpus_analysis",
                 "pipeline",
                 "service_health",
+                "figure_reference",
             },
             walked,
         )

@@ -8,6 +8,7 @@ Operation; its HTTP routes are in `text_extraction.routes`.
 from __future__ import annotations
 
 from .figure_operation import FIGURES_KIND, FigureReadingRequest, start_figures
+from .figures import Figure, number_and_unit, tagged_figures
 from .markdown import MarkdownExtractionService, ProgressCallback, StopExtraction
 from .models import (
     BatchExtractionReport,
@@ -50,6 +51,7 @@ __all__ = [
     "ExtractedPage",
     "ExtractionMethod",
     "ExtractionWorkspace",
+    "Figure",
     "FigureCounts",
     "FigureReadingRequest",
     "FileOutcome",
@@ -67,10 +69,12 @@ __all__ = [
     "estimate_image_tokens",
     "load_report",
     "merge_reports",
+    "number_and_unit",
     "parse_page_spec",
     "pdf_stream_parsing_max_tokens",
     "pdf_zlib_max_output_length",
     "read_pdf_pages",
     "start",
     "start_figures",
+    "tagged_figures",
 ]

@@ -34,6 +34,7 @@ from .figures import (
     FigureValue,
     figure_block,
     figure_block_spans,
+    figure_reading_at,
     without_figure_blocks,
 )
 from .records import ChunkRecords, IndexingRecord, TextExtractionOutcome, TextExtractionOutcomes
@@ -85,6 +86,7 @@ __all__ = [
     "extraction_status",
     "figure_block",
     "figure_block_spans",
+    "figure_reading_at",
     "figures_read",
     "file_stem_for_doi",
     "fingerprint",
