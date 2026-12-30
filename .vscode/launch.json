@@ -3,8 +3,12 @@
   "configurations": [
     {
       "name": "DARC-EL: Run",
-      "type": "python",
+      "type": "debugpy",
       "request": "launch",
+      "python": "${workspaceFolder}/darc-el-backend/.venv/bin/python",
+      "windows": {
+        "python": "${workspaceFolder}/darc-el-backend/.venv/Scripts/python.exe"
+      },
       "program": "${workspaceFolder}/darc-el-backend/src/main.py",
       "console": "integratedTerminal",
       "justMyCode": true,
@@ -15,8 +19,12 @@
     },
     {
       "name": "DARC-EL UI: Run",
-      "type": "python",
+      "type": "debugpy",
       "request": "launch",
+      "python": "${workspaceFolder}/darc-el-ui/.venv/bin/python",
+      "windows": {
+        "python": "${workspaceFolder}/darc-el-ui/.venv/Scripts/python.exe"
+      },
       "program": "${workspaceFolder}/darc-el-ui/manage.py",
       "args": [
         "runserver",
@@ -31,8 +39,12 @@
     },
     {
       "name": "DARC-EL: Debug",
-      "type": "python",
+      "type": "debugpy",
       "request": "launch",
+      "python": "${workspaceFolder}/darc-el-backend/.venv/bin/python",
+      "windows": {
+        "python": "${workspaceFolder}/darc-el-backend/.venv/Scripts/python.exe"
+      },
       "program": "${workspaceFolder}/darc-el-backend/src/main.py",
       "console": "integratedTerminal",
       "justMyCode": false,
@@ -40,7 +52,7 @@
       "args": [
         "--llm-config-path",
         "${workspaceFolder}/config/llm_models.yaml"
-      }
+      ]
     }
   ]
 }

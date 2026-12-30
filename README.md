@@ -49,6 +49,25 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
 - `.env` stores runtime environment variables
 - `.env.example` provides a safe template without secrets
 
+## VS Code
+
+Open the repository root and install the recommended extensions. ty then shows type errors in the open files, once both
+projects have their `.venv`. Only `make types` checks all files, and only it reports an import of the other project's
+code or packages.
+
+```bash
+uv sync --project darc-el-backend
+uv sync --project darc-el-ui
+```
+
+On Linux or macOS without the dev container, also run this, and again whenever the UI's `.venv` is recreated or the
+checkout is moved. Otherwise ty cannot find Django, because `.vscode/settings.json` names the UI's packages by their Windows path:
+
+```bash
+mkdir -p darc-el-ui/.venv/Lib
+ln -sfn "$(realpath darc-el-ui/.venv/lib/python3.*/site-packages)" darc-el-ui/.venv/Lib/site-packages
+```
+
 ## Service Documentation
 
 - Backend service documentation: [`darc-el-backend/README.md`](darc-el-backend/README.md)

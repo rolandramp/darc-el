@@ -1,15 +1,42 @@
 {
+    // uv does all of it. "venv" is also the id of the uv backend: the extension has no other id for
+    // it, and creates a "venv" with uv whenever uv is installed.
     "python-envs.defaultEnvManager": "ms-python.python:venv",
-    "python-envs.defaultPackageManager": "ms-python.python:pip",
+    "python-envs.defaultPackageManager": "ms-python.python:uv",
+
+    // Pylance completes and navigates; ty is the only one to report types. Without the first line the
+    // ty extension switches Pylance off, and without "ignore" Pylance repeats ty's import errors.
+    "python.languageServer": "Pylance",
+    "python.analysis.typeCheckingMode": "off",
+    "python.analysis.ignore": ["*"],
     "python.analysis.extraPaths": [
         "./darc-el-backend/src",
         "./darc-el-backend/src/darc-el",
         "./darc-el-ui"
     ],
-    "python.linting.enabled": true,
-    "python.linting.ruffEnabled": true,
-    "python.linting.ruffPath": "ruff",
-    "python.linting.lintOnSave": true,
+    "ty.disableLanguageServices": true,
+
+    // The ty of `make types`.
+    "ty.interpreter": "${workspaceFolder}/darc-el-backend/.venv",
+    // ty reads a project's pyproject.toml only when that project is the opened folder, so both
+    // projects' import roots are repeated here: keep them the same as [tool.ty] in the backend's
+    // pyproject.toml. ty takes one environment. The UI's packages (Django) come from extra-paths, by
+    // their Windows path; .devcontainer/post-create.sh links that path on Linux (without the dev
+    // container: see "VS Code" in the README). So an import of the other project's code or packages
+    // shows no error here: only `make types` reports it.
+    "ty.configuration": {
+        "environment": {
+            "root": [
+                "./darc-el-backend/src",
+                "./darc-el-backend/src/darc-el",
+                "./darc-el-backend",
+                "./darc-el-ui"
+            ],
+            "python": "./darc-el-backend/.venv",
+            "extra-paths": ["./darc-el-ui/.venv/Lib/site-packages"]
+        }
+    },
+
     "markdown.mermaid.enabled": true,
     "markdown.mermaid.theme": "default"
 }
