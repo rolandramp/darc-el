@@ -8,7 +8,7 @@
 {% url 'document_pdf' doi as pdf_url %}
 <div class="document-head">
 <h1>{{ doi }}</h1>
-<p><a href="{% url 'document' %}">← Documents</a> · <a href="{{ pdf_url }}{% if page %}#page={{ page }}{% endif %}" target="_blank" rel="noopener">Open PDF alone</a></p>
+<p><a href="{% url 'documents' %}">← Documents</a> · <a href="{{ pdf_url }}{% if page %}#page={{ page }}{% endif %}" target="_blank" rel="noopener">Open PDF alone</a></p>
 </div>
 
 <div class="document-view">

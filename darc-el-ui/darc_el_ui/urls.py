@@ -41,7 +41,7 @@ urlpatterns = [
     path("monitor/services/", monitor_services, name="monitor_services"),
     path("monitor/models/", monitor_models, name="monitor_models"),
     path("models/", models_page, name="models"),
-    path("document/", document_page, name="document"),
+    path("document/", document_page, name="documents"),
     path("document/ground-truth/file", ground_truth_file, name="ground_truth_file"),
     path(
         "document/ground-truth/values/<path:doi>",

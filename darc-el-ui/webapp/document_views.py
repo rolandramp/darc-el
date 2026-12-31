@@ -1,4 +1,4 @@
-"""Document page: the Corpus as the backend sees it.
+"""Documents page: the Corpus as the backend sees it.
 
 A Document is a PDF in the backend's data folder, named after its DOI. For each
 Rendition (pypdf, OCR, OCR with figures) the page shows whether Text Extraction wrote it and whether
@@ -233,7 +233,7 @@ GROUND_TRUTH_ACTIONS = {
 def ground_truth_file(request):
     """?format=csv|xlsx: the whole Ground Truth as a file that can be imported again."""
     params = {"format": str(request.GET.get("format", ""))}
-    return _download(request, "/ground-truth/file", reverse("document"), params=params)
+    return _download(request, "/ground-truth/file", reverse("documents"), params=params)
 
 
 def ocr_parameters() -> dict[str, Any]:
@@ -547,13 +547,13 @@ def document_page(request):
         messages.error(
             request, f"No Chunk version {chunking!r}; there are: {', '.join(names)}. Pick one."
         )
-        return redirect("document")
+        return redirect("documents")
     if chunking == versions["default"]:
         chunking = ""
     if request.method == "POST":
         _handle_post(request, versions, chunking)
         # Redirect, so the automatic reload does not post the form again.
-        return redirect(reverse("document") + _page_query(chunking, incomplete_only))
+        return redirect(reverse("documents") + _page_query(chunking, incomplete_only))
 
     listing, documents_error = _call("GET", "/documents")
     ground_truth, ground_truth_error = _call("GET", "/ground-truth")
@@ -608,7 +608,7 @@ def document_page(request):
 
     to_read_figures = [document for document in documents if _needs_figures(document)]
     context = {
-        "active_page": "document",
+        "active_page": "documents",
         "renditions": RENDITIONS,
         "chunk_versions": versions,
         "chunking": chunking,
@@ -616,7 +616,7 @@ def document_page(request):
         "shown_rows": incomplete if incomplete_only else rows,
         "incomplete_count": len(incomplete),
         "incomplete_only": incomplete_only,
-        "all_url": _page_query(chunking, False) or reverse("document"),
+        "all_url": _page_query(chunking, False) or reverse("documents"),
         "incomplete_url": _page_query(chunking, True),
         "pending": pending,
         "readiness": readiness,
@@ -640,12 +640,12 @@ def document_page(request):
         "ocr_parameters": ocr_parameters(),
         "refresh_seconds": REFRESH_SECONDS if busy else None,
     }
-    return render(request, "webapp/document.html", context)
+    return render(request, "webapp/documents.html", context)
 
 
 def rendition_page(request, rendition: str, doi: str):
     context = {
-        "active_page": "document",
+        "active_page": "documents",
         "doi": doi,
         "rendition_label": RENDITION_LABELS.get(rendition, rendition),
         "markdown": None,
@@ -676,7 +676,7 @@ def document_view_page(request, doi: str):
     without the others."""
     page = re.fullmatch("0*([1-9][0-9]*)", request.GET.get("page", ""))
     context = {
-        "active_page": "document",
+        "active_page": "documents",
         "doi": doi,
         "page": page[1] if page else None,
         "renditions": RENDITIONS,

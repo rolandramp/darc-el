@@ -733,7 +733,7 @@ class DocumentPageTest(SimpleTestCase):
 
     def test_lists_documents_with_rendition_states(self):
         self.backend()
-        response = self.client.get(reverse("document"))
+        response = self.client.get(reverse("documents"))
         content = response.content.decode()
         self.assertContains(response, DOI_A)
         self.assertIn("stale", content)
@@ -745,7 +745,7 @@ class DocumentPageTest(SimpleTestCase):
     def tables(self, overrides=None):
         """The HTML of the page's three tables with Documents, by their data-pages name."""
         self.backend(overrides)
-        content = self.client.get(reverse("document")).content.decode()
+        content = self.client.get(reverse("documents")).content.decode()
         return {
             name: content.split(f'data-pages="{name}"', 1)[1].split("</table>", 1)[0]
             for name in ("ground-truth", "documents", "not-ready")
@@ -790,7 +790,7 @@ class DocumentPageTest(SimpleTestCase):
 
     def test_shows_readiness_per_rendition_without_calling_corpus(self):
         self.backend()
-        response = self.client.get(reverse("document"))
+        response = self.client.get(reverse("documents"))
         self.assertContains(response, "2 extracted · 1 indexed")
         self.assertContains(response, "0 extracted · 0 indexed")
         self.assertNotIn(("GET", "/corpus"), [(m, p) for m, p, _ in self.calls])
@@ -800,7 +800,7 @@ class DocumentPageTest(SimpleTestCase):
         failed["renditions"]["ocr"]["extraction"]["error"] = "OCR server timed out"
         listing = {"documents": [corpus_document(DOI_A), failed], "count": 2, "index_error": None}
         self.backend({("GET", "/documents"): (200, listing)})
-        content = self.client.get(reverse("document")).content.decode()
+        content = self.client.get(reverse("documents")).content.decode()
         self.assertIn("Documents not ready", content)
         not_ready = content.split("Documents not ready", 1)[1]
         self.assertIn("OCR server timed out", not_ready)
@@ -811,7 +811,7 @@ class DocumentPageTest(SimpleTestCase):
 
     def test_the_not_ready_note_says_where_a_document_to_fix_may_hide(self):
         self.backend()
-        note = " ".join(self.client.get(reverse("document")).content.decode().split())
+        note = " ".join(self.client.get(reverse("documents")).content.decode().split())
         self.assertIn(
             "These Documents get no Property Findings for that Rendition until the problem is fixed: "
             "re-extract or re-index them in the Documents table below, or delete them. There, a "
@@ -821,7 +821,7 @@ class DocumentPageTest(SimpleTestCase):
 
     def test_both_tables_have_paging_controls_that_need_javascript_and_a_place_for_a_menu(self):
         self.backend()
-        content = self.client.get(reverse("document")).content.decode()
+        content = self.client.get(reverse("documents")).content.decode()
         for name, label in (("documents", "Documents per page"), ("not-ready", "Rows per page")):
             with self.subTest(name):
                 self.assertEqual(content.count(f'data-pages="{name}"'), 1)
@@ -841,7 +841,7 @@ class DocumentPageTest(SimpleTestCase):
         ):
             with self.subTest(documents=documents, not_ready=not_ready):
                 self.backend(overrides)
-                response = self.client.get(reverse("document") + query)
+                response = self.client.get(reverse("documents") + query)
                 self.assertContains(response, 'data-pages="documents"', count=documents)
                 self.assertContains(response, 'id="documents-pager"', count=documents)
                 self.assertContains(response, 'data-pages="not-ready"', count=not_ready)
@@ -857,14 +857,14 @@ class DocumentPageTest(SimpleTestCase):
 
     def test_flags_and_counts_possibly_incomplete_documents(self):
         self.incomplete_backend()
-        response = self.client.get(reverse("document"))
+        response = self.client.get(reverse("documents"))
         self.assertContains(response, '<span class="status-badge status-warn incomplete"', count=1)
         self.assertContains(response, "Possibly incomplete (1)")
         self.assertContains(response, 'href="?show=incomplete"')
 
     def test_filters_the_possibly_incomplete_documents(self):
         self.incomplete_backend()
-        response = self.client.get(reverse("document") + "?show=incomplete")
+        response = self.client.get(reverse("documents") + "?show=incomplete")
         table = response.content.decode().split("GET /documents", 1)[1]
         self.assertIn(DOI_A, table)
         self.assertNotIn(DOI_B, table)
@@ -876,24 +876,24 @@ class DocumentPageTest(SimpleTestCase):
     def test_the_filter_stays_after_an_action_and_with_a_chunk_version(self):
         self.incomplete_backend()
         response = self.client.post(
-            reverse("document") + "?show=incomplete", {"action": "delete", "doi": DOI_A}
+            reverse("documents") + "?show=incomplete", {"action": "delete", "doi": DOI_A}
         )
         self.assertRedirects(
-            response, reverse("document") + "?show=incomplete", fetch_redirect_response=False
+            response, reverse("documents") + "?show=incomplete", fetch_redirect_response=False
         )
-        response = self.client.get(reverse("document") + "?show=incomplete")
+        response = self.client.get(reverse("documents") + "?show=incomplete")
         self.assertContains(response, '<input type="hidden" name="show" value="incomplete">')
 
     def test_no_filter_without_possibly_incomplete_documents(self):
         self.backend()
-        self.assertNotContains(self.client.get(reverse("document")), "ossibly incomplete")
+        self.assertNotContains(self.client.get(reverse("documents")), "ossibly incomplete")
 
     def test_failed_extraction_is_not_counted_as_indexed_and_failed_indexing_is_listed(self):
         document = corpus_document(DOI_A, pypdf=("exists", "failed"), ocr=("failed", "indexed"))
         document["renditions"]["pypdf"]["indexing"]["error"] = "Neo4j write failed"
         listing = {"documents": [document], "count": 1, "index_error": "Neo4j is down"}
         self.backend({("GET", "/documents"): (200, listing)})
-        content = self.client.get(reverse("document")).content.decode()
+        content = self.client.get(reverse("documents")).content.decode()
         readiness, not_ready = content.split("Documents not ready", 1)
         self.assertIn("1 extracted · 0 indexed", readiness)
         self.assertIn("0 extracted · 0 indexed", readiness)
@@ -904,11 +904,11 @@ class DocumentPageTest(SimpleTestCase):
 
     def test_no_documents_not_ready_card_when_all_are_fine(self):
         self.backend({("GET", "/documents"): (200, {"documents": [corpus_document(DOI_A)]})})
-        self.assertNotContains(self.client.get(reverse("document")), "Documents not ready")
+        self.assertNotContains(self.client.get(reverse("documents")), "Documents not ready")
 
     def test_ocr_actions_are_disabled_when_the_ocr_server_is_down(self):
         self.backend(health_state="not running")
-        content = self.client.get(reverse("document")).content.decode()
+        content = self.client.get(reverse("documents")).content.decode()
         self.assertIn("OCR Server is not running", content)
         for value, blocked in (("pypdf", False), ("ocr", True), ("ocr_figures", True)):
             with self.subTest(value):
@@ -927,17 +927,17 @@ class DocumentPageTest(SimpleTestCase):
 
     def test_busy_job_disables_actions_and_reloads(self):
         self.backend({("GET", "/renditions/index/status"): (200, {"state": "running", "done": 1})})
-        content = self.client.get(reverse("document")).content.decode()
+        content = self.client.get(reverse("documents")).content.decode()
         self.assertIn('http-equiv="refresh"', content)
         self.assertIn("Indexing is running", content)
 
     def test_extract_one_rendition(self):
         self.backend()
         response = self.client.post(
-            reverse("document"),
+            reverse("documents"),
             {"action": "extract", "doi": DOI_A, "rendition": "ocr", "overwrite": "1"},
         )
-        self.assertRedirects(response, reverse("document"), fetch_redirect_response=False)
+        self.assertRedirects(response, reverse("documents"), fetch_redirect_response=False)
         self.assertEqual(
             self.posted("POST", "/extract/batch"),
             [{"dois": [DOI_A], "methods": ["ocr"], "overwrite": True}],
@@ -945,7 +945,7 @@ class DocumentPageTest(SimpleTestCase):
 
     def test_extract_pending_picks_missing_and_failed(self):
         self.backend()
-        self.client.post(reverse("document"), {"action": "extract_pending", "rendition": "ocr"})
+        self.client.post(reverse("documents"), {"action": "extract_pending", "rendition": "ocr"})
         self.assertEqual(
             self.posted("POST", "/extract/batch"),
             [{"dois": [DOI_A, DOI_B], "methods": ["ocr"], "overwrite": False}],
@@ -956,7 +956,7 @@ class DocumentPageTest(SimpleTestCase):
         self.backend(
             {("GET", "/documents"): (200, {"documents": [document, corpus_document(DOI_B)]})}
         )
-        response = self.client.get(reverse("document"))
+        response = self.client.get(reverse("documents"))
         self.assertContains(response, "<th>OCR with figures</th>", html=True)
         self.assertContains(response, reverse("rendition", args=["ocr_figures", DOI_A]))
         self.assertContains(response, "Extract OCR with figures for 1 missing")
@@ -964,7 +964,7 @@ class DocumentPageTest(SimpleTestCase):
         self.assertContains(response, "1 extracted · 0 indexed", count=1)
         for action in ("extract_pending", "index_pending"):
             data = {"action": action, "rendition": "ocr_figures"}
-            self.client.post(reverse("document"), data)
+            self.client.post(reverse("documents"), data)
         self.assertEqual(
             self.posted("POST", "/extract/batch"),
             [{"dois": [DOI_B], "methods": ["ocr_figures"], "overwrite": False}],
@@ -976,7 +976,7 @@ class DocumentPageTest(SimpleTestCase):
 
     def test_the_page_has_no_switch_for_the_figures(self):
         self.backend()
-        self.assertNotContains(self.client.get(reverse("document")), "skip_figures")
+        self.assertNotContains(self.client.get(reverse("documents")), "skip_figures")
 
     def figures_backend(self, overrides=None):
         """Every case of an OCR with figures Rendition; the DOIs say which."""
@@ -1013,7 +1013,7 @@ class DocumentPageTest(SimpleTestCase):
 
     def figures_row(self, doi):
         """The table row of one Document of figures_backend."""
-        table = self.client.get(reverse("document")).content.decode().split("GET /documents", 1)[1]
+        table = self.client.get(reverse("documents")).content.decode().split("GET /documents", 1)[1]
         return next(row for row in table.split("<tr>") if f">{doi}<" in row)
 
     def test_shows_how_far_the_figures_are_read(self):
@@ -1026,7 +1026,7 @@ class DocumentPageTest(SimpleTestCase):
     def test_offers_read_figures_where_it_would_do_something(self):
         self.figures_backend()
         self.assertContains(
-            self.client.get(reverse("document")), "Read figures for 3 Documents", count=1
+            self.client.get(reverse("documents")), "Read figures for 3 Documents", count=1
         )
         for doi, offered in (
             ("10.1000/failed-images", True),
@@ -1043,7 +1043,7 @@ class DocumentPageTest(SimpleTestCase):
     def test_marks_only_a_rendition_known_to_be_from_an_earlier_ocr(self):
         self.figures_backend()
         self.assertContains(
-            self.client.get(reverse("document")), "from an earlier OCR</span>", count=1
+            self.client.get(reverse("documents")), "from an earlier OCR</span>", count=1
         )
         row = self.figures_row("10.1000/earlier")
         self.assertIn("from an earlier OCR</span>", row)
@@ -1056,14 +1056,16 @@ class DocumentPageTest(SimpleTestCase):
         self.assertIn(warning, self.figures_row("10.1000/failed-images"))
         self.assertIn(warning, self.figures_row("10.1000/earlier"))
         self.assertContains(
-            self.client.get(reverse("document")),
+            self.client.get(reverse("documents")),
             "2 of them already have an OCR with figures Rendition; those Chunk Sets are Stale afterwards.",
         )
 
     def test_reads_the_figures_of_one_document_or_of_all_that_need_it(self):
         self.figures_backend()
-        self.client.post(reverse("document"), {"action": "figures", "doi": "10.1000/failed-images"})
-        self.client.post(reverse("document"), {"action": "figures_pending"})
+        self.client.post(
+            reverse("documents"), {"action": "figures", "doi": "10.1000/failed-images"}
+        )
+        self.client.post(reverse("documents"), {"action": "figures_pending"})
         self.assertEqual(
             self.posted("POST", "/extract/figures"),
             [
@@ -1075,11 +1077,11 @@ class DocumentPageTest(SimpleTestCase):
     def test_reading_figures_can_be_cancelled(self):
         running = {"state": "running", "done": 1, "total": 3, "current": "x, figure 2 of 9"}
         self.figures_backend({("GET", "/extract/figures/status"): (200, running)})
-        response = self.client.get(reverse("document"))
+        response = self.client.get(reverse("documents"))
         self.assertContains(response, "x, figure 2 of 9")
         self.assertContains(response, "Reading figures is running")
         self.assertContains(response, 'value="cancel_figures"')
-        self.client.post(reverse("document"), {"action": "cancel_figures"})
+        self.client.post(reverse("documents"), {"action": "cancel_figures"})
         self.assertEqual(len(self.posted("POST", "/extract/figures/cancel")), 1)
 
     def ocr_registry(self):
@@ -1088,7 +1090,7 @@ class DocumentPageTest(SimpleTestCase):
 
     def test_ocr_model_parameters_are_prefilled_from_the_default_ocr_model(self):
         self.backend(self.ocr_registry())
-        response = self.client.get(reverse("document"))
+        response = self.client.get(reverse("documents"))
         self.assertContains(response, "Model parameters")
         self.assertContains(response, "local-ocr")
         self.assertContains(response, 'name="temperature" value="0.0"')
@@ -1097,7 +1099,7 @@ class DocumentPageTest(SimpleTestCase):
 
     def test_without_the_registry_the_ocr_parameters_are_blank_and_say_why(self):
         self.backend()
-        response = self.client.get(reverse("document"))
+        response = self.client.get(reverse("documents"))
         self.assertContains(response, 'name="max_tokens" value=""')
         self.assertContains(response, "OCR model parameters unavailable")
 
@@ -1106,7 +1108,7 @@ class DocumentPageTest(SimpleTestCase):
             with self.subTest(rendition):
                 self.backend()
                 self.client.post(
-                    reverse("document"),
+                    reverse("documents"),
                     {
                         "action": "extract_pending",
                         "rendition": rendition,
@@ -1134,7 +1136,7 @@ class DocumentPageTest(SimpleTestCase):
     def test_ocr_parameters_are_not_sent_for_pypdf(self):
         self.backend()
         self.client.post(
-            reverse("document"),
+            reverse("documents"),
             {"action": "extract", "doi": DOI_A, "rendition": "pypdf", "max_tokens": "5"},
         )
         self.assertEqual(
@@ -1145,7 +1147,7 @@ class DocumentPageTest(SimpleTestCase):
     def test_an_ocr_parameter_out_of_bounds_starts_nothing(self):
         self.backend()
         response = self.client.post(
-            reverse("document"),
+            reverse("documents"),
             {"action": "extract", "doi": DOI_A, "rendition": "ocr", "request_timeout": "0"},
             follow=True,
         )
@@ -1154,7 +1156,7 @@ class DocumentPageTest(SimpleTestCase):
 
     def test_index_pending_picks_stale_and_not_indexed_with_overwrite(self):
         self.backend()
-        self.client.post(reverse("document"), {"action": "index_pending", "rendition": "pypdf"})
+        self.client.post(reverse("documents"), {"action": "index_pending", "rendition": "pypdf"})
         self.assertEqual(
             self.posted("POST", "/renditions/index"),
             [{"rendition": "pypdf", "dois": [DOI_B], "overwrite": True}],
@@ -1164,7 +1166,7 @@ class DocumentPageTest(SimpleTestCase):
         self.backend()
         upload = SimpleUploadedFile("a.pdf", b"%PDF-1.7", content_type="application/pdf")
         response = self.client.post(
-            reverse("document"),
+            reverse("documents"),
             {"action": "upload", "files": [upload], "extract": ["pypdf"]},
             follow=True,
         )
@@ -1174,13 +1176,13 @@ class DocumentPageTest(SimpleTestCase):
 
     def test_upload_extracts_ocr_with_figures_only_when_ticked(self):
         self.backend()
-        page = self.client.get(reverse("document")).content.decode()
+        page = self.client.get(reverse("documents")).content.decode()
         box = found(r'<input[^>]*name="extract" value="ocr_figures"[^>]*>', page)
         self.assertNotIn("checked", box[0])
         for extract in (["pypdf"], ["ocr_figures"]):
             upload = SimpleUploadedFile("a.pdf", b"%PDF-1.7", content_type="application/pdf")
             self.client.post(
-                reverse("document"), {"action": "upload", "files": [upload], "extract": extract}
+                reverse("documents"), {"action": "upload", "files": [upload], "extract": extract}
             )
         sent = [kwargs["data"] for _, path, kwargs in self.requests if path == "/upload"]
         self.assertEqual(sent, [{"extract": ["pypdf"]}, {"extract": ["ocr_figures"]}])
@@ -1188,27 +1190,27 @@ class DocumentPageTest(SimpleTestCase):
     def test_delete(self):
         self.backend()
         response = self.client.post(
-            reverse("document"), {"action": "delete", "doi": DOI_A}, follow=True
+            reverse("documents"), {"action": "delete", "doi": DOI_A}, follow=True
         )
         self.assertContains(response, "Its Property Findings are kept.")
 
     def test_conflict_is_shown(self):
         self.backend({("POST", "/extract/batch"): (409, {"detail": "Indexing is running"})})
         response = self.client.post(
-            reverse("document"),
+            reverse("documents"),
             {"action": "extract", "doi": DOI_A, "rendition": "pypdf"},
             follow=True,
         )
         self.assertContains(response, "Indexing is running")
 
     def ground_truth_card(self):
-        content = self.client.get(reverse("document")).content.decode()
+        content = self.client.get(reverse("documents")).content.decode()
         return content.split('id="ground-truth"', 1)[1].split("</section>", 1)[0]
 
     def import_file(self, **fields):
         upload = SimpleUploadedFile("mine.csv", b"doi,material")
         return self.client.post(
-            reverse("document"),
+            reverse("documents"),
             {"action": "ground_truth_import", "ground_truth": upload, **fields},
             follow=True,
         )
@@ -1281,7 +1283,7 @@ class DocumentPageTest(SimpleTestCase):
         gone = (404, {"detail": "There is no Ground Truth to download"})
         self.backend({("GET", "/ground-truth/file"): gone})
         response = self.client.get(reverse("ground_truth_file"), {"format": "csv"}, follow=True)
-        self.assertRedirects(response, reverse("document"))
+        self.assertRedirects(response, reverse("documents"))
         self.assertContains(response, "There is no Ground Truth to download")
 
     def test_the_ground_truth_card_says_why_it_cannot_be_read(self):
@@ -1339,7 +1341,7 @@ class DocumentPageTest(SimpleTestCase):
     def test_an_import_without_a_file_is_not_sent(self):
         self.backend()
         response = self.client.post(
-            reverse("document"), {"action": "ground_truth_import"}, follow=True
+            reverse("documents"), {"action": "ground_truth_import"}, follow=True
         )
         self.assertContains(response, "Choose a Ground Truth file")
         self.assertNotIn("/ground-truth/import", [path for _, path, _ in self.calls])
@@ -1350,7 +1352,7 @@ class DocumentPageTest(SimpleTestCase):
     def test_delete_one_documents_ground_truth(self):
         self.backend()
         response = self.client.post(
-            reverse("document"), {"action": "ground_truth_delete", "doi": NO_PDF}, follow=True
+            reverse("documents"), {"action": "ground_truth_delete", "doi": NO_PDF}, follow=True
         )
         self.assertContains(response, f"Ground Truth of {NO_PDF} deleted")
         self.assertEqual(self.deleted(), [f"/ground-truth/{NO_PDF}"])
@@ -1358,7 +1360,7 @@ class DocumentPageTest(SimpleTestCase):
     def test_delete_without_a_doi_deletes_nothing(self):
         self.backend()
         response = self.client.post(
-            reverse("document"), {"action": "ground_truth_delete", "doi": " "}, follow=True
+            reverse("documents"), {"action": "ground_truth_delete", "doi": " "}, follow=True
         )
         self.assertContains(response, "No Document given")
         self.assertEqual(self.deleted(), [])
@@ -1369,7 +1371,7 @@ class DocumentPageTest(SimpleTestCase):
         path = "/ground-truth/10.1000/%2E%2E/%2E%2E/documents/10.1039/victim"
         self.backend({("DELETE", path): (400, {"detail": "not a DOI"})})
         response = self.client.post(
-            reverse("document"), {"action": "ground_truth_delete", "doi": doi}, follow=True
+            reverse("documents"), {"action": "ground_truth_delete", "doi": doi}, follow=True
         )
         self.assertContains(response, "not a DOI")
         self.assertEqual(self.deleted(), [path])
@@ -1377,7 +1379,7 @@ class DocumentPageTest(SimpleTestCase):
     def test_delete_the_whole_ground_truth(self):
         self.backend()
         response = self.client.post(
-            reverse("document"), {"action": "ground_truth_delete_all"}, follow=True
+            reverse("documents"), {"action": "ground_truth_delete_all"}, follow=True
         )
         self.assertContains(response, "Ground Truth of 2 Documents deleted")
         self.assertContains(response, "Property Findings are kept")
@@ -1393,7 +1395,7 @@ class DocumentPageTest(SimpleTestCase):
             {"action": "ground_truth_delete", "doi": NO_PDF},
         ):
             with self.subTest(form["action"]):
-                response = self.client.post(reverse("document"), form, follow=True)
+                response = self.client.post(reverse("documents"), form, follow=True)
                 self.assertContains(response, "No Ground Truth there")
                 self.assertNotContains(response, "Findings are kept.</p>")
 
@@ -4290,10 +4292,10 @@ class DocumentPageChunkVersionTest(SimpleTestCase):
             self.addCleanup(target.stop)
 
     def page(self, query=""):
-        return self.client.get(reverse("document") + query)
+        return self.client.get(reverse("documents") + query)
 
     def started(self, query, **form):
-        self.client.post(reverse("document") + query, {"rendition": "pypdf", **form})
+        self.client.post(reverse("documents") + query, {"rendition": "pypdf", **form})
         return [body for method, _, body in self.calls if method == "POST"]
 
     def test_offers_the_versions_and_shows_the_default_ones_state(self):
@@ -4326,16 +4328,16 @@ class DocumentPageChunkVersionTest(SimpleTestCase):
 
     def test_one_document_is_indexed_with_the_chosen_version_which_stays_chosen(self):
         response = self.client.post(
-            reverse("document") + "?chunking=small",
+            reverse("documents") + "?chunking=small",
             {"action": "index", "doi": DOI_B, "rendition": "pypdf"},
         )
-        self.assertRedirects(response, reverse("document") + "?chunking=small")
+        self.assertRedirects(response, reverse("documents") + "?chunking=small")
         body = next(body for method, _, body in self.calls if method == "POST")
         self.assertEqual((body["dois"], body["chunking"]), ([DOI_B], "small"))
 
     def test_an_unknown_version_starts_nothing_and_says_so(self):
         response = self.client.post(
-            reverse("document") + "?chunking=nope",
+            reverse("documents") + "?chunking=nope",
             {"action": "index_pending", "rendition": "pypdf"},
             follow=True,
         )
@@ -4361,7 +4363,9 @@ class DocumentPageChunkVersionTest(SimpleTestCase):
         self.assertNotContains(self.page("?chunking=small"), "No Document needs this")
 
     def test_an_unknown_version_does_not_stop_other_actions(self):
-        self.client.post(reverse("document") + "?chunking=gone", {"action": "delete", "doi": DOI_A})
+        self.client.post(
+            reverse("documents") + "?chunking=gone", {"action": "delete", "doi": DOI_A}
+        )
         self.assertIn("DELETE", [method for method, _, _ in self.calls])
 
 

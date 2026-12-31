@@ -51,7 +51,7 @@ docker compose up -d --build --force-recreate darc-el-ui
 - Monitor page: `/monitor` (health of every compose service, from the backend, plus the Provider Status of the Model Registry; the page opens at once and loads the two cards from `/monitor/services/` and `/monitor/models/`)
 - Models page: `/models` (add, edit and remove Providers, store their API keys, register models from what each endpoint lists or by name, edit each model's role and Model Parameters (a chat model's `temperature`, `top_p` and `reasoning_effort` can be "not sent", saved as `null`), and choose the default chat, embedding and OCR models; saved by the backend and live at once)
 - Prompts page: `/prompts` (the Prompt Sets, with one page per Property at `/prompts/<property>/` to edit, restore, download, upload (YAML, with an optional note) and try them; the whole prompt history as a zip, downloaded and uploaded here: after an upload a table shows per Property the versions added, how many were skipped and the latest, and a refused zip lists every problem)
-- Document page: `/document`, with one page per Document at `/document/view/<doi>/` (its PDF beside its Ground Truth or one of its Renditions)
+- Documents page: `/document`, with one page per Document at `/document/view/<doi>/` (its PDF beside its Ground Truth or one of its Renditions)
 - Analysis page: `/analysis` (Property Analysis), with one page per run at `/analysis/runs/<id>/`
 
 The UI includes a top menu with `Monitor`, `Document`, `Analysis`, `Prompts` and `Models` items.
