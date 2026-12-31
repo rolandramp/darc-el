@@ -4,7 +4,9 @@ import re
 import runpy
 import tempfile
 import threading
+from contextlib import redirect_stderr
 from html import unescape
+from io import StringIO
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -17,6 +19,7 @@ from django.http import QueryDict
 from django.test import SimpleTestCase, override_settings
 from django.urls import reverse
 from django.utils.html import strip_tags
+from django.utils.log import configure_logging
 
 from webapp import analysis_views, document_views, health
 
@@ -2198,6 +2201,71 @@ class DocumentTextTest(SimpleTestCase):
     def test_a_doi_cannot_lead_to_another_backend_route(self):
         self.text(lambda request: httpx.Response(200, text="x"), doi="10.1/../a?b#c")
         self.assertEqual(self.asked, ["/documents/10.1/%2E%2E/a%3Fb%23c/renditions/ocr"])
+
+
+class ErrorPageTest(SimpleTestCase):
+    """The tests run with debug off, as the test runner sets it."""
+
+    def assert_own_page(self, response, status):
+        page = response.content.decode()
+        self.assertEqual(response.status_code, status)
+        self.assertIn(f'<a href="{reverse("home")}" class="btn btn-link">', page)
+        for address in re.findall(r'(?:src|href)="(/static/[^"]*)"', page):
+            with self.subTest(address=address):
+                file = self.client.get(address)
+                self.assertEqual(file.status_code, 200)
+                file.close()
+        self.assertRegex(page, r'<link rel="stylesheet" href="/static/webapp/styles\.css')
+        return page
+
+    def test_an_unknown_address_shows_the_own_page(self):
+        page = self.assert_own_page(self.client.get("/no/such-page/"), 404)
+        self.assertIn("Page not found", page)
+
+    def test_a_missing_page_does_not_show_the_reason_from_the_code(self):
+        page = self.assert_own_page(self.client.get("/prompts/no-such-property/"), 404)
+        self.assertNotIn("unknown Property", page)
+
+    def crash(self, target, error):
+        """The entry page's answer when `target` raises `error`."""
+        self.client.raise_request_exception = False
+        # assertLogs also keeps the traceback out of the test output.
+        with patch(target, side_effect=error), self.assertLogs("django.request", "ERROR"):
+            return self.client.get(reverse("home"))
+
+    def test_a_crash_shows_the_own_page_without_the_exception(self):
+        response = self.crash("webapp.views.render", RuntimeError("the crash's own text"))
+        page = self.assert_own_page(response, 500)
+        self.assertIn("make ui-logs", page)
+        self.assertNotIn("the crash", unescape(page))
+        self.assertNotIn("RuntimeError", page)
+
+    def test_a_crash_that_breaks_every_other_page_still_shows_the_own_page(self):
+        response = self.crash("django.contrib.staticfiles.finders.find", OSError("disk"))
+        self.assert_own_page(response, 500)
+
+
+class ErrorLogTest(SimpleTestCase):
+    def console(self, debug: bool, address: str, status: int) -> str:
+        """What the UI writes to the console for a request to `address`, while the entry page crashes."""
+        self.addCleanup(configure_logging, settings.LOGGING_CONFIG, settings.LOGGING)
+        self.client.raise_request_exception = False
+        crash = patch("webapp.views.render", side_effect=RuntimeError("the crash's own text"))
+        with redirect_stderr(StringIO()) as console, override_settings(DEBUG=debug), crash:
+            # The log handlers keep the console they find when they are made.
+            configure_logging(settings.LOGGING_CONFIG, settings.LOGGING)
+            self.assertEqual(self.client.get(address).status_code, status)
+        return console.getvalue()
+
+    def test_a_crash_is_logged_once_with_its_traceback(self):
+        for debug in (False, True):
+            with self.subTest(debug=debug):
+                console = self.console(debug, reverse("home"), 500)
+                self.assertEqual(console.count("Traceback (most recent call last)"), 1, console)
+                self.assertEqual(console.count("RuntimeError: the crash's own text"), 1, console)
+
+    def test_with_debug_off_an_unknown_address_is_not_logged_as_an_error(self):
+        self.assertEqual(self.console(False, "/no/such-page/", 404), "")
 
 
 class StylesheetTest(SimpleTestCase):

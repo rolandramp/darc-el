@@ -1,0 +1,27 @@
+{# Stands alone, with fixed addresses and no tags: whatever broke the other pages must not break this one too. #}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Something went wrong - DARC-EL UI</title>
+    <link rel="icon" type="image/png" href="/static/webapp/images/darc-el.png">
+    <link rel="stylesheet" href="/static/webapp/styles.css">
+</head>
+<body>
+    <main class="page">
+        <nav class="menu" aria-label="Main menu">
+            <a href="/" class="brand" aria-label="DARC-EL Home">
+                <img class="brand-logo" src="/static/webapp/images/darc-el.png" alt="DARC-EL logo">
+                <span class="brand-text">DARC-EL UI</span>
+            </a>
+        </nav>
+
+        <h1>Something went wrong</h1>
+        <article class="card">
+            <p>The UI could not show this page. The details are in the UI's log (<code>make ui-logs</code>).</p>
+            <a href="/" class="btn btn-link">Go to the entry page</a>
+        </article>
+    </main>
+</body>
+</html>

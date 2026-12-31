@@ -94,6 +94,22 @@ WHITENOISE_USE_FINDERS = True
 WHITENOISE_AUTOREFRESH = DEBUG or "runserver" in sys.argv
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
+# With debug on, Django's own handler already writes a crash and its traceback to the console. With debug off that
+# handler is silent, so this one takes over: one of the two writes, never both.
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "filters": {"debug_off": {"()": "django.utils.log.RequireDebugFalse"}},
+    "handlers": {
+        "crashes": {
+            "class": "logging.StreamHandler",
+            "level": "ERROR",
+            "filters": ["debug_off"],
+        },
+    },
+    "loggers": {"django.request": {"handlers": ["crashes"]}},
+}
+
 BACKEND_BASE_URL = os.getenv("BACKEND_BASE_URL", "http://localhost:8000").rstrip("/")
 
 # Opened by the browser, so it stays the host URL even inside compose.

@@ -41,6 +41,10 @@ such as a prompt trial of up to 10 minutes, holds one thread and is not cut off,
 [WhiteNoise](https://whitenoise.readthedocs.io) serves the CSS and images from the app folders, without `collectstatic`. It
 also does so under `runserver` with debug off, where an edited file shows without a restart.
 
+With debug off, an unknown address and a crash show the UI's own pages (`webapp/templates/404.html` and `500.html`),
+without system details. A crash is written to the console with its traceback, with debug on and off: `make ui-logs`
+shows it for the container.
+
 ## UI Environment Variables
 
 - `BACKEND_BASE_URL`: Base URL for the backend API consumed by the UI, Service Health included.
