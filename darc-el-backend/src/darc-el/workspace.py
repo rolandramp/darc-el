@@ -343,7 +343,7 @@ class Workspace:
 
     def replace(self, **changes: Any) -> Workspace:
         """A fresh Workspace with some inputs changed; it shares nothing that this one opened."""
-        inputs = {
+        inputs: dict[str, Any] = {
             "source_root": self.source_root,
             "extracted_root": self.extracted_root,
             "ground_truth": self.ground_truth_source,

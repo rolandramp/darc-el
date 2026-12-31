@@ -75,8 +75,13 @@ class BackgroundOperationsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_running_job_blocks_until_it_finishes(self):
         release = threading.Event()
+
+        def work(operation):
+            release.wait(5)
+            return {}
+
         with self.operations.reserve("extraction") as slot:
-            task = slot.start(lambda operation: release.wait(5) and {}, fields={}, message="")
+            task = slot.start(work, fields={}, message="")
         with self.assertRaises(OperationBusy) as busy:
             self.operations.reserve("indexing")
         self.assertEqual(str(busy.exception), "Text Extraction is running")
@@ -122,7 +127,11 @@ class BackgroundOperationsTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_cleanup_runs_after_success_and_failure(self):
         closed = []
-        for work in (lambda operation: {}, lambda operation: 1 / 0):
+
+        def failing(operation):
+            return {"never": 1 / 0}
+
+        for work in (lambda operation: {}, failing):
             with self.operations.reserve("indexing") as slot:
                 task = slot.start(
                     work, fields={}, message="", cleanup=[lambda: closed.append(True)]
@@ -194,7 +203,11 @@ class LaunchTest(unittest.IsolatedAsyncioTestCase):
     async def test_busy_slot_opens_nothing(self):
         self.operations.status("extraction")["state"] = "running"
         with self.assertRaises(OperationBusy):
-            await self.operations.launch("indexing", self.open, lambda r: None)
+            await self.operations.launch(
+                "indexing",
+                self.open,
+                lambda r: self.fail("set up while another operation runs"),
+            )
         self.assertEqual(self.resources, [])
 
     async def test_started_work_uses_the_resources_and_closes_them_when_it_ends(self):

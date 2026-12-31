@@ -6,6 +6,7 @@ from pathlib import Path
 
 _SCRIPT = Path(__file__).resolve().parents[1] / "langfuse_env.py"
 _spec = importlib.util.spec_from_file_location("langfuse_env", _SCRIPT)
+assert _spec is not None and _spec.loader is not None
 langfuse_env = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(langfuse_env)
 fill_env = langfuse_env.fill_env

@@ -53,7 +53,7 @@ def start_figures(request: FigureReadingRequest) -> Callable[[FigureWorkspace], 
         else:
             dois = [doi for doi in available if doi in pdfs]
         service = workspace.text_extraction_service([ExtractionMethod.OCR_FIGURES])
-        ocr = service.ocr_service.figure_parameters()
+        ocr = service.required_ocr_service("Reading figures").figure_parameters()
 
         def work(operation: OperationInterface) -> dict[str, Any]:
             outcomes: list[FileOutcome] = []

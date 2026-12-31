@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from enum import Enum
 from pathlib import Path
@@ -145,7 +145,7 @@ def stop_tracing() -> None:
 
 
 @contextmanager
-def tracing_active() -> Iterator[None]:
+def tracing_active() -> Generator[None]:
     """Tracing started for the duration of a command, and stopped after it even when it fails."""
     start_tracing()
     try:
@@ -161,7 +161,7 @@ def trace_scope(
     session_id: str | None = None,
     metadata: Mapping[str, Any] | None = None,
     tags: Sequence[str] = (),
-) -> Iterator[str | None]:
+) -> Generator[str | None]:
     """One Langfuse Trace named `name` for every traced call made inside the block, in the
     Session `session_id` when one is given, carrying `metadata` and `tags`. The block gets the
     Trace's id, or None when no Trace was opened.

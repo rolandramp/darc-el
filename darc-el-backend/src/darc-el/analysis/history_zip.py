@@ -318,11 +318,11 @@ def _check_versions(
             problems[name].append(str(exc))
             refused_bytes += len(contents[name])
             continue
-        if not invalid:
+        if not invalid:  # so every field is there
             versions.append(
                 PromptSetVersion(
-                    property=prop,
-                    number=number,
+                    property=listed["property"],
+                    number=listed["number"],
                     text=text,
                     created_at=listed["created_at"],
                     note=listed["note"],

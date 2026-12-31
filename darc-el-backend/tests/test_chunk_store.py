@@ -8,12 +8,13 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 
 from corpus import SourceText
-from indexing import ChunkSet, InMemoryChunkStore, Neo4jChunkStore, RenditionChunk
+from indexing import ChunkSet, ChunkStore, InMemoryChunkStore, Neo4jChunkStore, RenditionChunk
 from infra.neo4j import CONSTRAINTS, Neo4jConnection, reset_applied
 from neo4j.exceptions import ServiceUnavailable
 from vocabulary import Rendition
 
 from tests.fakes import WINDOW
+from tests.typed import ContractCase, present
 
 NEO4J_TEST_URI = os.getenv("NEO4J_TEST_URI")
 DOI = "10.1000/a"
@@ -85,7 +86,9 @@ class UnreachableNeo4jTest(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 9)
 
 
-class ChunkStoreContract:
+class ChunkStoreContract(ContractCase):
+    store: ChunkStore
+
     def index(self, chunk_set, vectors, doi=DOI, source_hash="h", rendition=OCR):
         chunks = [
             RenditionChunk(
@@ -222,7 +225,7 @@ class InMemoryChunkStoreTest(ChunkStoreContract, unittest.TestCase):
 class Neo4jFixture(unittest.TestCase):
     def setUp(self):
         self.connection = Neo4jConnection(
-            uri=NEO4J_TEST_URI,
+            uri=present(NEO4J_TEST_URI),
             user=os.getenv("NEO4J_TEST_USER", "neo4j"),
             password=os.getenv("NEO4J_TEST_PASS", ""),
         )

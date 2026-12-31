@@ -92,7 +92,7 @@ def start(request: BatchExtractionRequest) -> Callable[[ExtractionWorkspace], La
         methods = [method.value for method in request.methods]
         # The effective OCR model and Model Parameters; recorded only when it is used.
         ocr_record = (
-            {"ocr": service.ocr_service.model_parameters()}
+            {"ocr": service.required_ocr_service("OCR extraction").model_parameters()}
             if any(method.uses_ocr_model for method in request.methods)
             else {}
         )

@@ -3,6 +3,7 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from analysis import (
@@ -53,13 +54,14 @@ from tests.paths import REPO_ROOT
 from tests.test_analysis_run_service import RunFixture
 from tests.test_pipeline import PROPERTIES, PipelineFixture, stages
 from tests.test_retrieval import FakeEmbedder
+from tests.typed import present
 
 A, B, C = "10.1000/a", "10.1000/b", "10.1000/c"
 OP, ST = Property.OVERPOTENTIAL, Property.STABILITY
 
 
 def make_run(run_id, method=AnalysisMethod.PROMPTED, model="m", scope="corpus", **extra):
-    data = {
+    data: dict[str, Any] = {
         "id": run_id,
         "method": method,
         "rendition": Rendition.OCR,
@@ -152,7 +154,7 @@ class ReportingMatrixTest(unittest.TestCase):
                 "stability:retrieval:ocr",
             ],
         )
-        rows = {row["doi"]: row for row in matrix.rows}
+        rows = {str(row["doi"]): row for row in matrix.rows}
         self.assertEqual(sorted(rows), [A, B, C])
         self.assertEqual(rows[A]["overpotential:prompted:ocr"], "yes")
         self.assertEqual(rows[A]["stability:prompted:ocr"], "unverified")
@@ -297,7 +299,7 @@ class CorpusPipelineTest(PipelineFixture):
         self.assertEqual(len(report.dois), 3)
         self.assertEqual(report.missing_pdfs, [])
         self.assertEqual(stages(report)["benchmark"].state, "skipped")
-        run = self.store.get_run(report.run_ids[0])
+        run = present(self.store.get_run(report.run_ids[0]))
         self.assertEqual((run.scope, len(run.dois)), ("corpus", 3))
 
     def test_default_scope_stays_ground_truth(self):
@@ -306,7 +308,7 @@ class CorpusPipelineTest(PipelineFixture):
         )
         self.assertEqual(report.scope, "ground_truth")
         self.assertEqual(len(report.dois), 2)
-        self.assertEqual(self.store.get_run(report.run_ids[0]).scope, "ground_truth")
+        self.assertEqual(present(self.store.get_run(report.run_ids[0])).scope, "ground_truth")
 
 
 class CorpusRouteTest(unittest.TestCase):

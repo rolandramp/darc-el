@@ -1,4 +1,4 @@
-# The repo's checks (scripts/check.py: Ruff lint, Ruff format on changed files, the backend,
+# The repo's checks (scripts/check.py: Ruff lint, Ruff format on changed files, ty, the backend,
 # UI and scripts tests) on every push and pull request. Same command as `make check`; the second job
 # is `make test-ui-browser`, with the Node and Chrome of the runner image.
 name: check
@@ -15,8 +15,6 @@ jobs:
         with:
           fetch-depth: 0  # format-check diffs against the merge-base with main
       - uses: astral-sh/setup-uv@v10.4.2
-        with:
-          python-version: "3.15"
       - run: uv run --no-project python scripts/check.py
         env:
           # After a push to main, origin/main is HEAD itself: compare with what main was before it.
@@ -27,6 +25,4 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
-        with:
-          python-version: "3.15"
       - run: uv run --no-project python scripts/check.py test-ui-browser

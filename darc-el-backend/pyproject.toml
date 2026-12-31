@@ -1,5 +1,5 @@
 [build-system]
-requires = ["hatch>=1.18.2", "hatchling>=1.33.0"]
+requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
 
 [project]
@@ -11,7 +11,7 @@ license = { file = "LICENSE" }
 authors = [
   { name = "Roland Ramp" },
 ]
-requires-python = ">=3.12"
+requires-python = ">=3.15"
 dependencies = [
   "fastapi>=0.170.5",
   "httpx>=0.29.0",
@@ -35,22 +35,19 @@ darc-el-server = "main:main"
 extract-pdfs = "extract_cli:main"
 analyze = "analyze_cli:main"
 
-[project.optional-dependencies]
-dev = [
-  "pytest>=9.2.0",
-  "ruff>=0.17.8",
-]
-
 # `uv run` installs this group, so `uv run pytest` and `uv run ruff` use the
 # project's .venv and not a pytest or ruff found elsewhere on PATH (e.g. conda).
+# ipykernel: the kernel of darc-el-analysis/*.ipynb.
 [dependency-groups]
 dev = [
+  "ipykernel>=7.4.0",
   "pytest>=9.2.0",
   "ruff>=0.17.8",
+  "ty>=1.5.0",
 ]
 
 [tool.ruff]
-target-version = "py313"
+target-version = "py315"
 line-length = 100
 src = ["src", "tests"]
 exclude = [
@@ -69,3 +66,7 @@ include = ["src/main.py", "src/extract_cli.py", "src/analyze_cli.py"]
 
 [tool.hatch.build.targets.sdist]
 include = ["src/main.py", "src/extract_cli.py", "src/analyze_cli.py", "README.md", "pyproject.toml"]
+
+# The same import roots as `tests/conftest.py`, plus the project folder for `tests.…` imports.
+[tool.ty.environment]
+root = ["./src", "./src/darc-el", "."]

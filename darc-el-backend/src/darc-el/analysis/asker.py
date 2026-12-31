@@ -375,7 +375,7 @@ def _provider_message(exc: Exception) -> str:
         if isinstance(raw, str):
             try:
                 message = json.loads(raw).get("message")
-            except (json.JSONDecodeError, AttributeError):
+            except json.JSONDecodeError, AttributeError:
                 message = raw
             if message:
                 return str(message)

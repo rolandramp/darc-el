@@ -15,6 +15,7 @@ from corpus import (
 from vocabulary import Rendition
 
 from tests.fakes import markdown
+from tests.typed import present
 
 
 class SplitPagesTest(unittest.TestCase):
@@ -99,7 +100,7 @@ class RenditionStoreTest(unittest.TestCase):
         (self.root / "ocr" / "10.1000_old.md").write_text(markdown({1: "a"}), encoding="utf-8")
         for rendition in Rendition:
             self.assertNotIn("10.1000/old", self.store.available(rendition))
-        message = misplaced_ocr(self.root)
+        message = present(misplaced_ocr(self.root))
         self.assertIn("1 OCR texts", message)
         self.assertIn(str(self.root / "ocr" / "plain"), message)
 

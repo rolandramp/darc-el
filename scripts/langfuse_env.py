@@ -9,7 +9,7 @@ The values cover the self-hosted Langfuse stack (docker-compose.langfuse.yml):
 its service secrets, the headless-init org, project, API keys and admin user,
 and the backend's LANGFUSE_* settings, which reuse the init API keys.
 
-Standard library only, so it runs on any machine with Python, Windows included.
+Standard library only, so it runs on any machine with uv, Windows included.
 """
 
 from __future__ import annotations

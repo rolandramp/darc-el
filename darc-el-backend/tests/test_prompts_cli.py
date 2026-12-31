@@ -21,6 +21,7 @@ import analyze_cli
 from tests.fakes import InMemoryPromptSetRepository
 from tests.paths import SEED_ZIP
 from tests.test_history_zip import version, yaml_text
+from tests.typed import present
 
 NEO4J_TEST_URI = os.getenv("NEO4J_TEST_URI")
 
@@ -47,7 +48,8 @@ class PromptsCliFixture(unittest.TestCase):
         self.file = folder / "prompt history.zip"
 
     def run_cli(self, command: str, repository, *args: str) -> tuple[int, str, str]:
-        """The exit code, stdout and stderr of the command on this database and self.file."""
+        """The exit code, stdout and stderr of the command on this database and self.file,
+        or on the path of a `--file` in args: the last one counts."""
         storage = MemoryStorage(prompt_sets=lambda: repository)
         out, err = io.StringIO(), io.StringIO()
         with (
@@ -57,6 +59,34 @@ class PromptsCliFixture(unittest.TestCase):
         ):
             code = analyze_cli.main([command, "--file", str(self.file), *args])
         return code, out.getvalue(), err.getvalue()
+
+
+class OutputStreamsTest(PromptsCliFixture):
+    """A stream without an encoding to set, such as a StringIO, is left as it is; the other one
+    is still set to UTF-8."""
+
+    def export(self, out, err) -> int:
+        storage = MemoryStorage(prompt_sets=lambda: database(*HISTORY))
+        with (
+            patch.object(analyze_cli, "neo4j_storage", lambda args, **_: storage),
+            contextlib.redirect_stdout(out),
+            contextlib.redirect_stderr(err),
+        ):
+            return analyze_cli.main(["prompts-export", "--file", str(self.file)])
+
+    def test_only_the_error_stream_is_replaced(self):
+        out = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+
+        code = self.export(out, io.StringIO())
+
+        self.assertEqual((code, out.encoding), (0, "utf-8"))
+
+    def test_only_the_output_stream_is_replaced(self):
+        err = io.TextIOWrapper(io.BytesIO(), encoding="cp1252")
+
+        code = self.export(io.StringIO(), err)
+
+        self.assertEqual((code, err.encoding), (0, "utf-8"))
 
 
 class ExportThenImportTest(PromptsCliFixture):
@@ -188,10 +218,11 @@ class ExportTest(PromptsCliFixture):
 
     def test_a_path_from_the_home_folder(self):
         home = str(self.file.parent)
-        self.file = "~/history.zip"
 
         with patch.dict(os.environ, {"HOME": home, "USERPROFILE": home}):
-            code, _, _ = self.run_cli("prompts-export", database(*HISTORY))
+            code, _, _ = self.run_cli(
+                "prompts-export", database(*HISTORY), "--file", "~/history.zip"
+            )
 
         self.assertEqual(code, 0)
         self.assertEqual(read_history_zip(Path(home, "history.zip").read_bytes()), HISTORY)
@@ -199,9 +230,8 @@ class ExportTest(PromptsCliFixture):
     def test_a_file_name_may_start_with_a_tilde(self):
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.file.parent)
-        self.file = "~backup.zip"
 
-        _, _, err = self.run_cli("prompts-import", database())
+        _, _, err = self.run_cli("prompts-import", database(), "--file", "~backup.zip")
 
         self.assertIn("there is no file ~backup.zip", err)
 
@@ -313,14 +343,15 @@ class OnlyNeo4jIsNeededTest(unittest.TestCase):
     def test_the_repository_is_closed_also_after_an_error(self):
         for command in self.COMMANDS:
             for repository in (database(*HISTORY), database(version(STABILITY, 9))):
-                repository.close = Mock()
+                close = Mock()
                 storage = MemoryStorage(prompt_sets=lambda repository=repository: repository)
                 with (
                     self.subTest(command),
                     patch.object(analyze_cli, "neo4j_storage", lambda args, **_: storage),
+                    patch.object(repository, "close", close, create=True),
                 ):
                     self.run_cli(command)
-                    repository.close.assert_called_once_with()
+                    close.assert_called_once_with()
 
     def test_neither_a_workspace_nor_tracing_is_set_up(self):
         storage = MemoryStorage(prompt_sets=lambda: database(*HISTORY))
@@ -371,9 +402,9 @@ class PromptsCliOnNeo4jTest(unittest.TestCase):
 
     def connection(self) -> Neo4jConnection:
         return Neo4jConnection(
-            uri=NEO4J_TEST_URI,
+            uri=present(NEO4J_TEST_URI),
             user=os.getenv("NEO4J_TEST_USER", "neo4j"),
-            password=os.getenv("NEO4J_TEST_PASS"),
+            password=present(os.getenv("NEO4J_TEST_PASS")),
         )
 
     def stored(self) -> list[PromptSetVersion]:
@@ -392,7 +423,7 @@ class PromptsCliOnNeo4jTest(unittest.TestCase):
             contextlib.redirect_stdout(io.StringIO()),
         ):
             return analyze_cli.main(
-                [*args, "--file", str(self.file), "--neo4j-uri", NEO4J_TEST_URI]
+                [*args, "--file", str(self.file), "--neo4j-uri", present(NEO4J_TEST_URI)]
             )
 
     def test_an_export_seeds_an_empty_database_first(self):

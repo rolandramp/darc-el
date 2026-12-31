@@ -367,7 +367,8 @@ class InvalidZipTest(unittest.TestCase):
                     listed(number=n) | {"file": file} | change
                     for n, (file, change) in enumerate(zip(files, changes), start=1)
                 ]
-                content = {"manifest.json": manifest(*entries)} | dict.fromkeys(files, yaml_text())
+                content: dict[str, bytes | str] = {"manifest.json": manifest(*entries)}
+                content |= dict.fromkeys(files, yaml_text())
                 problem = self.problems(zipped(content))["manifest.json"]
                 if pattern:
                     self.assertRegex(problem, pattern)

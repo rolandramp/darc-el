@@ -65,7 +65,8 @@ class PromptedMethodTest(unittest.TestCase):
     def run_method(self, answers, *texts, prop=Property.OVERPOTENTIAL):
         client = FakeChatClient(reply_by_page(answers))
         method = PromptedMethod(
-            PropertyAsker(client, "m", **CHAT_PARAMETERS, retries=0), StubRenditions(*texts)
+            PropertyAsker(client, "m", **CHAT_PARAMETERS, retries=0),
+            StubRenditions(*texts),  # ty: ignore[invalid-argument-type]  # only `read` is used
         )
         result = method.find(DOI, Rendition.OCR, PROMPT_SETS[prop])
         return result.finding, result.pages

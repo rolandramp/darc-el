@@ -18,6 +18,7 @@ from tests.fakes import SMALL, TWO_CHUNK_VERSIONS, WINDOW_SET, FakeModels, cli_w
 from tests.paths import REPO_ROOT
 from tests.test_pipeline import GROUND_TRUTH, A, PipelineFixture
 from tests.test_retrieval import PAGES
+from tests.typed import present
 
 SMALL_SET = ChunkSet(version=SMALL, embedding_model="fake-embed")
 UNKNOWN = "no Chunk version 'nope'; there are: window-1200-150, small"
@@ -202,7 +203,7 @@ class ChunkVersionRouteTest(RouteFixture):
 
     def test_the_prompted_method_ignores_the_version(self):
         run_id = self.start_run(method="prompted", chunking="nope")
-        self.assertIsNone(self.store.get_run(run_id).chunk_version)
+        self.assertIsNone(present(self.store.get_run(run_id)).chunk_version)
         trial = {"doi": A, "property": "overpotential", "chunking": "nope"}
         self.assertEqual(self.http.post("/analysis/trial", json=trial).status_code, 200)
 

@@ -15,7 +15,9 @@ import yaml
 from analysis import ANSWER_FORMAT
 from analysis.history_zip import read_history_zip, write_history_zip
 from analysis.prompt_sets import (
+    ImportConflict,
     PromptSetConflict,
+    PromptSetRepository,
     PromptSetVersion,
     parse_prompt_set,
 )
@@ -28,6 +30,7 @@ from vocabulary import Property
 from tests.fakes import InMemoryPromptSetRepository
 from tests.paths import REPO_ROOT, SEED_ZIP
 from tests.test_prompt_set_service import prompt_set_data
+from tests.typed import ContractCase, present
 
 NEO4J_TEST_URI = os.getenv("NEO4J_TEST_URI")
 
@@ -55,10 +58,10 @@ def version(prop: Property, number: int, instructions: str | None = None) -> Pro
     )
 
 
-class RepositoryContract:
-    repository: object
+class RepositoryContract(ContractCase):
+    repository: PromptSetRepository
 
-    def seeded_repository(self, seed_zip):
+    def seeded_repository(self, seed_zip) -> PromptSetRepository:
         """A repository on the same storage that seeds from seed_zip, as after a restart."""
         raise NotImplementedError
 
@@ -163,7 +166,7 @@ class RepositoryContract:
         self.assertIsNone(first.previous)
         self.assertEqual(first.version.number, 1)
         self.assertEqual(second.version.number, 2)
-        self.assertEqual(second.previous.number, 1)
+        self.assertEqual(present(second.previous).number, 1)
         self.assertEqual(self.repository.latest(OVERPOTENTIAL).number, 2)
 
     def test_text_equal_to_the_latest_creates_no_version(self):
@@ -348,6 +351,7 @@ class RepositoryContract:
             )
 
         self.assertEqual(self.repository.all_versions(), before)
+        assert isinstance(caught.exception, ImportConflict)
         self.assertEqual(len(caught.exception.problems), 3)
         for problem, named in zip(
             caught.exception.problems,
@@ -382,10 +386,10 @@ class RepositoryContract:
 
 class InMemoryRepositoryTest(RepositoryContract, unittest.TestCase):
     def setUp(self):
-        self.repository = InMemoryPromptSetRepository()
+        self.repository = self.memory = InMemoryPromptSetRepository()
 
     def seeded_repository(self, seed_zip):
-        return self.repository.restarted(seed_zip=seed_zip)
+        return self.memory.restarted(seed_zip=seed_zip)
 
 
 class StoredNodeTest(unittest.TestCase):
@@ -438,11 +442,11 @@ class UnreachableNeo4jTest(unittest.TestCase):
 class Neo4jRepositoryTest(RepositoryContract, unittest.TestCase):
     def setUp(self):
         self.connection = Neo4jConnection(
-            uri=NEO4J_TEST_URI,
+            uri=present(NEO4J_TEST_URI),
             user=os.getenv("NEO4J_TEST_USER", "neo4j"),
             password=os.getenv("NEO4J_TEST_PASS", ""),
         )
-        self.repository = self.new_repository()
+        self.repository = self.neo4j = self.new_repository()
         self.cypher("MATCH (n) DETACH DELETE n")
 
     def new_repository(self, seed_zip=None):
@@ -486,7 +490,7 @@ class Neo4jRepositoryTest(RepositoryContract, unittest.TestCase):
         self.assertEqual([v.number for v in repository.history(OVERPOTENTIAL)], [1])
 
     def cypher(self, query, **params):
-        with self.repository._session() as session:
+        with self.neo4j._session() as session:
             return session.run(query, **params).data()
 
     def test_concurrent_saves_get_distinct_numbers_without_gaps(self):
@@ -532,7 +536,7 @@ class Neo4jRepositoryTest(RepositoryContract, unittest.TestCase):
         self.repository.import_versions([version(OVERPOTENTIAL, 1)])
         importer = self.new_repository()
         importer.import_versions([])  # connected, so that only the lock can hold it up
-        with ThreadPoolExecutor(1) as pool, self.repository._session() as session:
+        with ThreadPoolExecutor(1) as pool, self.neo4j._session() as session:
             with session.begin_transaction() as tx:
                 tx.run(
                     "MATCH (s:PromptSet {property: 'overpotential'}) SET s.held = true"

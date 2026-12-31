@@ -3,6 +3,7 @@
 import csv
 import io
 import unittest
+from typing import Any
 
 from analysis import (
     AnalysisRun,
@@ -16,6 +17,8 @@ from analysis import (
     merge_findings,
 )
 from vocabulary import AnalysisMethod, Property, Quantity, Rendition
+
+from tests.typed import present
 
 DOI = "10.1000/x"
 PAGE = (
@@ -34,7 +37,7 @@ def evidence_for(quote, *texts):
     )
     sources = list(enumerate(texts, start=1))
     finding = answer_to_finding(DOI, Property.OVERPOTENTIAL, answer, sources)
-    assert finding.statement.evidence == finding.values[0].evidence
+    assert present(finding.statement).evidence == finding.values[0].evidence
     evidence = finding.values[0].evidence
     return evidence.verified, evidence.from_figure, evidence.page
 
@@ -89,7 +92,11 @@ class FromFigureTest(unittest.TestCase):
             ],
         )
         finding = answer_to_finding(DOI, Property.OVERPOTENTIAL, answer, [(1, PAGE)])
-        inputs = {"method": AnalysisMethod.PROMPTED, "rendition": Rendition.OCR, "model": "m"}
+        inputs: dict[str, Any] = {
+            "method": AnalysisMethod.PROMPTED,
+            "rendition": Rendition.OCR,
+            "model": "m",
+        }
         stored = StoredFinding(**finding.model_dump(), key="k", prompt_version="v1", **inputs)
         run = AnalysisRun(
             id="r",

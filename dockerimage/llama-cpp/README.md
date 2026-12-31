@@ -113,7 +113,7 @@ The task prompts live in the model repository under `prompts/`. A request that
 mirrors the backend's `POST /ocr` call looks like this:
 
 ```bash
-PROMPT=$(python -c "import json;print(json.dumps(open('prompts/document_markdown.txt').read()))")
+PROMPT=$(uv run --no-project python -c "import json;print(json.dumps(open('prompts/document_markdown.txt').read()))")
 IMG=$(base64 -w0 page.png)
 
 curl -s http://localhost:8200/v1/chat/completions \

@@ -29,6 +29,9 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
 
 - Docker installed and running
 - Docker Compose v2 (`docker compose`) or the legacy `docker-compose` command
+- [uv](https://docs.astral.sh/uv/) 0.13 or newer for everything that runs Python outside the containers: the CLIs, `make check`,
+  `make langfuse-env` and the other `make` targets with Python. It is the only prerequisite for Python: uv downloads
+  Python 3.15 if it is missing, and creates each service's `.venv`
 - A configured `.env` file for backend, UI, Neo4j, and optional LLM provider keys
 - Neo4j runs as part of the compose stack at `bolt://darc-el-neo4j-kg:7687`
 
@@ -36,6 +39,8 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
 
 - `darc-el-backend/` contains the FastAPI backend, its `pyproject.toml`, and backend Dockerfile
 - `darc-el-ui/` contains the Django web UI, its `pyproject.toml`, and UI Dockerfile
+- `darc-el-analysis/` contains the notebook `co2data.ipynb`. It uses the backend's `.venv` as its kernel: run
+  `uv sync --project darc-el-backend` once, then pick `darc-el-backend/.venv` as the kernel in VS Code
 - `docker-compose.yml` builds and runs backend + UI together with Neo4j and LLM providers
 - `config/` holds the model registry (`llm_models.yaml`), the DOI overrides for Property
   Analysis and the prompt history (`prompts/prompt-sets.zip`) that fills a fresh Neo4j database
@@ -43,6 +48,25 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
   Markdown Renditions, run exports and benchmark reports (both are git-ignored)
 - `.env` stores runtime environment variables
 - `.env.example` provides a safe template without secrets
+
+## VS Code
+
+Open the repository root and install the recommended extensions. ty then shows type errors in the open files, once both
+projects have their `.venv`. Only `make types` checks all files, and only it reports an import of the other project's
+code or packages.
+
+```bash
+uv sync --project darc-el-backend
+uv sync --project darc-el-ui
+```
+
+On Linux or macOS without the dev container, also run this, and again whenever the UI's `.venv` is recreated or the
+checkout is moved. Otherwise ty cannot find Django, because `.vscode/settings.json` names the UI's packages by their Windows path:
+
+```bash
+mkdir -p darc-el-ui/.venv/Lib
+ln -sfn "$(realpath darc-el-ui/.venv/lib/python3.*/site-packages)" darc-el-ui/.venv/Lib/site-packages
+```
 
 ## Service Documentation
 
@@ -182,7 +206,7 @@ Quick start, with the stack running (`docker compose --profile llamacpp up -d`, 
 
 ```bash
 cd darc-el-backend
-python src/analyze_cli.py pipeline --renditions ocr,pypdf \
+uv run python src/analyze_cli.py pipeline --renditions ocr,pypdf \
   --ocr-base-url http://localhost:8200 --llm-base-url http://localhost:1235 \
   --embed-base-url http://localhost:8201
 ```

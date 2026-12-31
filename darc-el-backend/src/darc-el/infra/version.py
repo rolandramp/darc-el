@@ -18,7 +18,7 @@ def backend_version() -> str:
     try:
         with PYPROJECT_PATH.open("rb") as handle:
             return str(tomllib.load(handle)["project"]["version"])
-    except (OSError, KeyError, tomllib.TOMLDecodeError):
+    except OSError, KeyError, tomllib.TOMLDecodeError:
         pass
     try:
         return version(PACKAGE_NAME)

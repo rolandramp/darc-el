@@ -160,7 +160,7 @@ def pdf_page_count(path: Path) -> int | None:
     try:
         with path.open("rb") as file:
             return len(PdfReader(file).pages)
-    except (OSError, PyPdfError):
+    except OSError, PyPdfError:
         return None
 
 

@@ -45,6 +45,7 @@
         "ms-python.vscode-pylance",
         "ms-python.debugpy",
         "charliermarsh.ruff",
+        "astral-sh.ty",
         "ms-toolsai.jupyter",
         "ms-azuretools.vscode-docker"
       ],

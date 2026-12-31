@@ -212,7 +212,7 @@ class OcrModelParametersTest(unittest.TestCase):
             {"request_timeout": 0},
         ):
             with self.subTest(**overrides), self.assertRaises(ValidationError):
-                BatchExtractionRequest(**overrides)
+                BatchExtractionRequest(**overrides)  # ty: ignore[invalid-argument-type]  # bad on purpose
 
 
 if __name__ == "__main__":

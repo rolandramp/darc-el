@@ -132,16 +132,15 @@ class OcrService(BaseModel):
     ) -> "OcrService":
         """A new service with a Text Extraction's overrides; a value not given keeps this
         service's. The values are validated like the registry's."""
-        return OcrService(
-            **{
-                **dict(self),
-                "temperature": self.temperature if temperature is None else temperature,
-                "max_tokens": self.max_tokens if max_tokens is None else max_tokens,
-                "request_timeout": (
-                    self.request_timeout if request_timeout is None else request_timeout
-                ),
-            }
-        )
+        values: dict[str, Any] = {
+            **dict(self),
+            "temperature": self.temperature if temperature is None else temperature,
+            "max_tokens": self.max_tokens if max_tokens is None else max_tokens,
+            "request_timeout": (
+                self.request_timeout if request_timeout is None else request_timeout
+            ),
+        }
+        return OcrService(**values)
 
     def model_parameters(self) -> dict[str, Any]:
         """The model and the effective Model Parameters, as a Text Extraction records them."""

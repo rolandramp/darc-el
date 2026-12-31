@@ -44,6 +44,7 @@ from tests.fakes import (
     markdown,
 )
 from tests.paths import REPO_ROOT
+from tests.typed import present
 
 PROMPT_SETS = config_prompt_set_map()
 DOI = "10.1039/d3mh02090h"
@@ -147,8 +148,8 @@ class IndexingTest(RetrievalFixture):
         )
         outcomes = indexer.index_many(Rendition.OCR, [DOI, "10.1000/missing"])
         self.assertEqual([o.status for o in outcomes], ["failed", "failed"])
-        self.assertIn("embed server down", outcomes[0].error)
-        self.assertIn("no ocr Rendition", outcomes[1].error)
+        self.assertIn("embed server down", present(outcomes[0].error))
+        self.assertIn("no ocr Rendition", present(outcomes[1].error))
 
     def test_a_document_that_cannot_be_read_or_cut_does_not_stop_the_others(self):
         folder = self.root / "ocr" / "plain"
@@ -164,7 +165,7 @@ class IndexingTest(RetrievalFixture):
         with patch("indexing.indexer.chunk_document", failing_cut):
             outcomes = {o.doi: o for o in indexer.index_many(Rendition.OCR)}
         self.assertEqual(outcomes["10.1000/bytes"].status, "failed")
-        self.assertIn("cannot be cut", outcomes["10.1000/cut"].error)
+        self.assertIn("cannot be cut", present(outcomes["10.1000/cut"].error))
         self.assertEqual(outcomes[DOI].status, "indexed")
 
     def test_index_many_defaults_to_every_document(self):
@@ -204,6 +205,7 @@ class RetrievalMethodTest(RetrievalFixture):
 
         # Another version cuts today's text; the Stale set of the first is still searched.
         other = self.methods.build(AnalysisMethod.RETRIEVAL, self.asker(), "small")
+        assert isinstance(other, RetrievalMethod)
         texts = [c.text for c in other.retrieve(DOI, Rendition.OCR, prompt_set)]
         self.assertEqual(texts, ["Rewritten: overpotential 200 mV."])
         self.assertEqual(self.embedder.documents, 4)
@@ -280,7 +282,7 @@ class RetrievalRunAndTrialTest(RetrievalFixture):
         )
         self.assertEqual(run.state, "completed")
         self.assertEqual([o.status for o in run.outcomes], ["failed", "analysed"])
-        self.assertIn("did not answer within 600 s", run.outcomes[0].error)
+        self.assertIn("did not answer within 600 s", present(run.outcomes[0].error))
         self.assertEqual(len(self.client.calls), 2)
 
     def test_a_run_on_stale_chunks_reuses_and_one_after_indexing_again_asks(self):

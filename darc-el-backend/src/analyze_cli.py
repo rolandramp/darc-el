@@ -1,28 +1,29 @@
 """Property Analysis from the command line, without the API.
 
 Examples (from darc-el-backend/, with the gpu compose profile up):
-    python src/analyze_cli.py documents
-    python src/analyze_cli.py trial --doi 10.1039/D3MH02090H --property overpotential \\
+    uv run python src/analyze_cli.py documents
+    uv run python src/analyze_cli.py trial --doi 10.1039/D3MH02090H --property overpotential \\
         --rendition ocr --llm-base-url http://localhost:1235
-    python src/analyze_cli.py run --rendition ocr --llm-base-url http://localhost:1235
-    python src/analyze_cli.py index --rendition ocr --embed-base-url http://localhost:8201
-    python src/analyze_cli.py run --method retrieval --rendition ocr \\
+    uv run python src/analyze_cli.py run --rendition ocr --llm-base-url http://localhost:1235
+    uv run python src/analyze_cli.py index --rendition ocr --embed-base-url http://localhost:8201
+    uv run python src/analyze_cli.py run --method retrieval --rendition ocr \\
         --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
-    python src/analyze_cli.py benchmark --latest
-    python src/analyze_cli.py retrieval-check --embed-base-url http://localhost:8201
-    python src/analyze_cli.py retrieval-check --chunking window-1200-150 \\
+    uv run python src/analyze_cli.py benchmark --latest
+    uv run python src/analyze_cli.py retrieval-check --embed-base-url http://localhost:8201
+    uv run python src/analyze_cli.py retrieval-check --chunking window-1200-150 \\
         --embed-base-url http://localhost:8201
-    python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \\
+    uv run python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \\
         --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
-    python src/analyze_cli.py run --prompt-versions stability=2 --llm-base-url http://localhost:1235
-    python src/analyze_cli.py prompts-export --file ../backup/prompts.zip
-    python src/analyze_cli.py prompts-import --file ../backup/prompts.zip
-    python src/analyze_cli.py ground-truth-import --file ../data/ground_truth/ground_truth.xlsx
+    uv run python src/analyze_cli.py run --prompt-versions stability=2 --llm-base-url http://localhost:1235
+    uv run python src/analyze_cli.py prompts-export --file ../backup/prompts.zip
+    uv run python src/analyze_cli.py prompts-import --file ../backup/prompts.zip
+    uv run python src/analyze_cli.py ground-truth-import --file ../data/ground_truth/ground_truth.xlsx
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
@@ -920,9 +921,9 @@ def _run_on_store(command, args: argparse.Namespace, open_store) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8")
-        sys.stderr.reconfigure(encoding="utf-8")
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):  # not one that a caller put in its place
+            stream.reconfigure(encoding="utf-8")
     args = build_parser().parse_args(argv)
     store_commands = {
         "prompts-export": (cmd_prompts_export, lambda storage: storage.prompt_set_repository()),

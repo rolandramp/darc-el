@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import os
 import threading
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from typing import Any
 
@@ -110,7 +110,7 @@ def lock_document(tx: Any, doi: str) -> bool:
 
 
 @contextmanager
-def reachable() -> Iterator[None]:
+def reachable() -> Generator[None]:
     """Neo4j out of reach → ServiceUnavailable (503); any other failure of the driver or
     the database → Unavailable (502). The block's own errors (an invalid text, a
     conflict) pass through."""

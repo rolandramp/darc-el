@@ -289,7 +289,7 @@ class RetrievalCheckTest(unittest.TestCase):
             _, _, _, report = self.check("--renditions", "ocr", *option, ground_truth=truth)
             for top_k in (4, 8, 12, 16):
                 method = RetrievalMethod(
-                    None,
+                    None,  # ty: ignore[invalid-argument-type]  # only retrieves, asks nothing
                     self.embedder,
                     chunks,
                     renditions,

@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 from analysis import InMemoryAnalysisStore
@@ -31,6 +32,7 @@ from tests.paths import REPO_ROOT
 from tests.test_analysis_run_service import GROUND_TRUTH, reply
 from tests.test_corpus_analysis import make_finding, make_run
 from tests.test_retrieval import FakeEmbedder
+from tests.typed import present
 
 
 class ClosingStore(InMemoryAnalysisStore):
@@ -77,7 +79,7 @@ class WorkspaceFixture(unittest.TestCase):
         self.chunks = ClosingChunks()
 
     def workspace(self, embedder=None, ground_truth=GROUND_TRUTH, **changes):
-        inputs = {
+        inputs: dict[str, Any] = {
             "doi_overrides": {},
             "chunk_versions": CHUNK_VERSIONS,
             "storage": MemoryStorage(self.store, self.chunks),
@@ -151,7 +153,7 @@ class WorkspaceTest(WorkspaceFixture):
         self.assertEqual(workspace.doi_overrides, {"odd_name": "10.1000/odd"})
         self.assertEqual(workspace.chunk_versions.get().name, "window-1200-150")
         with stored:
-            self.assertEqual(workspace.ground_truth.dois(), ["10.1000/stored"])
+            self.assertEqual(present(workspace.ground_truth).dois(), ["10.1000/stored"])
         self.assertEqual(list(workspace.corpus().pdfs()), ["10.1039/d3mh02090h"])
 
     def test_the_default_chunk_version_is_indexed_and_recorded(self):
@@ -278,9 +280,7 @@ def sent(asker):
 def _overpotential_prompt_set():
     from analysis import PromptSet
 
-    return PromptSet(
-        property=Property.OVERPOTENTIAL, version=1, instructions="Find it.", examples=[]
-    )
+    return PromptSet(property=Property.OVERPOTENTIAL, instructions="Find it.", examples=[])
 
 
 class StoredGroundTruthTest(WorkspaceFixture):
