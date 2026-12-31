@@ -9,10 +9,11 @@ GROUND_TRUTH_REPLACE ?=
 RUN_SCRIPT = uv run --no-project python
 LANGFUSE_SERVICES = langfuse-web langfuse-worker langfuse-postgres langfuse-clickhouse langfuse-redis langfuse-minio
 
-.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell env langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix format-check types test test-ui-browser check hooks neo4j-test-up test-neo4j test-stack-up test-stack-down prompts-export prompts-import ground-truth-import clean release
+.PHONY: help venv build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell env langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix format-check types test test-ui-browser check hooks neo4j-test-up test-neo4j test-stack-up test-stack-down prompts-export prompts-import ground-truth-import clean release
 
 help:
 	@echo "Available targets:"
+	@echo "  make venv         - Create or update the .venv of the backend and the UI with uv"
 	@echo "  make build        - Build backend Python package with uv"
 	@echo "  make compose-build - Build services defined in compose.yml"
 	@echo "  make docker-build  - Alias for compose-build"
@@ -60,8 +61,17 @@ help:
 	@echo "  make prompts-export - Write the prompt history to config/prompts/prompt-sets.zip (PROMPTS_ZIP=path for another file)"
 	@echo "  make prompts-import - Add the prompt history in that file to Neo4j (PROMPTS_ZIP=path for another file)"
 	@echo "  make ground-truth-import - Add the Documents of GROUND_TRUTH_FILE=path to the Ground Truth in Neo4j (GROUND_TRUTH_REPLACE=1 overwrites conflicting ones)"
-	@echo "  make clean         - Remove build artifacts and caches (dist, egg-info, __pycache__, ruff/pytest/mypy caches)"
+	@echo "  make clean         - Remove build artifacts, caches and both .venv folders (dist, egg-info, __pycache__, ruff/pytest/mypy caches)"
 	@echo "  make release       - Set version (VERSION=x.y.z), commit, tag and push the release"
+
+venv:
+	uv sync --project darc-el-backend
+	uv sync --project darc-el-ui
+# .vscode/settings.json names the UI's packages by their Windows path (`ty.configuration`).
+ifneq ($(OS),Windows_NT)
+	mkdir -p darc-el-ui/.venv/Lib
+	ln -sfn "$$(realpath darc-el-ui/.venv/lib/python3.*/site-packages)" darc-el-ui/.venv/Lib/site-packages
+endif
 
 build:
 	cd darc-el-backend && uv build
@@ -211,3 +221,11 @@ clean:
 		\( -type d \( -name __pycache__ -o -name .ruff_cache -o -name .pytest_cache \
 		-o -name .mypy_cache -o -name htmlcov -o -name '*.egg-info' \) \
 		-o -type f \( -name '*.py[co]' -o -name .coverage \) \) -prune -exec rm -rf {} +
+# In the dev container each .venv is a mounted volume: it can be emptied, but not removed.
+	@for venv in darc-el-backend/.venv darc-el-ui/.venv; do \
+		if [ -d "$$venv" ]; then \
+			echo "removing $$venv"; \
+			find "$$venv" -mindepth 1 -delete || exit 1; \
+			rmdir "$$venv" 2>/dev/null || true; \
+		fi; \
+	done

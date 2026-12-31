@@ -56,17 +56,14 @@ projects have their `.venv`. Only `make types` checks all files, and only it rep
 code or packages.
 
 ```bash
-uv sync --project darc-el-backend
-uv sync --project darc-el-ui
+make venv    # Windows: .\make.ps1 venv
 ```
 
-On Linux or macOS without the dev container, also run this, and again whenever the UI's `.venv` is recreated or the
-checkout is moved. Otherwise ty cannot find Django, because `.vscode/settings.json` names the UI's packages by their Windows path:
+`make clean` removes both `.venv` folders again, along with the build artifacts and caches.
 
-```bash
-mkdir -p darc-el-ui/.venv/Lib
-ln -sfn "$(realpath darc-el-ui/.venv/lib/python3.*/site-packages)" darc-el-ui/.venv/Lib/site-packages
-```
+On Linux or macOS without the dev container, run `make venv` again whenever the UI's `.venv` is recreated or the
+checkout is moved. It also links the UI's packages to the Windows path that `.vscode/settings.json` names them by;
+without that link ty cannot find Django.
 
 ## Service Documentation
 

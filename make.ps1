@@ -108,6 +108,7 @@ function Invoke-GroundTruthImport {
 function Show-Help {
     Write-Host @"
 Available targets:
+  .\make.ps1 venv          - Create or update the .venv of the backend and the UI with uv
   .\make.ps1 build         - Build backend Python package with uv
   .\make.ps1 compose-build - Build services defined in compose.yml
   .\make.ps1 docker-build  - Alias for compose-build
@@ -155,7 +156,7 @@ Available targets:
   .\make.ps1 prompts-export - Write the prompt history to config/prompts/prompt-sets.zip (-PromptsZip path for another file)
   .\make.ps1 prompts-import - Add the prompt history in that file to Neo4j (-PromptsZip path for another file)
   .\make.ps1 ground-truth-import - Add the Documents of -GroundTruthFile path to the Ground Truth in Neo4j (-GroundTruthReplace overwrites conflicting ones)
-  .\make.ps1 clean         - Remove build artifacts and caches (dist, egg-info, __pycache__, ruff/pytest/mypy caches)
+  .\make.ps1 clean         - Remove build artifacts, caches and both .venv folders (dist, egg-info, __pycache__, ruff/pytest/mypy caches)
   .\make.ps1 release       - Set version (-version x.y.z), commit, tag and push the release
 "@
 }
@@ -205,10 +206,22 @@ function Invoke-Clean {
             }
         }
     }
+
+    # Last, so that a .venv in use (an editor, a running server) doesn't keep the rest from being cleaned.
+    foreach ($dir in 'darc-el-backend/.venv', 'darc-el-ui/.venv') {
+        if (Test-Path -LiteralPath $dir) {
+            Write-Host "removing $dir" -ForegroundColor DarkGray
+            Remove-Item -LiteralPath $dir -Recurse -Force
+        }
+    }
 }
 
 $targets = [ordered]@{
     'help'          = { Show-Help }
+    'venv'          = {
+        Invoke-Native 'uv' @('sync', '--project', 'darc-el-backend')
+        Invoke-Native 'uv' @('sync', '--project', 'darc-el-ui')
+    }
     'build'         = { Push-Location 'darc-el-backend'; try { Invoke-Native 'uv' @('build') } finally { Pop-Location } }
     'compose-build' = { Invoke-Compose @('build') }
     'docker-build'  = { Invoke-Compose @('build') }
