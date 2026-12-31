@@ -1,42 +1,50 @@
+/* The colours are ColorBrewer's (https://colorbrewer2.org/, Apache License 2.0): the schemes RdYlBu with
+   11 classes, which is colour-blind safe, and Greys with 9 classes. Shadows are transparent black.
+
+   This product includes color specifications and designs developed by Cynthia Brewer
+   (http://colorbrewer.org/).
+
+   When changing a colour: text needs a contrast of at least 4.5:1 to its background. #4575b4 is too
+   light for text on a tinted background (4.1:1 on #e0f3f8 and #f0f0f0), so links and text use #313695. */
 :root {
-    --bg: #f7f4ee;
-    --bg-glow: #dff0eb; /* the page's top right corner */
+    --bg: #f0f0f0;
+    --bg-glow: #e0f3f8; /* the page's top right corner */
     --surface: #ffffff; /* also the text on a filled button or switch */
-    --surface-soft: #f8fbfa; /* set off from a surface: table headings, quotes, hover */
-    --border: #d9e2df;
-    --shadow: rgba(20, 99, 86, 0.08);
+    --surface-soft: #f0f0f0; /* set off from a surface: table headings, quotes, hover */
+    --border: #d9d9d9;
+    --shadow: rgba(0, 0, 0, 0.08);
 
-    --text: #1a1f1e;
-    --muted: #60706c;
-    --brand-text: #124d43;
-    --table-head-text: #30524b;
+    --text: #252525;
+    --muted: #525252;
+    --brand-text: #313695;
+    --table-head-text: #252525;
 
-    /* Fills: buttons, the selected switch, the progress bar. */
-    --accent: #146356;
-    --accent-strong: #0f4f45; /* a button's border and hover */
-    --danger-fill: #9e2a25;
-    --danger-strong: #7f201c;
+    /* Fills: buttons, the selected switch, ticked boxes, the progress bar. */
+    --accent: #4575b4;
+    --accent-strong: #313695; /* a button's border and hover */
+    --danger-fill: #d73027;
+    --danger-strong: #a50026;
 
     /* Text on the page or a card. */
-    --accent-text: #146356; /* links, success */
-    --danger-text: #b3261e;
+    --accent-text: #313695; /* links, success */
+    --danger-text: #a50026;
 
     /* The active menu item, with --accent-text. */
-    --accent-soft: #e4f3ef;
-    --accent-border: #b9d9d1;
+    --accent-soft: #e0f3f8;
+    --accent-border: #abd9e9;
 
-    --pill-bg: #e4f3ef;
-    --pill-text: #146356;
+    --pill-bg: #f0f0f0;
+    --pill-text: #252525;
 
-    --ok-bg: #e6f5ef;
-    --ok-text: #0f7a58;
-    --ok-border: #b8e2d3;
-    --warn-bg: #fff3e6;
-    --warn-text: #9b5d00;
-    --warn-border: #ffd7a3;
-    --fail-bg: #fdecea;
-    --fail-text: #b3261e;
-    --fail-border: #f3c1bd;
+    --ok-bg: #e0f3f8;
+    --ok-text: #313695;
+    --ok-border: #abd9e9;
+    --warn-bg: #fee090;
+    --warn-text: #252525;
+    --warn-border: #fdae61;
+    --fail-bg: #a50026;
+    --fail-text: #ffffff;
+    --fail-border: #a50026;
 }
 
 /* The hidden attribute wins over the display rules below (the Document picker toggles it). */
@@ -49,6 +57,7 @@ body {
     font-family: "Segoe UI", "Calibri", sans-serif;
     background: radial-gradient(circle at top right, var(--bg-glow), var(--bg) 45%);
     color: var(--text);
+    accent-color: var(--accent); /* ticked boxes, chosen options, the progress bar */
 }
 
 .page {
@@ -136,6 +145,11 @@ h1 {
 
 p {
     color: var(--muted);
+}
+
+/* Links in the text. Buttons, the menu and badges set their own colour in a class, which wins. */
+a {
+    color: var(--accent-text);
 }
 
 /* What only makes sense while a script works on it, such as "Loading…". */
@@ -236,7 +250,7 @@ pre {
     cursor: pointer;
 }
 
-.btn:hover {
+.btn:not(:disabled):hover {
     background: var(--accent-strong);
 }
 
@@ -245,7 +259,7 @@ pre {
     border-color: var(--danger-strong);
 }
 
-.btn-danger:hover {
+.btn-danger:not(:disabled):hover {
     background: var(--danger-strong);
 }
 
@@ -283,6 +297,13 @@ pre {
     border-radius: 10px;
     padding: 0.55rem;
     background: var(--surface);
+    color: var(--text); /* form controls do not inherit it */
+}
+
+/* The colours above also replace the browser's look of a disabled control. */
+.input:disabled {
+    background: var(--surface-soft);
+    color: var(--muted);
 }
 
 .section-title {
@@ -448,7 +469,6 @@ pre {
 .progress {
     width: 100%;
     height: 0.7rem;
-    accent-color: var(--accent);
 }
 
 .data-table.numbers td,
@@ -484,7 +504,6 @@ pre {
 }
 
 .filters a {
-    color: var(--accent-text);
     text-decoration: none;
 }
 
@@ -567,6 +586,13 @@ pre {
     align-items: center;
     gap: 0.5rem;
     font-size: 0.88rem;
+}
+
+.table-pager select {
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--surface);
+    color: var(--text);
 }
 
 .column-menu summary {
