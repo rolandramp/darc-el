@@ -1,12 +1,42 @@
 :root {
     --bg: #f7f4ee;
-    --surface: #ffffff;
-    --text: #1a1f1e;
-    --accent: #146356;
-    --accent-soft: #e4f3ef;
-    --muted: #60706c;
-    --danger: #b3261e;
+    --bg-glow: #dff0eb; /* the page's top right corner */
+    --surface: #ffffff; /* also the text on a filled button or switch */
+    --surface-soft: #f8fbfa; /* set off from a surface: table headings, quotes, hover */
     --border: #d9e2df;
+    --shadow: rgba(20, 99, 86, 0.08);
+
+    --text: #1a1f1e;
+    --muted: #60706c;
+    --brand-text: #124d43;
+    --table-head-text: #30524b;
+
+    /* Fills: buttons, the selected switch, the progress bar. */
+    --accent: #146356;
+    --accent-strong: #0f4f45; /* a button's border and hover */
+    --danger-fill: #9e2a25;
+    --danger-strong: #7f201c;
+
+    /* Text on the page or a card. */
+    --accent-text: #146356; /* links, success */
+    --danger-text: #b3261e;
+
+    /* The active menu item, with --accent-text. */
+    --accent-soft: #e4f3ef;
+    --accent-border: #b9d9d1;
+
+    --pill-bg: #e4f3ef;
+    --pill-text: #146356;
+
+    --ok-bg: #e6f5ef;
+    --ok-text: #0f7a58;
+    --ok-border: #b8e2d3;
+    --warn-bg: #fff3e6;
+    --warn-text: #9b5d00;
+    --warn-border: #ffd7a3;
+    --fail-bg: #fdecea;
+    --fail-text: #b3261e;
+    --fail-border: #f3c1bd;
 }
 
 /* The hidden attribute wins over the display rules below (the Document picker toggles it). */
@@ -17,7 +47,7 @@
 body {
     margin: 0;
     font-family: "Segoe UI", "Calibri", sans-serif;
-    background: radial-gradient(circle at top right, #dff0eb, var(--bg) 45%);
+    background: radial-gradient(circle at top right, var(--bg-glow), var(--bg) 45%);
     color: var(--text);
 }
 
@@ -38,7 +68,7 @@ body {
     border: 1px solid var(--border);
     border-radius: 14px;
     padding: 0.6rem;
-    box-shadow: 0 4px 18px rgba(20, 99, 86, 0.08);
+    box-shadow: 0 4px 18px var(--shadow);
 }
 
 .brand {
@@ -52,7 +82,7 @@ body {
 }
 
 .brand:hover {
-    background: #f8fbfa;
+    background: var(--surface-soft);
 }
 
 .brand-logo {
@@ -60,7 +90,7 @@ body {
     height: 40px;
     object-fit: contain;
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
     border: 1px solid var(--border);
     padding: 0.15rem;
 }
@@ -68,7 +98,7 @@ body {
 .brand-text {
     font-weight: 700;
     letter-spacing: 0.01em;
-    color: #124d43;
+    color: var(--brand-text);
 }
 
 .menu-links {
@@ -90,13 +120,13 @@ body {
 
 .menu a:hover {
     border-color: var(--border);
-    background: #f8fbfa;
+    background: var(--surface-soft);
 }
 
 .menu a.active {
     background: var(--accent-soft);
-    border-color: #b9d9d1;
-    color: var(--accent);
+    border-color: var(--accent-border);
+    color: var(--accent-text);
     font-weight: 600;
 }
 
@@ -148,7 +178,7 @@ p {
     border: 1px solid var(--border);
     border-radius: 16px;
     padding: 1rem;
-    box-shadow: 0 6px 22px rgba(20, 99, 86, 0.08);
+    box-shadow: 0 6px 22px var(--shadow);
 }
 
 .title-row {
@@ -165,15 +195,15 @@ p {
     border-radius: 999px;
     padding: 0.2rem 0.55rem;
     font-size: 0.82rem;
-    background: var(--accent-soft);
-    color: var(--accent);
+    background: var(--pill-bg);
+    color: var(--pill-text);
 }
 
 pre {
     margin: 0;
     white-space: pre-wrap;
     word-break: break-word;
-    background: #fbfdfc;
+    background: var(--surface-soft);
     border: 1px solid var(--border);
     border-radius: 10px;
     padding: 0.8rem;
@@ -182,7 +212,7 @@ pre {
 }
 
 .error {
-    color: var(--danger);
+    color: var(--danger-text);
     font-weight: 600;
 }
 
@@ -192,14 +222,14 @@ pre {
 }
 
 .success {
-    color: var(--accent);
+    color: var(--accent-text);
     font-weight: 600;
 }
 
 .btn {
-    border: 1px solid #0f4f45;
-    background: #146356;
-    color: white;
+    border: 1px solid var(--accent-strong);
+    background: var(--accent);
+    color: var(--surface);
     border-radius: 10px;
     padding: 0.55rem 0.95rem;
     font-weight: 600;
@@ -207,16 +237,16 @@ pre {
 }
 
 .btn:hover {
-    background: #0f4f45;
+    background: var(--accent-strong);
 }
 
 .btn-danger {
-    background: #9e2a25;
-    border-color: #7f201c;
+    background: var(--danger-fill);
+    border-color: var(--danger-strong);
 }
 
 .btn-danger:hover {
-    background: #7f201c;
+    background: var(--danger-strong);
 }
 
 .inline-form {
@@ -252,7 +282,7 @@ pre {
     border: 1px solid var(--border);
     border-radius: 10px;
     padding: 0.55rem;
-    background: #fff;
+    background: var(--surface);
 }
 
 .section-title {
@@ -272,7 +302,7 @@ pre {
     align-items: center;
     gap: 0.7rem;
     padding: 0.45rem 0.55rem;
-    background: #fbfdfc;
+    background: var(--surface-soft);
     border: 1px solid var(--border);
     border-radius: 8px;
 }
@@ -296,16 +326,16 @@ pre {
 }
 
 .status-ok {
-    background: #e6f5ef;
-    color: #0f7a58;
-    border: 1px solid #b8e2d3;
+    background: var(--ok-bg);
+    color: var(--ok-text);
+    border: 1px solid var(--ok-border);
 }
 
 .status-warn,
 .warning {
-    background: #fff3e6;
-    color: #9b5d00;
-    border: 1px solid #ffd7a3;
+    background: var(--warn-bg);
+    color: var(--warn-text);
+    border: 1px solid var(--warn-border);
 }
 
 .table-wrap {
@@ -319,7 +349,7 @@ pre {
     width: 100%;
     border-collapse: collapse;
     min-width: 560px;
-    background: #fff;
+    background: var(--surface);
 }
 
 .data-table th,
@@ -332,8 +362,8 @@ pre {
 }
 
 .data-table th {
-    background: #f6faf8;
-    color: #30524b;
+    background: var(--surface-soft);
+    color: var(--table-head-text);
     font-weight: 700;
 }
 
@@ -342,9 +372,9 @@ pre {
 }
 
 .status-fail {
-    background: #fdecea;
-    color: var(--danger);
-    border: 1px solid #f3c1bd;
+    background: var(--fail-bg);
+    color: var(--fail-text);
+    border: 1px solid var(--fail-border);
 }
 
 .spaced {
@@ -448,13 +478,13 @@ pre {
     margin: 0.25rem 0 0;
     padding: 0.3rem 0.55rem;
     border-left: 3px solid var(--border);
-    background: #fbfdfc;
+    background: var(--surface-soft);
     font-size: 0.85rem;
     color: var(--muted);
 }
 
 .filters a {
-    color: var(--accent);
+    color: var(--accent-text);
     text-decoration: none;
 }
 
@@ -639,13 +669,13 @@ a.status-badge {
 }
 
 .document-switch button:hover {
-    background: #f8fbfa;
+    background: var(--surface-soft);
 }
 
 .document-switch button[aria-pressed="true"] {
     background: var(--accent);
     border-color: var(--accent);
-    color: #fff;
+    color: var(--surface);
 }
 
 .document-texts {
