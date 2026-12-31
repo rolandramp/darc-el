@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import sys
 import tomllib
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -45,6 +46,7 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -85,6 +87,11 @@ USE_I18N = True
 USE_TZ = True
 
 STATIC_URL = "static/"
+# Serve the files from the app folders, where versioned_static finds them too: no collectstatic.
+WHITENOISE_USE_FINDERS = True
+# With debug off WhiteNoise reads the files' sizes once, at the start, and then cuts off a file that is edited.
+# Local work edits them while `runserver` runs, so look at the file on every request there.
+WHITENOISE_AUTOREFRESH = DEBUG or "runserver" in sys.argv
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 BACKEND_BASE_URL = os.getenv("BACKEND_BASE_URL", "http://localhost:8000").rstrip("/")

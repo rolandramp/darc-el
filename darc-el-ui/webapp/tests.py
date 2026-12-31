@@ -1777,15 +1777,21 @@ class MonitorPageTest(SimpleTestCase):
         )
 
 
+def started_settings(*command: str, **env: str) -> dict[str, Any]:
+    """The settings of a UI that `command` starts with `env` set, whatever the root .env holds."""
+    with (
+        patch.dict(os.environ, env),
+        patch("dotenv.load_dotenv"),
+        patch("sys.argv", list(command)),
+    ):
+        if "DJANGO_SECRET_KEY" not in env:
+            os.environ.pop("DJANGO_SECRET_KEY", None)
+        return runpy.run_path(str(settings.BASE_DIR / "darc_el_ui" / "settings.py"))
+
+
 class SecretKeyTest(SimpleTestCase):
     def secret_key(self, **env: str) -> str:
-        """The key of a UI that starts with only `env` set, whatever the root .env holds."""
-        with patch.dict(os.environ, env), patch("dotenv.load_dotenv"):
-            if not env:
-                os.environ.pop("DJANGO_SECRET_KEY", None)
-            return runpy.run_path(str(settings.BASE_DIR / "darc_el_ui" / "settings.py"))[
-                "SECRET_KEY"
-            ]
+        return started_settings("gunicorn", **env)["SECRET_KEY"]
 
     def test_the_key_comes_from_the_environment(self):
         self.assertEqual(self.secret_key(DJANGO_SECRET_KEY="my-own-key"), "my-own-key")
@@ -2209,6 +2215,34 @@ class StylesheetTest(SimpleTestCase):
         self.assertTrue(first.startswith("/static/webapp/styles.css"), first)
         self.assertEqual(self.address("a { color: red }"), first)
         self.assertNotEqual(self.address("a { color: blue }"), first)
+
+    def debug_off(self, *command: str) -> dict[str, Any]:
+        """How a UI that `command` starts with debug off serves its static files."""
+        started = started_settings(*command, DJANGO_DEBUG="false")
+        names = ("DEBUG", "WHITENOISE_USE_FINDERS", "WHITENOISE_AUTOREFRESH")
+        return {name: started[name] for name in names if name in started}
+
+    def test_the_stylesheet_loads_in_the_container_with_debug_off(self):
+        with override_settings(**self.debug_off("gunicorn")):
+            page = self.client.get(reverse("home")).content.decode()
+            response = self.client.get(found('<link rel="stylesheet" href="([^"]*)"', page)[1])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Content-Type"], 'text/css; charset="utf-8"')
+        self.assertIn(b".brand-logo", b"".join(response))
+
+    def test_runserver_with_debug_off_shows_an_edited_stylesheet_without_a_restart(self):
+        local = self.debug_off("manage.py", "runserver")
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder, "edited.css")
+            file.write_text("a { color: red }", encoding="utf-8")
+            with override_settings(STATICFILES_DIRS=[folder], **local):
+                for css in ("a { color: red }", "a { color: red } b { color: blue }", "a {}"):
+                    file.write_text(css, encoding="utf-8")
+                    response = self.client.get("/static/edited.css")
+                    self.assertEqual(b"".join(response).decode(), css)
+                    # A server cuts the file off at this length, or waits for the rest of it.
+                    self.assertEqual(response.headers["Content-Length"], str(len(css)))
+                    response.close()
 
 
 class DocumentViewPageTest(SimpleTestCase):

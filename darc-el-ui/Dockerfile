@@ -36,4 +36,14 @@ RUN uv pip uninstall --system pip \
 
 RUN python manage.py migrate --noinput
 
-CMD ["python", "manage.py", "runserver", "0.0.0.0:8081"]
+# Pages wait on the backend, a prompt trial for up to 10 minutes. With gthread such a request holds one
+# thread: the others answer meanwhile, and --timeout ends only a worker that hangs as a whole. A worker with no
+# free thread still takes requests and lets them wait, so there are many; they mostly wait themselves.
+# --limit-request-line 0: the benchmark CSV links name every run, more than the 4094 bytes Gunicorn allows.
+# 0 is no limit at all (the highest one is 8190): a client that sends an endless address keeps a worker busy and
+# fills its memory. Put a proxy with a limit in front before the port is open to a network you do not trust.
+CMD ["gunicorn", "darc_el_ui.wsgi:application", \
+     "--bind", "0.0.0.0:8081", \
+     "--worker-class", "gthread", "--workers", "2", "--threads", "32", \
+     "--limit-request-line", "0", \
+     "--access-logfile", "-", "--error-logfile", "-"]

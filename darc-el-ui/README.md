@@ -16,6 +16,8 @@ uv run python manage.py migrate
 uv run python manage.py runserver 0.0.0.0:8081
 ```
 
+`runserver` is for local work only: the container runs Gunicorn, which does not run on Windows.
+
 Set `BACKEND_BASE_URL` to point to the FastAPI backend (default `http://localhost:8000`).
 
 ## Run with Docker Compose
@@ -32,6 +34,12 @@ To rebuild and recreate only the UI service:
 ```bash
 docker compose up -d --build --force-recreate darc-el-ui
 ```
+
+The container serves the UI with [Gunicorn](https://gunicorn.org) (the command is in the [`Dockerfile`](Dockerfile)): 2
+workers with 32 threads each, access and error log on the console (`make ui-logs`). A request that waits on the backend,
+such as a prompt trial of up to 10 minutes, holds one thread and is not cut off, and other pages load meanwhile.
+[WhiteNoise](https://whitenoise.readthedocs.io) serves the CSS and images from the app folders, without `collectstatic`. It
+also does so under `runserver` with debug off, where an edited file shows without a restart.
 
 ## UI Environment Variables
 
