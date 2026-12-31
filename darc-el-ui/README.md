@@ -37,6 +37,8 @@ docker compose up -d --build --force-recreate darc-el-ui
 
 - `BACKEND_BASE_URL`: Base URL for the backend API consumed by the UI, Service Health included.
 - `DJANGO_DEBUG`: Enables debug mode when set to `true` (default in compose).
+- `DJANGO_SECRET_KEY`: The key Django signs with. `make env` (from the repository root) writes one to the root `.env`, and
+  compose refuses to start without it. Anywhere else a missing or empty key means a random one per start.
 - `DJANGO_ALLOWED_HOSTS`: Comma-separated allowed hosts (defaults to `*` in local settings).
 - The Monitor page shows the backend's `GET /services/health`; the `*_HEALTH_URL` variables it probes are set on the backend, not the UI.
 

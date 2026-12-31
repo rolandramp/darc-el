@@ -5,6 +5,7 @@ import tomllib
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
+from django.core.management.utils import get_random_secret_key
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -27,7 +28,8 @@ def _ui_version() -> str:
 
 UI_VERSION = _ui_version()
 
-SECRET_KEY = os.getenv("DJANGO_SECRET_KEY", "django-insecure-darc-el-ui-local")
+# Without one (tests, CI, image build, local run) every start gets another key. compose.yml requires one.
+SECRET_KEY = os.getenv("DJANGO_SECRET_KEY") or get_random_secret_key()
 DEBUG = os.getenv("DJANGO_DEBUG", "true").lower() == "true"
 ALLOWED_HOSTS = os.getenv("DJANGO_ALLOWED_HOSTS", "*").split(",")
 

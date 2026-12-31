@@ -1,5 +1,7 @@
 import json
+import os
 import re
+import runpy
 import tempfile
 import threading
 from html import unescape
@@ -1773,6 +1775,27 @@ class MonitorPageTest(SimpleTestCase):
             '<a href="http://langfuse.example:3000" target="_blank" rel="noopener">Open Langfuse</a>',
             html=True,
         )
+
+
+class SecretKeyTest(SimpleTestCase):
+    def secret_key(self, **env: str) -> str:
+        """The key of a UI that starts with only `env` set, whatever the root .env holds."""
+        with patch.dict(os.environ, env), patch("dotenv.load_dotenv"):
+            if not env:
+                os.environ.pop("DJANGO_SECRET_KEY", None)
+            return runpy.run_path(str(settings.BASE_DIR / "darc_el_ui" / "settings.py"))[
+                "SECRET_KEY"
+            ]
+
+    def test_the_key_comes_from_the_environment(self):
+        self.assertEqual(self.secret_key(DJANGO_SECRET_KEY="my-own-key"), "my-own-key")
+
+    def test_without_a_key_every_start_gets_another_random_one(self):
+        for env in ({}, {"DJANGO_SECRET_KEY": ""}):
+            with self.subTest(env=env):
+                first, second = self.secret_key(**env), self.secret_key(**env)
+                self.assertGreaterEqual(len(first), 50)
+                self.assertNotEqual(first, second)
 
 
 class VersionDisplayTest(SimpleTestCase):

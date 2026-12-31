@@ -4,9 +4,9 @@ This folder contains the custom Neo4j image used by the project. The image now d
 
 ## Quick Summary
 
-- Service name: `neo4j-kg` in [docker-compose.yml](../../docker-compose.yml)
+- Service name: `neo4j-kg` in [compose.yml](../../compose.yml)
 - Base image: `neo4j:2026.11.0-community`
-- Credentials: `neo4j` / `pass4neo` (set via `NEO4J_AUTH` in [docker-compose.yml](../../docker-compose.yml))
+- Credentials: `neo4j` / `pass4neo` (set via `NEO4J_AUTH` in [compose.yml](../../compose.yml))
 - Ports:
   - Bolt: `7687`
   - HTTP: `7474`
@@ -61,7 +61,7 @@ docker compose down
 ## Notes
 
 - The Dockerfile now downloads plugin jars during image build, so there is no host-mounted `plugins` directory anymore.
-- Neo4j imports are mounted from [docker-compose.yml](../../docker-compose.yml) into `/var/lib/neo4j/import`.
+- Neo4j imports are mounted from [compose.yml](../../compose.yml) into `/var/lib/neo4j/import`.
 - If you add or change plugin versions later, keep the README and Dockerfile in sync.
 - APOC and spatial are pinned to the Neo4j release line (`2026.10`). neosemantics has no 2026.x
   release yet, so `2025.06.1` (the latest published build) is used; smoke-test the `n10s.*`

@@ -1,6 +1,6 @@
 # Self-hosted Langfuse (tracing), in the `langfuse` profile: `make langfuse-up`.
 # Its secrets must be in .env even when the profile is off, because compose
-# interpolates every included service: run `make langfuse-env` once.
+# interpolates every included service: run `make env` once.
 include:
   - compose.langfuse.yml
 
@@ -16,7 +16,7 @@ services:
       - .env
     environment:
       # Langfuse tracing: LANGFUSE_PUBLIC_KEY/_SECRET_KEY come from .env (where
-      # `make langfuse-env` sets them to the init keys); inside compose the base
+      # `make env` sets them to the init keys); inside compose the base
       # URL is the langfuse-web service, whatever .env says. No depends_on: the
       # backend runs, and the SDK drops traces, when the profile is not started.
       - LANGFUSE_BASE_URL=http://langfuse-web:3000
@@ -72,6 +72,7 @@ services:
     environment:
       - BACKEND_BASE_URL=http://darc-el-backend:8000
       - DJANGO_DEBUG=true
+      - DJANGO_SECRET_KEY=${DJANGO_SECRET_KEY:?run make env}
     depends_on:
       darc-el-backend:
         condition: service_started

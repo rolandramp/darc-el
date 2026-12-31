@@ -9,12 +9,12 @@ GROUND_TRUTH_REPLACE ?=
 RUN_SCRIPT = uv run --no-project python
 LANGFUSE_SERVICES = langfuse-web langfuse-worker langfuse-postgres langfuse-clickhouse langfuse-redis langfuse-minio
 
-.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix format-check types test test-ui-browser check hooks neo4j-test-up test-neo4j test-stack-up test-stack-down prompts-export prompts-import ground-truth-import clean release
+.PHONY: help build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell env langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix format-check types test test-ui-browser check hooks neo4j-test-up test-neo4j test-stack-up test-stack-down prompts-export prompts-import ground-truth-import clean release
 
 help:
 	@echo "Available targets:"
 	@echo "  make build        - Build backend Python package with uv"
-	@echo "  make compose-build - Build services defined in docker-compose.yml"
+	@echo "  make compose-build - Build services defined in compose.yml"
 	@echo "  make docker-build  - Alias for compose-build"
 	@echo "  make up            - Start the full Compose stack"
 	@echo "  make run           - Start only $(SERVICE) via Compose"
@@ -40,7 +40,8 @@ help:
 	@echo "  make strata-up     - Start the Strata profile (alternative to gpu; never run both)"
 	@echo "  make strata-logs   - Follow darc-el-strata-backend logs"
 	@echo "  make strata-shell  - Open a shell in darc-el-strata-backend"
-	@echo "  make langfuse-env  - Add missing Langfuse secrets and keys to .env (needed before any compose target)"
+	@echo "  make env           - Fill in the generated secrets missing from .env (needed once before any compose target)"
+	@echo "  make langfuse-env  - Alias for env"
 	@echo "  make langfuse-up   - Start the Langfuse profile (http://localhost:3000)"
 	@echo "  make langfuse-logs - Follow langfuse-web and langfuse-worker logs"
 	@echo "  make langfuse-down - Stop and remove the Langfuse containers (data volumes are kept)"
@@ -140,8 +141,8 @@ strata-logs:
 strata-shell:
 	$(COMPOSE) --profile strata exec darc-el-strata-backend sh
 
-langfuse-env:
-	$(RUN_SCRIPT) scripts/langfuse_env.py
+env langfuse-env:
+	$(RUN_SCRIPT) scripts/fill_env.py
 
 langfuse-up:
 	$(COMPOSE) --profile langfuse up langfuse-web langfuse-worker
