@@ -15,8 +15,8 @@ from urllib.parse import quote
 import httpx
 from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.http import QueryDict
-from django.test import SimpleTestCase, override_settings
+from django.http import HttpResponseBadRequest, QueryDict
+from django.test import Client, SimpleTestCase, override_settings
 from django.urls import reverse
 from django.utils.html import strip_tags
 from django.utils.log import configure_logging
@@ -2226,6 +2226,15 @@ class ErrorPageTest(SimpleTestCase):
         page = self.assert_own_page(self.client.get("/prompts/no-such-property/"), 404)
         self.assertNotIn("unknown Property", page)
 
+    def test_a_form_without_a_csrf_cookie_shows_the_own_page(self):
+        # assertLogs keeps the refusal out of the test output.
+        with self.assertLogs("django.security.csrf", "WARNING"):
+            response = Client(enforce_csrf_checks=True).post(reverse("prompts"))
+        page = self.assert_own_page(response, 403)
+        self.assertIn("The form was not sent", page)
+        self.assertNotIn("CSRF", page)
+        self.assertIn("If this keeps happening", page)
+
     def crash(self, target, error):
         """The entry page's answer when `target` raises `error`."""
         self.client.raise_request_exception = False
@@ -2255,7 +2264,9 @@ class ErrorPageTest(SimpleTestCase):
 
 
 class ErrorLogTest(SimpleTestCase):
-    def console(self, debug: bool, address: str, status: int) -> str:
+    def console(
+        self, debug: bool, address: str, status: int, method: str = "get", **request: Any
+    ) -> str:
         """What the UI writes to the console for a request to `address`, while the entry page crashes."""
         self.addCleanup(configure_logging, settings.LOGGING_CONFIG, settings.LOGGING)
         self.client.raise_request_exception = False
@@ -2263,7 +2274,8 @@ class ErrorLogTest(SimpleTestCase):
         with redirect_stderr(StringIO()) as console, override_settings(DEBUG=debug), crash:
             # The log handlers keep the console they find when they are made.
             configure_logging(settings.LOGGING_CONFIG, settings.LOGGING)
-            self.assertEqual(self.client.get(address).status_code, status)
+            response = getattr(self.client, method)(address, **request)
+            self.assertEqual(response.status_code, status)
         return console.getvalue()
 
     def test_a_crash_is_logged_once_with_its_traceback(self):
@@ -2275,6 +2287,37 @@ class ErrorLogTest(SimpleTestCase):
 
     def test_with_debug_off_an_unknown_address_is_not_logged_as_an_error(self):
         self.assertEqual(self.console(False, "/no/such-page/", 404), "")
+
+    def test_a_refused_form_is_logged_once_with_the_reason(self):
+        self.client = Client(enforce_csrf_checks=True)
+        for debug in (False, True):
+            with self.subTest(debug=debug):
+                console = self.console(debug, reverse("prompts"), 403, method="post")
+                self.assertEqual(console.count("CSRF cookie not set"), 1, console)
+
+    def test_with_debug_off_a_bad_host_is_logged_as_one_line_with_the_reason(self):
+        console = self.console(False, reverse("home"), 400, headers={"host": "bad host"})
+        self.assertEqual(len(console.splitlines()), 1, console)
+        self.assertIn("Invalid HTTP_HOST header: 'bad host'", console)
+
+    def test_an_unreadable_upload_is_logged_once_with_the_reason(self):
+        self.client = Client(enforce_csrf_checks=True)
+        self.client.cookies["csrftoken"] = "a" * 32
+        upload = {"data": b"x", "content_type": "multipart/form-data"}  # no boundary
+        for debug in (False, True):
+            with self.subTest(debug=debug):
+                console = self.console(debug, reverse("prompts"), 400, method="post", **upload)
+                self.assertEqual(console.count("Unable to parse request body"), 1, console)
+                if not debug:
+                    self.assertEqual(len(console.splitlines()), 1, console)
+
+    def test_with_debug_off_a_page_that_answers_400_itself_is_not_logged(self):
+        answer = patch("webapp.views.render", return_value=HttpResponseBadRequest())
+        self.addCleanup(configure_logging, settings.LOGGING_CONFIG, settings.LOGGING)
+        with redirect_stderr(StringIO()) as console, answer:
+            configure_logging(settings.LOGGING_CONFIG, settings.LOGGING)
+            self.assertEqual(self.client.get(reverse("home")).status_code, 400)
+        self.assertEqual(console.getvalue(), "")
 
 
 class StylesheetTest(SimpleTestCase):

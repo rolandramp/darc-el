@@ -45,6 +45,10 @@ With debug off, an unknown address and a crash show the UI's own pages (`webapp/
 without system details. A crash is written to the console with its traceback, with debug on and off: `make ui-logs`
 shows it for the container.
 
+A form that arrives without a valid CSRF cookie or token gets an own page too (`403_csrf.html`), with debug on and off. A
+malformed request, such as one with a bad Host header or a broken upload, gets Django's plain 400 page when debug is
+off. The log gives the reason for both, with debug off in one line without a traceback.
+
 ## UI Environment Variables
 
 - `BACKEND_BASE_URL`: Base URL for the backend API consumed by the UI, Service Health included.

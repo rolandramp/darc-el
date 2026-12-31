@@ -1,0 +1,13 @@
+{% extends "webapp/base.html" %}
+
+{% block title %}The form was not sent - DARC-EL UI{% endblock %}
+
+{% block content %}
+<h1>The form was not sent</h1>
+<article class="card">
+    <p>The UI refused it because the browser did not send this site's cookie with it, or the page was out of date. Nothing was changed.</p>
+    <p>Allow cookies for this site, go back, reload that page and send the form again.</p>
+    <p>If this keeps happening, ask whoever runs the UI to check its log (<code>make ui-logs</code>).</p>
+    <a href="{% url 'home' %}" class="btn btn-link">Go to the entry page</a>
+</article>
+{% endblock %}

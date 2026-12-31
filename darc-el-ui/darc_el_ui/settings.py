@@ -9,6 +9,8 @@ from pathlib import Path
 from django.core.management.utils import get_random_secret_key
 from dotenv import load_dotenv
 
+from darc_el_ui.logs import is_unreadable_request
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 PROJECT_ROOT = BASE_DIR.parent
 load_dotenv(PROJECT_ROOT / ".env", override=False)
@@ -95,19 +97,44 @@ WHITENOISE_AUTOREFRESH = DEBUG or "runserver" in sys.argv
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
 # With debug on, Django's own handler already writes a crash and its traceback to the console. With debug off that
-# handler is silent, so this one takes over: one of the two writes, never both.
+# handler is silent, so these take over: a crash with its traceback, a refused request (a form without its CSRF cookie,
+# a bad Host header, a broken upload) with only the reason. Django reports the last of these as a warning on
+# django.request, where every unknown address is one too, hence its own handler with a filter. Django's handler or one
+# of these writes, never both.
 LOGGING = {
     "version": 1,
     "disable_existing_loggers": False,
-    "filters": {"debug_off": {"()": "django.utils.log.RequireDebugFalse"}},
+    "filters": {
+        "debug_off": {"()": "django.utils.log.RequireDebugFalse"},
+        "unreadable": {
+            "()": "django.utils.log.CallbackFilter",
+            "callback": is_unreadable_request,
+        },
+    },
+    "formatters": {"reason_only": {"()": "darc_el_ui.logs.ReasonOnly"}},
     "handlers": {
         "crashes": {
             "class": "logging.StreamHandler",
             "level": "ERROR",
             "filters": ["debug_off"],
         },
+        "refusals": {
+            "class": "logging.StreamHandler",
+            "level": "WARNING",
+            "filters": ["debug_off"],
+            "formatter": "reason_only",
+        },
+        "unreadable_requests": {
+            "class": "logging.StreamHandler",
+            "level": "WARNING",
+            "filters": ["debug_off", "unreadable"],
+            "formatter": "reason_only",
+        },
     },
-    "loggers": {"django.request": {"handlers": ["crashes"]}},
+    "loggers": {
+        "django.request": {"handlers": ["crashes", "unreadable_requests"]},
+        "django.security": {"handlers": ["refusals"]},
+    },
 }
 
 BACKEND_BASE_URL = os.getenv("BACKEND_BASE_URL", "http://localhost:8000").rstrip("/")
