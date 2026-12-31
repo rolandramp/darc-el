@@ -48,7 +48,12 @@ shows it for the container.
 ## UI Environment Variables
 
 - `BACKEND_BASE_URL`: Base URL for the backend API consumed by the UI, Service Health included.
-- `DJANGO_DEBUG`: Enables debug mode when set to `true` (default in compose).
+- `DJANGO_DEBUG`: Enables debug mode when set to `true`; off by default, in the container and in a local run. To turn it
+  on, put `DJANGO_DEBUG=true` in the root `.env`, then restart a local run or recreate the container
+  (`docker compose up -d --no-deps darc-el-ui`; the backend reads `.env` too, so without `--no-deps` compose recreates it
+  as well, which ends the work running there). **That line acts on local runs and on the container**, whose port 8081 is open to the
+  network, and debug pages show system details (source code, paths, settings) to anyone who opens them. To turn debug on for
+  one local run only, set the variable in that shell instead.
 - `DJANGO_SECRET_KEY`: The key Django signs with. `make env` (from the repository root) writes one to the root `.env`, and
   compose refuses to start without it. Anywhere else a missing or empty key means a random one per start.
 - `DJANGO_ALLOWED_HOSTS`: Comma-separated allowed hosts (defaults to `*` in local settings).

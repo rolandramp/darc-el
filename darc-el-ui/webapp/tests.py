@@ -1787,8 +1787,8 @@ def started_settings(*command: str, **env: str) -> dict[str, Any]:
         patch("dotenv.load_dotenv"),
         patch("sys.argv", list(command)),
     ):
-        if "DJANGO_SECRET_KEY" not in env:
-            os.environ.pop("DJANGO_SECRET_KEY", None)
+        for name in {"DJANGO_SECRET_KEY", "DJANGO_DEBUG"} - env.keys():
+            os.environ.pop(name, None)
         return runpy.run_path(str(settings.BASE_DIR / "darc_el_ui" / "settings.py"))
 
 
@@ -2239,6 +2239,15 @@ class ErrorPageTest(SimpleTestCase):
         self.assertIn("make ui-logs", page)
         self.assertNotIn("the crash", unescape(page))
         self.assertNotIn("RuntimeError", page)
+
+    def test_a_crash_shows_system_details_only_when_debug_is_turned_on(self):
+        cases = [({}, False), ({"DJANGO_DEBUG": ""}, False), ({"DJANGO_DEBUG": "true"}, True)]
+        for env, details in cases:
+            with self.subTest(env=env):
+                debug = started_settings("gunicorn", **env)["DEBUG"]
+                with override_settings(DEBUG=debug):
+                    response = self.crash("webapp.views.render", RuntimeError("the reason"))
+                self.assertEqual("RuntimeError" in response.content.decode(), details)
 
     def test_a_crash_that_breaks_every_other_page_still_shows_the_own_page(self):
         response = self.crash("django.contrib.staticfiles.finders.find", OSError("disk"))

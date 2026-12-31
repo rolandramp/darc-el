@@ -31,7 +31,7 @@ UI_VERSION = _ui_version()
 
 # Without one (tests, CI, image build, local run) every start gets another key. compose.yml requires one.
 SECRET_KEY = os.getenv("DJANGO_SECRET_KEY") or get_random_secret_key()
-DEBUG = os.getenv("DJANGO_DEBUG", "true").lower() == "true"
+DEBUG = os.getenv("DJANGO_DEBUG", "false").lower() == "true"
 ALLOWED_HOSTS = os.getenv("DJANGO_ALLOWED_HOSTS", "*").split(",")
 
 INSTALLED_APPS = [

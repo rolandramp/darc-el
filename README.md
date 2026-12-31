@@ -270,6 +270,10 @@ make env   # .\make.ps1 env on Windows
 It never changes a value that is already set. Compose refuses to start any service without these secrets, so run it once
 per checkout, and again when an update adds one.
 
+The UI runs without debug mode. `DJANGO_DEBUG=true` in `.env` turns it on for local runs **and** for the container, whose
+port is open to the network, and debug pages show system details: see
+[`darc-el-ui/README.md`](darc-el-ui/README.md#ui-environment-variables).
+
 The UI container uses `BACKEND_BASE_URL=http://darc-el-backend:8000` by default in `compose.yml`.
 The Model Registry (Providers, their models and the default chat, embedding and OCR
 models) is `config/llm_models.yaml`, edited on the UI's Models page; keys entered there are
