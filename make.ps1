@@ -24,7 +24,7 @@
 .EXAMPLE
     .\make.ps1 lint -Service darc-el-backend
 .EXAMPLE
-    .\make.ps1 langfuse-env langfuse-up
+    .\make.ps1 env langfuse-up
 .EXAMPLE
     .\make.ps1 release -Version 0.8.5
 .EXAMPLE
@@ -109,7 +109,7 @@ function Show-Help {
     Write-Host @"
 Available targets:
   .\make.ps1 build         - Build backend Python package with uv
-  .\make.ps1 compose-build - Build services defined in docker-compose.yml
+  .\make.ps1 compose-build - Build services defined in compose.yml
   .\make.ps1 docker-build  - Alias for compose-build
   .\make.ps1 up            - Start the full Compose stack
   .\make.ps1 run           - Start only $Service via Compose
@@ -135,7 +135,8 @@ Available targets:
   .\make.ps1 strata-up     - Start the Strata profile (alternative to gpu; never run both)
   .\make.ps1 strata-logs   - Follow darc-el-strata-backend logs
   .\make.ps1 strata-shell  - Open a shell in darc-el-strata-backend
-  .\make.ps1 langfuse-env  - Add missing Langfuse secrets and keys to .env (needed before any compose target)
+  .\make.ps1 env           - Fill in the generated secrets missing from .env (needed once before any compose target)
+  .\make.ps1 langfuse-env  - Alias for env
   .\make.ps1 langfuse-up   - Start the Langfuse profile (http://localhost:3000)
   .\make.ps1 langfuse-logs - Follow langfuse-web and langfuse-worker logs
   .\make.ps1 langfuse-down - Stop and remove the Langfuse containers (data volumes are kept)
@@ -235,7 +236,8 @@ $targets = [ordered]@{
     'strata-up'     = { Invoke-Compose @('--profile', 'strata', 'up', 'darc-el-strata-backend') }
     'strata-logs'   = { Invoke-Compose @('logs', '-f', 'darc-el-strata-backend') }
     'strata-shell'  = { Invoke-Compose @('--profile', 'strata', 'exec', 'darc-el-strata-backend', 'sh') }
-    'langfuse-env'  = { Invoke-Script @('scripts/langfuse_env.py') }
+    'env'           = { Invoke-Script @('scripts/fill_env.py') }
+    'langfuse-env'  = { Invoke-Script @('scripts/fill_env.py') }
     'langfuse-up'   = { Invoke-Compose @('--profile', 'langfuse', 'up', 'langfuse-web', 'langfuse-worker') }
     'langfuse-logs' = { Invoke-Compose @('logs', '-f', 'langfuse-web', 'langfuse-worker') }
     'langfuse-down' = { Invoke-Compose (@('--profile', 'langfuse', 'rm', '--stop', '--force') + $LangfuseServices) }

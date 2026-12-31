@@ -1,8 +1,12 @@
 import json
+import os
 import re
+import runpy
 import tempfile
 import threading
+from contextlib import redirect_stderr
 from html import unescape
+from io import StringIO
 from pathlib import Path
 from typing import Any
 from unittest.mock import patch
@@ -11,10 +15,11 @@ from urllib.parse import quote
 import httpx
 from django.conf import settings
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.http import QueryDict
-from django.test import SimpleTestCase, override_settings
+from django.http import HttpResponseBadRequest, QueryDict
+from django.test import Client, SimpleTestCase, override_settings
 from django.urls import reverse
 from django.utils.html import strip_tags
+from django.utils.log import configure_logging
 
 from webapp import analysis_views, document_views, health
 
@@ -1775,6 +1780,33 @@ class MonitorPageTest(SimpleTestCase):
         )
 
 
+def started_settings(*command: str, **env: str) -> dict[str, Any]:
+    """The settings of a UI that `command` starts with `env` set, whatever the root .env holds."""
+    with (
+        patch.dict(os.environ, env),
+        patch("dotenv.load_dotenv"),
+        patch("sys.argv", list(command)),
+    ):
+        for name in {"DJANGO_SECRET_KEY", "DJANGO_DEBUG"} - env.keys():
+            os.environ.pop(name, None)
+        return runpy.run_path(str(settings.BASE_DIR / "darc_el_ui" / "settings.py"))
+
+
+class SecretKeyTest(SimpleTestCase):
+    def secret_key(self, **env: str) -> str:
+        return started_settings("gunicorn", **env)["SECRET_KEY"]
+
+    def test_the_key_comes_from_the_environment(self):
+        self.assertEqual(self.secret_key(DJANGO_SECRET_KEY="my-own-key"), "my-own-key")
+
+    def test_without_a_key_every_start_gets_another_random_one(self):
+        for env in ({}, {"DJANGO_SECRET_KEY": ""}):
+            with self.subTest(env=env):
+                first, second = self.secret_key(**env), self.secret_key(**env)
+                self.assertGreaterEqual(len(first), 50)
+                self.assertNotEqual(first, second)
+
+
 class VersionDisplayTest(SimpleTestCase):
     def services_card(self, handler):
         with fake_backend(handler):
@@ -2171,6 +2203,123 @@ class DocumentTextTest(SimpleTestCase):
         self.assertEqual(self.asked, ["/documents/10.1/%2E%2E/a%3Fb%23c/renditions/ocr"])
 
 
+class ErrorPageTest(SimpleTestCase):
+    """The tests run with debug off, as the test runner sets it."""
+
+    def assert_own_page(self, response, status):
+        page = response.content.decode()
+        self.assertEqual(response.status_code, status)
+        self.assertIn(f'<a href="{reverse("home")}" class="btn btn-link">', page)
+        for address in re.findall(r'(?:src|href)="(/static/[^"]*)"', page):
+            with self.subTest(address=address):
+                file = self.client.get(address)
+                self.assertEqual(file.status_code, 200)
+                file.close()
+        self.assertRegex(page, r'<link rel="stylesheet" href="/static/webapp/styles\.css')
+        return page
+
+    def test_an_unknown_address_shows_the_own_page(self):
+        page = self.assert_own_page(self.client.get("/no/such-page/"), 404)
+        self.assertIn("Page not found", page)
+
+    def test_a_missing_page_does_not_show_the_reason_from_the_code(self):
+        page = self.assert_own_page(self.client.get("/prompts/no-such-property/"), 404)
+        self.assertNotIn("unknown Property", page)
+
+    def test_a_form_without_a_csrf_cookie_shows_the_own_page(self):
+        # assertLogs keeps the refusal out of the test output.
+        with self.assertLogs("django.security.csrf", "WARNING"):
+            response = Client(enforce_csrf_checks=True).post(reverse("prompts"))
+        page = self.assert_own_page(response, 403)
+        self.assertIn("The form was not sent", page)
+        self.assertNotIn("CSRF", page)
+        self.assertIn("If this keeps happening", page)
+
+    def crash(self, target, error):
+        """The entry page's answer when `target` raises `error`."""
+        self.client.raise_request_exception = False
+        # assertLogs also keeps the traceback out of the test output.
+        with patch(target, side_effect=error), self.assertLogs("django.request", "ERROR"):
+            return self.client.get(reverse("home"))
+
+    def test_a_crash_shows_the_own_page_without_the_exception(self):
+        response = self.crash("webapp.views.render", RuntimeError("the crash's own text"))
+        page = self.assert_own_page(response, 500)
+        self.assertIn("make ui-logs", page)
+        self.assertNotIn("the crash", unescape(page))
+        self.assertNotIn("RuntimeError", page)
+
+    def test_a_crash_shows_system_details_only_when_debug_is_turned_on(self):
+        cases = [({}, False), ({"DJANGO_DEBUG": ""}, False), ({"DJANGO_DEBUG": "true"}, True)]
+        for env, details in cases:
+            with self.subTest(env=env):
+                debug = started_settings("gunicorn", **env)["DEBUG"]
+                with override_settings(DEBUG=debug):
+                    response = self.crash("webapp.views.render", RuntimeError("the reason"))
+                self.assertEqual("RuntimeError" in response.content.decode(), details)
+
+    def test_a_crash_that_breaks_every_other_page_still_shows_the_own_page(self):
+        response = self.crash("django.contrib.staticfiles.finders.find", OSError("disk"))
+        self.assert_own_page(response, 500)
+
+
+class ErrorLogTest(SimpleTestCase):
+    def console(
+        self, debug: bool, address: str, status: int, method: str = "get", **request: Any
+    ) -> str:
+        """What the UI writes to the console for a request to `address`, while the entry page crashes."""
+        self.addCleanup(configure_logging, settings.LOGGING_CONFIG, settings.LOGGING)
+        self.client.raise_request_exception = False
+        crash = patch("webapp.views.render", side_effect=RuntimeError("the crash's own text"))
+        with redirect_stderr(StringIO()) as console, override_settings(DEBUG=debug), crash:
+            # The log handlers keep the console they find when they are made.
+            configure_logging(settings.LOGGING_CONFIG, settings.LOGGING)
+            response = getattr(self.client, method)(address, **request)
+            self.assertEqual(response.status_code, status)
+        return console.getvalue()
+
+    def test_a_crash_is_logged_once_with_its_traceback(self):
+        for debug in (False, True):
+            with self.subTest(debug=debug):
+                console = self.console(debug, reverse("home"), 500)
+                self.assertEqual(console.count("Traceback (most recent call last)"), 1, console)
+                self.assertEqual(console.count("RuntimeError: the crash's own text"), 1, console)
+
+    def test_with_debug_off_an_unknown_address_is_not_logged_as_an_error(self):
+        self.assertEqual(self.console(False, "/no/such-page/", 404), "")
+
+    def test_a_refused_form_is_logged_once_with_the_reason(self):
+        self.client = Client(enforce_csrf_checks=True)
+        for debug in (False, True):
+            with self.subTest(debug=debug):
+                console = self.console(debug, reverse("prompts"), 403, method="post")
+                self.assertEqual(console.count("CSRF cookie not set"), 1, console)
+
+    def test_with_debug_off_a_bad_host_is_logged_as_one_line_with_the_reason(self):
+        console = self.console(False, reverse("home"), 400, headers={"host": "bad host"})
+        self.assertEqual(len(console.splitlines()), 1, console)
+        self.assertIn("Invalid HTTP_HOST header: 'bad host'", console)
+
+    def test_an_unreadable_upload_is_logged_once_with_the_reason(self):
+        self.client = Client(enforce_csrf_checks=True)
+        self.client.cookies["csrftoken"] = "a" * 32
+        upload = {"data": b"x", "content_type": "multipart/form-data"}  # no boundary
+        for debug in (False, True):
+            with self.subTest(debug=debug):
+                console = self.console(debug, reverse("prompts"), 400, method="post", **upload)
+                self.assertEqual(console.count("Unable to parse request body"), 1, console)
+                if not debug:
+                    self.assertEqual(len(console.splitlines()), 1, console)
+
+    def test_with_debug_off_a_page_that_answers_400_itself_is_not_logged(self):
+        answer = patch("webapp.views.render", return_value=HttpResponseBadRequest())
+        self.addCleanup(configure_logging, settings.LOGGING_CONFIG, settings.LOGGING)
+        with redirect_stderr(StringIO()) as console, answer:
+            configure_logging(settings.LOGGING_CONFIG, settings.LOGGING)
+            self.assertEqual(self.client.get(reverse("home")).status_code, 400)
+        self.assertEqual(console.getvalue(), "")
+
+
 class StylesheetTest(SimpleTestCase):
     def address(self, css):
         """The stylesheet's address on a page, when the file holds `css`."""
@@ -2186,6 +2335,34 @@ class StylesheetTest(SimpleTestCase):
         self.assertTrue(first.startswith("/static/webapp/styles.css"), first)
         self.assertEqual(self.address("a { color: red }"), first)
         self.assertNotEqual(self.address("a { color: blue }"), first)
+
+    def debug_off(self, *command: str) -> dict[str, Any]:
+        """How a UI that `command` starts with debug off serves its static files."""
+        started = started_settings(*command, DJANGO_DEBUG="false")
+        names = ("DEBUG", "WHITENOISE_USE_FINDERS", "WHITENOISE_AUTOREFRESH")
+        return {name: started[name] for name in names if name in started}
+
+    def test_the_stylesheet_loads_in_the_container_with_debug_off(self):
+        with override_settings(**self.debug_off("gunicorn")):
+            page = self.client.get(reverse("home")).content.decode()
+            response = self.client.get(found('<link rel="stylesheet" href="([^"]*)"', page)[1])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.headers["Content-Type"], 'text/css; charset="utf-8"')
+        self.assertIn(b".brand-logo", b"".join(response))
+
+    def test_runserver_with_debug_off_shows_an_edited_stylesheet_without_a_restart(self):
+        local = self.debug_off("manage.py", "runserver")
+        with tempfile.TemporaryDirectory() as folder:
+            file = Path(folder, "edited.css")
+            file.write_text("a { color: red }", encoding="utf-8")
+            with override_settings(STATICFILES_DIRS=[folder], **local):
+                for css in ("a { color: red }", "a { color: red } b { color: blue }", "a {}"):
+                    file.write_text(css, encoding="utf-8")
+                    response = self.client.get("/static/edited.css")
+                    self.assertEqual(b"".join(response).decode(), css)
+                    # A server cuts the file off at this length, or waits for the rest of it.
+                    self.assertEqual(response.headers["Content-Length"], str(len(css)))
+                    response.close()
 
 
 class DocumentViewPageTest(SimpleTestCase):

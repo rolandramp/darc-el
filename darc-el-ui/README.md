@@ -16,6 +16,8 @@ uv run python manage.py migrate
 uv run python manage.py runserver 0.0.0.0:8081
 ```
 
+`runserver` is for local work only: the container runs Gunicorn, which does not run on Windows.
+
 Set `BACKEND_BASE_URL` to point to the FastAPI backend (default `http://localhost:8000`).
 
 ## Run with Docker Compose
@@ -33,10 +35,31 @@ To rebuild and recreate only the UI service:
 docker compose up -d --build --force-recreate darc-el-ui
 ```
 
+The container serves the UI with [Gunicorn](https://gunicorn.org) (the command is in the [`Dockerfile`](Dockerfile)): 2
+workers with 32 threads each, access and error log on the console (`make ui-logs`). A request that waits on the backend,
+such as a prompt trial of up to 10 minutes, holds one thread and is not cut off, and other pages load meanwhile.
+[WhiteNoise](https://whitenoise.readthedocs.io) serves the CSS and images from the app folders, without `collectstatic`. It
+also does so under `runserver` with debug off, where an edited file shows without a restart.
+
+With debug off, an unknown address and a crash show the UI's own pages (`webapp/templates/404.html` and `500.html`),
+without system details. A crash is written to the console with its traceback, with debug on and off: `make ui-logs`
+shows it for the container.
+
+A form that arrives without a valid CSRF cookie or token gets an own page too (`403_csrf.html`), with debug on and off. A
+malformed request, such as one with a bad Host header or a broken upload, gets Django's plain 400 page when debug is
+off. The log gives the reason for both, with debug off in one line without a traceback.
+
 ## UI Environment Variables
 
 - `BACKEND_BASE_URL`: Base URL for the backend API consumed by the UI, Service Health included.
-- `DJANGO_DEBUG`: Enables debug mode when set to `true` (default in compose).
+- `DJANGO_DEBUG`: Enables debug mode when set to `true`; off by default, in the container and in a local run. To turn it
+  on, put `DJANGO_DEBUG=true` in the root `.env`, then restart a local run or recreate the container
+  (`docker compose up -d --no-deps darc-el-ui`; the backend reads `.env` too, so without `--no-deps` compose recreates it
+  as well, which ends the work running there). **That line acts on local runs and on the container**, whose port 8081 is open to the
+  network, and debug pages show system details (source code, paths, settings) to anyone who opens them. To turn debug on for
+  one local run only, set the variable in that shell instead.
+- `DJANGO_SECRET_KEY`: The key Django signs with. `make env` (from the repository root) writes one to the root `.env`, and
+  compose refuses to start without it. Anywhere else a missing or empty key means a random one per start.
 - `DJANGO_ALLOWED_HOSTS`: Comma-separated allowed hosts (defaults to `*` in local settings).
 - The Monitor page shows the backend's `GET /services/health`; the `*_HEALTH_URL` variables it probes are set on the backend, not the UI.
 

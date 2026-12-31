@@ -1,0 +1,11 @@
+{% extends "webapp/base.html" %}
+
+{% block title %}Page not found - DARC-EL UI{% endblock %}
+
+{% block content %}
+<h1>Page not found</h1>
+<article class="card">
+    <p>There is no page at this address. It may be mistyped, or what it showed has been deleted.</p>
+    <a href="{% url 'home' %}" class="btn btn-link">Go to the entry page</a>
+</article>
+{% endblock %}

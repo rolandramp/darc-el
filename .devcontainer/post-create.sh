@@ -14,5 +14,5 @@ mkdir -p darc-el-ui/.venv/Lib
 ln -sfn "$(realpath darc-el-ui/.venv/lib/python3.*/site-packages)" darc-el-ui/.venv/Lib/site-packages
 
 if [ ! -f .env ]; then
-  echo "No .env yet: copy .env.example to .env, fill it in and run 'make langfuse-env' before using compose."
+  echo "No .env yet: copy .env.example to .env, fill it in and run 'make env' before using compose."
 fi

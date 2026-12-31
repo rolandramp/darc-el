@@ -30,7 +30,7 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
 - Docker installed and running
 - Docker Compose v2 (`docker compose`) or the legacy `docker-compose` command
 - [uv](https://docs.astral.sh/uv/) 0.13 or newer for everything that runs Python outside the containers: the CLIs, `make check`,
-  `make langfuse-env` and the other `make` targets with Python. It is the only prerequisite for Python: uv downloads
+  `make env` and the other `make` targets with Python. It is the only prerequisite for Python: uv downloads
   Python 3.15 if it is missing, and creates each service's `.venv`
 - A configured `.env` file for backend, UI, Neo4j, and optional LLM provider keys
 - Neo4j runs as part of the compose stack at `bolt://darc-el-neo4j-kg:7687`
@@ -41,7 +41,7 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
 - `darc-el-ui/` contains the Django web UI, its `pyproject.toml`, and UI Dockerfile
 - `darc-el-analysis/` contains the notebook `co2data.ipynb`. It uses the backend's `.venv` as its kernel: run
   `uv sync --project darc-el-backend` once, then pick `darc-el-backend/.venv` as the kernel in VS Code
-- `docker-compose.yml` builds and runs backend + UI together with Neo4j and LLM providers
+- `compose.yml` builds and runs backend + UI together with Neo4j and LLM providers
 - `config/` holds the model registry (`llm_models.yaml`), the DOI overrides for Property
   Analysis and the prompt history (`prompts/prompt-sets.zip`) that fills a fresh Neo4j database
 - `data/` holds the PDFs; `extracted/` the
@@ -261,7 +261,20 @@ OPENROUTER_API_KEY=
 ANTHROPIC_API_KEY=
 OPENAI_API_KEY=
 
-The UI container uses `BACKEND_BASE_URL=http://darc-el-backend:8000` by default in `docker-compose.yml`.
+Then fill in the secrets that are still empty, the UI's `DJANGO_SECRET_KEY` and the Langfuse ones:
+
+```bash
+make env   # .\make.ps1 env on Windows
+```
+
+It never changes a value that is already set. Compose refuses to start any service without these secrets, so run it once
+per checkout, and again when an update adds one.
+
+The UI runs without debug mode. `DJANGO_DEBUG=true` in `.env` turns it on for local runs **and** for the container, whose
+port is open to the network, and debug pages show system details: see
+[`darc-el-ui/README.md`](darc-el-ui/README.md#ui-environment-variables).
+
+The UI container uses `BACKEND_BASE_URL=http://darc-el-backend:8000` by default in `compose.yml`.
 The Model Registry (Providers, their models and the default chat, embedding and OCR
 models) is `config/llm_models.yaml`, edited on the UI's Models page; keys entered there are
 kept in `config/llm_secrets.yaml`, which is gitignored. A cloud Provider without its key is
@@ -348,16 +361,17 @@ Chat and OCR calls can be traced in a self-hosted Langfuse (profile `langfuse`).
 Session; so do each Text Extraction's; each Prompt Trial is its own Trace. Embeddings are not traced.
 
 ```bash
-make langfuse-env   # once per checkout: fills in the Langfuse secrets and keys in .env
-make langfuse-up    # starts Langfuse
+make env           # once per checkout: fills in the missing secrets and keys in .env
+make langfuse-up   # starts Langfuse
 ```
 
 Then open `http://localhost:3000` and sign in with `LANGFUSE_INIT_USER_EMAIL` and
-`LANGFUSE_INIT_USER_PASSWORD` from `.env`. `make langfuse-env` is needed even if you never start
+`LANGFUSE_INIT_USER_PASSWORD` from `.env`. `make env` is needed even if you never start
 Langfuse: compose refuses to run without its secrets. Tracing is on only when `LANGFUSE_PUBLIC_KEY`,
 `LANGFUSE_SECRET_KEY` and `LANGFUSE_BASE_URL` are all set (compose sets the base URL for the
-backend container); empty the two keys in `.env` to turn it off (a later
-`make langfuse-env` fills them in again). With the keys set but Langfuse not
+backend container); empty the two keys in `.env` to turn it off (`make env` then leaves them
+empty), and copy the values of `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` and
+`LANGFUSE_INIT_PROJECT_SECRET_KEY` into them to turn it on again. With the keys set but Langfuse not
 running, the backend logs one warning and works as usual; traces are dropped. The stack is heavy
 (upstream recommends 16 GiB RAM) and meant for local development only.
 `make langfuse-down` stops it and keeps its data volumes.
