@@ -21,7 +21,7 @@ from .models import Evidence, PropertyFinding
 from .prompt_sets import PromptSetRepository
 from .prompted import PageOutcome
 from .retrieval_options import KEYWORD_SEARCH_FIELD
-from .runs import property_trace
+from .runs import TracedConfiguration, property_trace
 
 
 class PromptTrialRequest(BaseModel):
@@ -108,12 +108,15 @@ class PromptTrialService:
             "prompt-trial",
             doi,
             request.property,
-            method=request.method,
-            rendition=request.rendition,
-            model=asker.model,
-            parameters=asker.recorded_parameters(),
-            prompt_version=version.tag,
-            prompt_number=version.number,
+            TracedConfiguration(
+                method=request.method,
+                rendition=request.rendition,
+                model=asker.model,
+                parameters=asker.recorded_parameters(),
+                prompt_version=version.tag,
+                prompt_number=version.number,
+                retrieval=method.retrieval,
+            ),
             extra_tags=["prompt-trial"],
         ) as trace:
             result = method.find(doi, request.rendition, prompt_set, on_page=on_page)

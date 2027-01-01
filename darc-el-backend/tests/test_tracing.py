@@ -20,11 +20,17 @@ from unittest.mock import patch
 
 import langfuse
 import openai
+from analysis import AnalysisRunRequest, AnalysisRunService, InMemoryAnalysisStore
+from indexing import load_chunk_versions
 from infra import tracing
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from vocabulary import AnalysisMethod, Property
 
+from tests.fakes import config_prompt_sets
+from tests.paths import REPO_ROOT
+from tests.test_retrieval import DOI, RetrievalFixture
 from tests.typed import ContractCase
 
 ENV = {
@@ -135,6 +141,7 @@ def fake_sdk(langfuse_class: type = FakeLangfuse) -> dict[str, types.ModuleType]
 
 class TracingTestCase(unittest.TestCase):
     def setUp(self):
+        super().setUp()
         # Each test starts with no Langfuse client set up.
         for name in (
             "_langfuse",
@@ -681,6 +688,31 @@ class TraceScopeTest(EnabledTracingTestCase):
                 pass
         self.assertEqual(len(logs.records), 1)
 
+    def test_a_step_that_fails_to_open_or_close_is_logged_once_and_its_block_still_runs(self):
+        @contextlib.contextmanager
+        def failing_on_exit(*_, **__):
+            yield FakeObservation("trace1", None)
+            raise RuntimeError("export failed")
+
+        def failing_to_open(*_, **__):
+            raise RuntimeError("cannot encode")
+
+        for failing in (failing_to_open, failing_on_exit):
+            with (
+                self.subTest(failing.__name__),
+                patch.object(tracing, "_scope_failure_logged", False),
+                self.assertLogs("infra.tracing", "WARNING") as logs,
+                tracing.trace_scope("analysis"),
+                patch.object(FakeLangfuse, "start_as_current_observation", failing),
+            ):
+                ran = []
+                for part in ("a", "b"):
+                    with tracing.trace_step("retrieval", "retriever") as step:
+                        step.set_output([part])
+                        ran.append(part)
+                self.assertEqual(ran, ["a", "b"])
+            self.assertEqual(len(logs.records), 1)
+
     def test_a_scope_is_a_new_trace_even_inside_another_span(self):
         # The server's request span is current when a Background Operation starts, and its
         # worker thread inherits it: every Document's Trace would nest under it, in one trace.
@@ -703,8 +735,8 @@ class TraceScopeTest(EnabledTracingTestCase):
         self.assertEqual(FakeLangfuse.instances, [])
 
 
-class RealSdkTraceTest(TracingTestCase):
-    """What the real SDK exports for a Trace, collected in memory instead of sent."""
+class RealSdkTestCase(TracingTestCase):
+    """The real SDK, whose spans are collected in memory instead of sent."""
 
     def setUp(self):
         super().setUp()
@@ -725,6 +757,10 @@ class RealSdkTraceTest(TracingTestCase):
     def exported(self):
         tracing.stop_tracing()
         return self.exporter.get_finished_spans()
+
+
+class RealSdkTraceTest(RealSdkTestCase):
+    """What the real SDK exports for a Trace."""
 
     def test_a_trace_carries_its_attributes_input_and_output(self):
         with tracing.trace_scope(
@@ -780,6 +816,53 @@ class RealSdkTraceTest(TracingTestCase):
         self.assertTrue(root.status.is_unset)
         self.assertNotIn("langfuse.observation.level", root.attributes)
 
+    def test_a_step_is_an_observation_of_its_type_in_the_open_trace(self):
+        with tracing.trace_scope("analysis") as opened:
+            with tracing.trace_step(
+                "retrieval", "retriever", input=["a query"], metadata={"retrieval_top_k": 8}
+            ) as step:
+                step.set_output([{"rank": 1}])
+            with tracing.trace_step("after", "span"):
+                pass
+
+        spans = {span.name: span for span in self.exported()}
+        self.assertEqual(set(spans), {"analysis", "retrieval", "after"})
+        root, found = spans["analysis"], spans["retrieval"]
+        self.assertEqual(format(found.context.trace_id, "032x"), opened.id)
+        # The step is over when its block is: what follows is beside it, not in it.
+        for name in ("retrieval", "after"):
+            self.assertEqual(spans[name].parent.span_id, root.context.span_id)
+        attributes = found.attributes
+        self.assertEqual(attributes["langfuse.observation.type"], "retriever")
+        self.assertEqual(json.loads(attributes["langfuse.observation.input"]), ["a query"])
+        self.assertEqual(json.loads(attributes["langfuse.observation.output"]), [{"rank": 1}])
+        self.assertEqual(json.loads(attributes["langfuse.observation.metadata.retrieval_top_k"]), 8)
+
+    def test_an_error_in_a_step_marks_it_with_its_message_and_passes_through(self):
+        with tracing.trace_scope("analysis"):
+            with self.assertRaises(ValueError), tracing.trace_step("retrieval", "retriever"):
+                raise ValueError("no such index")
+
+        spans = {span.name: span for span in self.exported()}
+        self.assertFalse(spans["retrieval"].status.is_ok)
+        self.assertIn("no such index", spans["retrieval"].status.description)
+        self.assertTrue(spans["analysis"].status.is_unset)
+
+    def test_without_a_trace_a_step_does_nothing(self):
+        # Not even inside a span that isn't ours, such as the server's request span.
+        ambient = trace.NonRecordingSpan(
+            trace.SpanContext(trace_id=0xA1, span_id=0xB2, is_remote=False)
+        )
+        with trace.use_span(ambient), tracing.trace_step("retrieval", "retriever") as step:
+            self.assertIsNone(step.id)
+            step.set_output([])
+        with tracing.trace_scope("analysis"):
+            pass
+        with tracing.trace_step("retrieval", "retriever"):  # the Trace is closed again
+            pass
+
+        self.assertEqual([span.name for span in self.exported()], ["analysis"])
+
     def test_a_warning_shows_a_value_that_is_none(self):
         with tracing.trace_scope("analysis"):
             tracing.trace_warning("unusable-answer", "empty", {"finish_reason": None})
@@ -787,6 +870,62 @@ class RealSdkTraceTest(TracingTestCase):
         event = next(span for span in self.exported() if span.name == "unusable-answer")
         shown = event.attributes.get("langfuse.observation.metadata.finish_reason")
         self.assertEqual(shown, '"null"')
+
+
+class RetrievalTraceTest(RealSdkTestCase, RetrievalFixture):
+    """What the real SDK exports for an Analysis Run with the Retrieval Method."""
+
+    def test_no_retrieval_setting_is_too_long_for_any_shipped_chunk_version(self):
+        self.embedder.model_name = "Qwen/Qwen3-Embedding-4B-GGUF:Q8_0"
+        versions = load_chunk_versions(REPO_ROOT / "config" / "chunking.yaml")
+        self.methods.versions = versions
+        service = AnalysisRunService(
+            self.renditions,
+            config_prompt_sets(),
+            self.asker,
+            InMemoryAnalysisStore(),
+            methods=self.methods,
+        )
+        with self.assertNoLogs("langfuse", "WARNING"):  # where it says that it drops a value
+            for name in versions.versions:
+                service.run(
+                    AnalysisRunRequest(
+                        method=AnalysisMethod.RETRIEVAL,
+                        properties=[Property.OVERPOTENTIAL],
+                        dois=[DOI],
+                        chunking=name,
+                        keyword_search=True,
+                    )
+                )
+
+        prefix = "langfuse.trace.metadata."
+        traces = [span.attributes for span in self.exported() if span.name == "analysis"]
+        self.assertEqual(
+            [list(attributes["langfuse.trace.tags"])[3:] for attributes in traces],
+            [[f"chunks:{name}", "top_k:8", "keywords:on"] for name in versions.versions],
+        )
+        for version, attributes in zip(versions.versions.values(), traces, strict=True):
+            with self.subTest(version.name):
+                shown = {
+                    name: json.loads(attributes.get(prefix + name, "null"))
+                    for name in (
+                        "chunk_version",
+                        "chunk_settings",
+                        "retrieval_top_k",
+                        "keyword_search",
+                        "embedding_model",
+                    )
+                }
+                self.assertEqual(
+                    shown,
+                    {
+                        "chunk_version": version.name,
+                        "chunk_settings": version.settings,
+                        "retrieval_top_k": 8,
+                        "keyword_search": True,
+                        "embedding_model": "Qwen/Qwen3-Embedding-4B-GGUF:Q8_0",
+                    },
+                )
 
 
 class WiringTest(unittest.TestCase):

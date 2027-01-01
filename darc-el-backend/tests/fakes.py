@@ -340,8 +340,24 @@ class RecordedEvent:
 
 
 @dataclass
+class RecordedStep:
+    """One `tracing.trace_step`, and what its block gets: `set_output`, as `tracing.OpenObservation`."""
+
+    name: str
+    kind: str
+    input: Any
+    metadata: dict[str, Any]
+    calls_before: int  # how many calls the client had got when the step was over
+    output: Any = None
+    error: str | None = None  # of the exception that left the block: marks the step as an error
+
+    def set_output(self, output: Any) -> None:
+        self.output = output
+
+
+@dataclass
 class RecordedScope:
-    """One scope, and what its block gets: `id` and `set_output`, as `tracing.OpenTrace`."""
+    """One scope, and what its block gets: `id` and `set_output`, as `tracing.OpenObservation`."""
 
     name: str
     session_id: str | None
@@ -364,14 +380,15 @@ class RecordedScope:
 
 
 class RecordingTraces:
-    """Stands in for `infra.tracing.trace_scope` and `trace_warning`: records each scope it is given
-    and, when told a client, the calls that client got while the scope was open. Each scope yields
-    a new Trace id, kept on its RecordedScope with the output or the error of its block. `events`
-    holds every event, whatever scope was open."""
+    """Stands in for `infra.tracing.trace_scope`, `trace_step` and `trace_warning`: records each
+    scope it is given and, when told a client, the calls that client got while the scope was open.
+    Each scope yields a new Trace id, kept on its RecordedScope with the output or the error of its block. `events`
+    holds every event and `steps` every step, whatever scope was open."""
 
     def __init__(self, client: Any | None = None) -> None:
         self.scopes: list[RecordedScope] = []
         self.events: list[RecordedEvent] = []
+        self.steps: list[RecordedStep] = []
         self._client = client
 
     @contextmanager
@@ -405,6 +422,20 @@ class RecordingTraces:
         finally:
             scope.calls = self._calls()[before:]
 
+    @contextmanager
+    def step(
+        self, name: str, kind: str, *, input: Any = None, metadata: dict[str, Any] | None = None
+    ) -> Generator[RecordedStep]:
+        step = RecordedStep(name, kind, input, dict(metadata or {}), calls_before=0)
+        self.steps.append(step)
+        try:
+            yield step
+        except BaseException as error:
+            step.error = str(error)
+            raise
+        finally:
+            step.calls_before = len(self._calls())
+
     def warning(self, name: str, reason: str, metadata: dict[str, Any]) -> None:
         self.events.append(RecordedEvent(name, reason, dict(metadata)))
 
@@ -424,6 +455,7 @@ def recording_traces(test: Any, client: Any | None = None) -> RecordingTraces:
     traces = RecordingTraces(client)
     for patcher in (
         patch.object(tracing, "trace_scope", traces),
+        patch.object(tracing, "trace_step", traces.step),
         patch.object(tracing, "trace_warning", traces.warning),
         patch.object(tracing, "calls_are_traced", lambda: True),
     ):

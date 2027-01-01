@@ -130,6 +130,8 @@ def merge_findings(doi: str, prop: Property, parts: list[PropertyFinding]) -> Pr
 
 
 class PromptedMethod:
+    retrieval = None  # it searches nothing: the model is asked about every page
+
     def __init__(self, asker: PropertyAsker, renditions: RenditionStore) -> None:
         self.asker = asker
         self.renditions = renditions

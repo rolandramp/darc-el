@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from collections.abc import Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from enum import Enum
 from pathlib import Path
@@ -22,6 +22,9 @@ from .version import backend_version
 logger = logging.getLogger(__name__)
 
 ENV_VARS = ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL")
+
+# Set in the OpenTelemetry context of a `trace_scope` block.
+_IN_TRACE = "darc-el-in-trace"
 
 # Clients are built from request handlers and worker threads alike.
 _lock = threading.Lock()
@@ -156,16 +159,16 @@ def tracing_active() -> Generator[None]:
         stop_tracing()
 
 
-class OpenTrace:
-    """The Trace a `trace_scope` block runs in. When none was opened, `id` is None and
-    `set_output` does nothing."""
+class OpenObservation:
+    """What a `trace_scope` or `trace_step` block runs in: the Trace, or a step in it. `id` is the
+    Trace's id in both cases. When nothing was opened, it is None and `set_output` does nothing."""
 
     def __init__(self, observation: Any | None = None) -> None:
         self._observation = observation
         self.id: str | None = getattr(observation, "trace_id", None) or None
 
     def set_output(self, output: Any) -> None:
-        """Record `output` (JSON data) as the Trace's result. A failure to do so is logged once
+        """Record `output` (JSON data) as the result of the Trace or step. A failure to do so is logged once
         and never reaches the caller."""
         if self._observation is None:
             return
@@ -184,7 +187,7 @@ def trace_scope(
     session_id: str | None = None,
     metadata: Mapping[str, Any] | None = None,
     tags: Sequence[str] = (),
-) -> Generator[OpenTrace]:
+) -> Generator[OpenObservation]:
     """One Langfuse Trace named `name` for every traced call made inside the block, in the
     Session `session_id` when one is given, carrying `input` (JSON data), `version`, `metadata`
     and `tags`. The block gets the Trace, to read its id and set its output.
@@ -197,18 +200,18 @@ def trace_scope(
     """
     client = _langfuse_client() if calls_are_traced() else None
     if client is None:
-        yield OpenTrace()
+        yield OpenObservation()
         return
-    scope = ExitStack()
-    opened = OpenTrace()
-    try:
+
+    def open_trace(scope: ExitStack) -> OpenObservation:
         from langfuse import propagate_attributes  # type: ignore[import-not-found]
         from opentelemetry import context as otel_context
 
         # A Trace is a root: start from an empty context, or the observation nests under any
         # span the caller inherited, such as FastAPI's request span, which a Background
         # Operation's worker thread carries. Every Document would then share that one trace.
-        scope.callback(otel_context.detach, otel_context.attach(otel_context.Context()))
+        own = otel_context.set_value(_IN_TRACE, True, otel_context.Context())
+        scope.callback(otel_context.detach, otel_context.attach(own))
         observation = scope.enter_context(
             client.start_as_current_observation(name=name, as_type="span", input=input)
         )
@@ -221,7 +224,55 @@ def trace_scope(
                 trace_name=name,
             )
         )
-        opened = OpenTrace(observation)
+        return OpenObservation(observation)
+
+    with _opened(open_trace) as opened:
+        yield opened
+
+
+@contextmanager
+def trace_step(
+    name: str, kind: str, *, input: Any | None = None, metadata: Mapping[str, Any] | None = None
+) -> Generator[OpenObservation]:
+    """A step `name` of the observation type `kind` (Langfuse's, such as "retriever") in the Trace
+    now open, around the block, with `input` and `metadata` (JSON data). The block gets it to set
+    its output. An error raised by the block marks the step as an error, and is passed on
+    unchanged. A failure to open or close the step is logged once and never reaches the caller.
+    Without an open Trace, or when calls aren't traced, it does nothing."""
+    client = _langfuse_client() if calls_are_traced() and _in_trace() else None
+    if client is None:
+        yield OpenObservation()
+        return
+
+    def open_step(scope: ExitStack) -> OpenObservation:
+        return OpenObservation(
+            scope.enter_context(
+                client.start_as_current_observation(
+                    name=name, as_type=kind, input=input, metadata=_sdk_metadata(metadata or {})
+                )
+            )
+        )
+
+    with _opened(open_step) as opened:
+        yield opened
+
+
+def _in_trace() -> bool:
+    """Whether a `trace_scope` is open here. A current span doesn't tell: it can be the server's."""
+    from opentelemetry import context as otel_context
+
+    return bool(otel_context.get_value(_IN_TRACE))
+
+
+@contextmanager
+def _opened(open_in: Callable[[ExitStack], OpenObservation]) -> Generator[OpenObservation]:
+    """Run the block in what `open_in` opens on the ExitStack it is given. A failure to open or
+    close it is logged once and never reaches the caller. An error raised by the block marks it
+    as an error and is passed on unchanged."""
+    scope = ExitStack()
+    opened = OpenObservation()
+    try:
+        opened = open_in(scope)
     except Exception:
         _scope_failed()
         _close_scope(scope, None)

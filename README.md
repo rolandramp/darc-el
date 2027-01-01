@@ -360,6 +360,15 @@ An Analysis Run's or Prompt Trial's calls are named after the Property; their me
 the attempt and, in `sent_parameters`, the Model Parameters that were really sent (Langfuse itself shows OpenAI's default
 for one that wasn't). An answer that couldn't be used is followed by an `unusable-answer` event with the reason.
 
+With the Retrieval Method, a `retrieval` step comes before the call: the Property's queries, and the Chunks sent to the
+model, best first, each with rank, page, `score` and text. `score` is the vector score; with Keyword Search the order
+comes from the fused ranking, so a lower score can rank higher. The Trace's tags name the Chunk Version
+(`chunks:<name>`), the number of Chunks (`top_k:<n>`) and Keyword Search (`keywords:on` or `keywords:off`), so charts can
+compare them. Its metadata has them too, with the Chunk Version's values (`chunk_settings`) and the embedding model; there
+`retrieval_top_k` is the number of Chunks and `top_k` the chat model's sampling parameter. Rename a Chunk Version when you
+change its values in `config/chunking.yaml`: under the same name its tag stays the same, and charts mix the runs from
+before and after the change.
+
 ```bash
 make env           # once per checkout: fills in the missing secrets and keys in .env
 make langfuse-up   # starts Langfuse

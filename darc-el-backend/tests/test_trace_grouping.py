@@ -30,6 +30,7 @@ from tests.fakes import (
     FakeChatClient,
     FakeModels,
     RecordingOperation,
+    config_prompt_set_map,
     config_prompt_sets,
     last_passage,
     markdown,
@@ -38,7 +39,7 @@ from tests.fakes import (
 from tests.test_analysis_run_service import GROUND_TRUTH, A, B, RunFixture, reply, save_stricter
 from tests.test_markdown_extraction_service import build_pdf
 from tests.test_prompt_trial import TrialFixture
-from tests.test_retrieval import DOI, RetrievalFixture
+from tests.test_retrieval import DOI, PAGES, RetrievalFixture
 from tests.typed import present
 
 PROMPT_VERSION = r"^v\d+\+[0-9a-f]{12}$"
@@ -250,6 +251,149 @@ class AnalysisRunGroupingTest(RunFixture):
                 (B, Property.OVERPOTENTIAL): self.traces.scopes[3].trace_id,
             },
         )
+
+
+class RetrievalGroupingTest(RetrievalFixture):
+    def setUp(self):
+        super().setUp()
+        self.traces = recording_traces(self, self.client)
+
+    def run_retrieval(self, **changes):
+        AnalysisRunService(
+            self.renditions,
+            config_prompt_sets(),
+            self.asker,
+            InMemoryAnalysisStore(),
+            methods=self.methods,
+        ).run(
+            AnalysisRunRequest(
+                method=AnalysisMethod.RETRIEVAL,
+                properties=[Property.OVERPOTENTIAL],
+                dois=[DOI],
+                **changes,
+            )
+        )
+        return self.traces.scopes[-1]
+
+    def test_a_trace_carries_the_retrieval_settings(self):
+        scope = self.run_retrieval(chunking="small", keyword_search=True, top_k=20)
+
+        self.assertEqual(
+            scope.tags,
+            ["retrieval", "m", "overpotential", "chunks:small", "top_k:8", "keywords:on"],
+        )
+        shown = (
+            "chunk_version",
+            "chunk_settings",
+            "retrieval_top_k",
+            "keyword_search",
+            "embedding_model",
+            "top_k",  # the chat model's, not the number of Chunks
+        )
+        self.assertEqual(
+            {name: scope.metadata.get(name) for name in shown},
+            {
+                "chunk_version": "small",
+                "chunk_settings": "600/150",
+                "retrieval_top_k": 8,
+                "keyword_search": True,
+                "embedding_model": "fake-embed",
+                "top_k": 20,
+            },
+        )
+
+    def test_runs_that_differ_in_one_retrieval_setting_can_be_told_apart(self):
+        first = self.run_retrieval()
+        for change in ({"chunking": "small"}, {"keyword_search": True}):
+            with self.subTest(**change):
+                other = self.run_retrieval(**change)
+                self.assertNotEqual(other.tags, first.tags)
+                self.assertNotEqual(
+                    other.metadata | {"run_id": ""}, first.metadata | {"run_id": ""}
+                )
+
+    def test_a_step_before_the_chat_call_shows_the_queries_and_the_ranked_chunks(self):
+        self.methods.top_k = 2
+        self.run_retrieval()
+
+        (step,) = self.traces.steps
+        self.assertEqual((step.name, step.kind), ("retrieval", "retriever"))
+        self.assertEqual((step.calls_before, len(self.client.calls)), (0, 1))
+        self.assertEqual(
+            step.input, config_prompt_set_map()[Property.OVERPOTENTIAL].retrieval_queries
+        )
+        # Best first, though the model gets them in reading order.
+        self.assertEqual(
+            [(c["rank"], c["index"], c["page"], c["text"]) for c in step.output],
+            [(1, 1, 2, PAGES[2]), (2, 0, 1, PAGES[1])],
+        )
+        self.assertGreater(step.output[0]["score"], step.output[1]["score"])
+        self.assertEqual(
+            step.metadata,
+            {
+                "chunk_version": "window-1200-150",
+                "chunk_settings": "1200/150",
+                "retrieval_top_k": 2,
+                "keyword_search": False,
+                "embedding_model": "fake-embed",
+                "chunks_ranked": 3,
+            },
+        )
+
+    def test_with_keyword_search_a_lower_score_can_rank_higher(self):
+        # The embedder finds the first page closer; only the second has the queries' words.
+        pages = {1: "Overpotentials.", 2: "Overpotential and stability: 10 mA cm-2, 310 mV."}
+        path = self.root / "ocr" / "plain" / "10.1039_D3MH02090H.md"
+        path.write_text(markdown(pages), encoding="utf-8")
+        self.methods.top_k = 1
+        self.run_retrieval()
+        self.run_retrieval(keyword_search=True)
+
+        by_vector, fused = self.traces.steps
+        self.assertEqual([(c["rank"], c["page"]) for c in by_vector.output], [(1, 1)])
+        self.assertEqual([(c["rank"], c["page"]) for c in fused.output], [(1, 2)])
+        self.assertLess(fused.output[0]["score"], by_vector.output[0]["score"])
+        self.assertEqual(
+            [
+                (s.metadata["keyword_search"], s.metadata["chunks_ranked"])
+                for s in self.traces.steps
+            ],
+            [(False, 2), (True, 2)],
+        )
+
+    def test_a_search_that_fails_marks_the_step_and_its_trace_as_errors(self):
+        for part, method in ((self.embedder, "embed_query"), (self.chunks, "search")):
+            with self.subTest(method):
+                with patch.object(part, method, side_effect=ValueError(f"{method} failed")):
+                    scope = self.run_retrieval()
+                self.assertEqual(self.traces.steps[-1].error, f"{method} failed")
+                self.assertEqual(scope.error, f"{method} failed")
+        self.assertEqual(self.client.calls, [])
+
+    def test_a_trial_carries_the_retrieval_settings(self):
+        PromptTrialService(
+            self.renditions, config_prompt_sets(), self.asker, methods=self.methods
+        ).run(
+            PromptTrialRequest(
+                doi=DOI, property=Property.OVERPOTENTIAL, method=AnalysisMethod.RETRIEVAL
+            )
+        )
+
+        (scope,) = self.traces.scopes
+        self.assertEqual(
+            scope.tags,
+            [
+                "prompt-trial",
+                "retrieval",
+                "m",
+                "overpotential",
+                "chunks:window-1200-150",
+                "top_k:8",
+                "keywords:off",
+            ],
+        )
+        self.assertEqual(scope.metadata.get("chunk_settings"), "1200/150")
+        self.assertIs(scope.metadata.get("keyword_search"), False)
 
 
 class EmptyRenditionGroupingTest(RetrievalFixture):

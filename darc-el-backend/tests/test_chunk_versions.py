@@ -7,8 +7,14 @@ from typing import Any
 from unittest.mock import patch
 
 import yaml
-from analysis import retrieval_settings
-from indexing import CUTTERS, ChunkVersion, load_chunk_versions, resolve_chunk_versions_path
+from analysis import RetrievalSettings
+from indexing import (
+    CUTTERS,
+    ChunkSet,
+    ChunkVersion,
+    load_chunk_versions,
+    resolve_chunk_versions_path,
+)
 
 from tests.paths import REPO_ROOT
 
@@ -25,6 +31,11 @@ def changed(**changes: Any) -> ChunkVersion:
     """WINDOW as a version, with these values changed."""
     values: dict[str, Any] = WINDOW | changes
     return ChunkVersion(name="any", **values)
+
+
+def recorded_settings(version: ChunkVersion) -> str:
+    """What a run with this version and 8 Chunks records as its settings."""
+    return RetrievalSettings(ChunkSet(version=version, embedding_model="nomic"), top_k=8).recorded()
 
 
 class ChunkVersionsFileTest(unittest.TestCase):
@@ -108,14 +119,14 @@ class ChunkVersionsFileTest(unittest.TestCase):
 class RetrievalSettingsTest(unittest.TestCase):
     def test_a_window_version_gives_the_string_stored_findings_have(self):
         self.assertEqual(
-            retrieval_settings("nomic", ChunkVersion(name="any", **WINDOW), top_k=8),
+            recorded_settings(ChunkVersion(name="any", **WINDOW)),
             "top_k=8;chunks=1200/150;embedding=nomic",
         )
 
     def test_a_structure_version_lists_all_its_effective_values(self):
         version = changed(cutter="structure")
         self.assertEqual(
-            retrieval_settings("nomic", version, top_k=8),
+            recorded_settings(version),
             "top_k=8;chunks=structure;revision=1;size=1200;overlap=150;cleanup=off;context=off;"
             "embedding=nomic",
         )
@@ -123,7 +134,7 @@ class RetrievalSettingsTest(unittest.TestCase):
     def test_an_option_that_is_on_adds_its_revision(self):
         version = changed(cleanup=True, context=True)
         self.assertEqual(
-            retrieval_settings("nomic", version, top_k=8),
+            recorded_settings(version),
             "top_k=8;chunks=window;revision=1;size=1200;overlap=150;cleanup=on;context=on;"
             "cleanup_revision=1;context_revision=1;embedding=nomic",
         )
@@ -131,9 +142,9 @@ class RetrievalSettingsTest(unittest.TestCase):
     def test_a_raised_revision_changes_the_settings_of_either_cutter(self):
         for cutter in ("window", "structure"):
             version = changed(cutter=cutter)
-            before = retrieval_settings("nomic", version)
+            before = recorded_settings(version)
             with patch.dict(CUTTERS, {cutter: CUTTERS[cutter]._replace(revision=2)}):
-                after = retrieval_settings("nomic", version)
+                after = recorded_settings(version)
             self.assertNotEqual(before, after)
             self.assertIn("revision=2", after)
 

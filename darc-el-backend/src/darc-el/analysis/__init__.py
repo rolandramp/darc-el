@@ -83,7 +83,7 @@ from .prompted import (
     answer_to_finding,
     merge_findings,
 )
-from .retrieval import DEFAULT_TOP_K, RetrievalMethod, passage, retrieval_settings
+from .retrieval import DEFAULT_TOP_K, RetrievalMethod, RetrievalSettings, passage
 from .retrieval_check import (
     RetrievalCheck,
     RetrievalCheckReport,
@@ -154,6 +154,7 @@ __all__ = [
     "RetrievalCheck",
     "RetrievalCheckReport",
     "RetrievalMethod",
+    "RetrievalSettings",
     "RetrievalOption",
     "RunCancelled",
     "RunScope",
@@ -189,7 +190,6 @@ __all__ = [
     "quote_in_text",
     "read_history_file",
     "read_seed",
-    "retrieval_settings",
     "run_payload",
     "run_to_node",
     "start",

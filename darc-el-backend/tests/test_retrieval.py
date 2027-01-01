@@ -195,6 +195,12 @@ class RetrievalMethodTest(RetrievalFixture):
         self.assertEqual(value.evidence.page, 2)
         self.assertIn(2, [c.page for c in result.retrieved])
 
+    def test_keyword_search_ranks_every_chunk_of_a_set_it_has_just_created(self):
+        method = self.methods.build(AnalysisMethod.RETRIEVAL, self.asker(), keyword_search=True)
+        assert isinstance(method, RetrievalMethod)
+        retrieved = method.retrieve(DOI, Rendition.OCR, PROMPT_SETS[Property.OVERPOTENTIAL])
+        self.assertEqual([c.page for c in retrieved], [1, 2, 3])
+
     def test_a_missing_set_is_created_beside_the_others_and_an_existing_one_is_used_as_it_is(self):
         prompt_set = PROMPT_SETS[Property.OVERPOTENTIAL]
         self.method().retrieve(DOI, Rendition.OCR, prompt_set)

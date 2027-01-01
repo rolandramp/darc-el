@@ -5,13 +5,13 @@ from __future__ import annotations
 from typing import Any
 
 from corpus import RenditionStore
-from indexing import ChunkStore, ChunkVersion, ChunkVersions, RenditionIndexService
+from indexing import ChunkSet, ChunkStore, ChunkVersion, ChunkVersions, RenditionIndexService
 from infra.errors import NotConfigured
 from vocabulary import AnalysisMethod
 
 from .asker import PropertyAsker
 from .prompted import PromptedMethod
-from .retrieval import DEFAULT_TOP_K, RetrievalMethod, retrieval_settings
+from .retrieval import DEFAULT_TOP_K, RetrievalMethod, RetrievalSettings
 
 PROMPTED_SETTINGS = "pages;back_matter_cut"
 
@@ -74,7 +74,8 @@ class MethodBuilder:
         if parts is None:
             return PROMPTED_SETTINGS
         embedder, _, version = parts
-        return retrieval_settings(embedder.model_name, version, self.top_k, keyword_search)
+        chunk_set = ChunkSet(version=version, embedding_model=embedder.model_name)
+        return RetrievalSettings(chunk_set, self.top_k, keyword_search).recorded()
 
     def build(
         self,

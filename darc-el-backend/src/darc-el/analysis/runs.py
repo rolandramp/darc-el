@@ -11,6 +11,7 @@ import time
 import uuid
 from collections.abc import Callable, Sequence
 from contextlib import AbstractContextManager
+from dataclasses import dataclass
 
 from corpus import RenditionStore
 from ground_truth import GroundTruth
@@ -33,7 +34,7 @@ from .models import (
 )
 from .prompt_sets import PromptSet, PromptSetRepository, PromptSetVersion
 from .prompted import PromptedMethod
-from .retrieval import RetrievalMethod
+from .retrieval import RetrievalMethod, RetrievalSettings
 from .store import AnalysisStore
 
 # Problems with one Document x Property; the run goes on. Anything else (model or
@@ -45,41 +46,53 @@ class RunCancelled(Exception):
     pass
 
 
+@dataclass(frozen=True)
+class TracedConfiguration:
+    """What a Document x Property is asked with, as its Trace shows it. `parameters` are the
+    model's effective Model Parameters (None: not sent; for `use_json_schema`, not recorded);
+    `prompt_version` is the Prompt Set Version's tag; `retrieval` is None for the Prompted
+    Method."""
+
+    method: AnalysisMethod
+    rendition: Rendition
+    model: str
+    parameters: dict[str, object]
+    prompt_version: str
+    prompt_number: int
+    retrieval: RetrievalSettings | None
+
+
 def property_trace(
     name: str,
     doi: str,
     prop: Property,
+    configuration: TracedConfiguration,
     *,
-    method: AnalysisMethod,
-    rendition: Rendition,
-    model: str,
-    parameters: dict[str, object],
-    prompt_version: str,
-    prompt_number: int,
     run_id: str | None = None,
     extra_tags: Sequence[str] = (),
-) -> AbstractContextManager[tracing.OpenTrace]:
+) -> AbstractContextManager[tracing.OpenObservation]:
     """The Trace of one Document x Property, in the Session of the Analysis Run `run_id` if given.
-    `parameters` are the model's effective Model Parameters (None: not sent; for
-    `use_json_schema`, not recorded); `prompt_version` is the Prompt Set Version's tag.
 
     Langfuse's charts group by the whole list of tags, so one list is one configuration: keep the
     order fixed, and nothing in it that changes per Document."""
+    method, model = configuration.method.value, configuration.model
+    retrieval = configuration.retrieval
     return tracing.trace_scope(
         name,
         input={"doi": doi, "property": prop.value},
-        version=f"v{prompt_number}",
+        version=f"v{configuration.prompt_number}",
         session_id=run_id,
         metadata={
             **({} if run_id is None else {"run_id": run_id}),
             "doi": doi,
-            "method": method.value,
-            "rendition": rendition.value,
+            "method": method,
+            "rendition": configuration.rendition.value,
             "model": model,
-            **parameters,
-            "prompt_version": prompt_version,
+            **configuration.parameters,
+            "prompt_version": configuration.prompt_version,
+            **(retrieval.metadata() if retrieval else {}),
         },
-        tags=[*extra_tags, method.value, model, prop.value],
+        tags=[*extra_tags, method, model, prop.value, *(retrieval.tags() if retrieval else [])],
     )
 
 
@@ -287,12 +300,15 @@ class AnalysisRunService:
                 "analysis",
                 doi,
                 prop,
-                method=run.method,
-                rendition=run.rendition,
-                model=run.model,
-                parameters=run.recorded_parameters(),
-                prompt_version=run.prompt_versions[prop],
-                prompt_number=run.prompt_numbers[prop],
+                TracedConfiguration(
+                    method=run.method,
+                    rendition=run.rendition,
+                    model=run.model,
+                    parameters=run.recorded_parameters(),
+                    prompt_version=run.prompt_versions[prop],
+                    prompt_number=run.prompt_numbers[prop],
+                    retrieval=method.retrieval,
+                ),
                 run_id=run.id,
             ) as trace:
                 result = method.find(doi, run.rendition, prompt_set)

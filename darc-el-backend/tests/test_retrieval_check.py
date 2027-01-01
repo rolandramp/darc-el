@@ -35,6 +35,7 @@ from tests.fakes import (
     cli_workspace,
     config_prompt_sets,
     markdown,
+    recording_traces,
 )
 from tests.test_history_zip import version as prompt_version
 from tests.test_history_zip import yaml_text
@@ -308,6 +309,13 @@ class RetrievalCheckTest(unittest.TestCase):
                         [c.index for c in retrieved], sorted(c.index for c in retrieved)
                     )
         self.assertNotEqual(pages[False, 4], pages[True, 4])
+
+    def test_opens_no_step_in_langfuse(self):
+        traces = recording_traces(self)
+        _, _, _, report = self.check("--renditions", "ocr", "--option", "keyword")
+
+        self.assertTrue(report["targets"])
+        self.assertEqual((traces.scopes, traces.steps), ([], []))
 
     def test_names_documents_left_out_and_one_page_pdfs(self):
         self.pdf(STEM, pages=1)
