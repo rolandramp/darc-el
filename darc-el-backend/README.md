@@ -381,7 +381,6 @@ erDiagram
         string property "unique with number"
         int number "unique with property"
         string text
-        string fingerprint "written, not read"
         string created_at
         string note
     }
@@ -538,7 +537,6 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | --- | --- | --- |
 | `property`, `number` | string, int | The Property and the version number. Unique together. |
 | `text` | string | The YAML exactly as saved, comments kept, newlines as `\n`, ending in a newline. |
-| `fingerprint` | string | *Written, not read.* The fingerprint on the day the version was stored, kept so that a backend up to 0.8.5 can still read it after a rollback. The one in the tag is calculated on every read ([Versions](#prompt-sets)). |
 | `created_at` | string (ISO time) | When the version was stored. |
 | `note` | string | Optional free text given on save, upload or restore. An imported or seeded version keeps the note it had in the zip. |
 
@@ -696,19 +694,6 @@ Each file starts with YAML frontmatter (`source`, `method`, `page_count`, `title
 - **Files are written atomically**, so a crash never leaves a partial file behind.
 - **If the OCR server is unreachable**, the rest of the OCR files are marked failed
   without being attempted. A request that times out fails only its own file.
-
-### Upgrading from 0.8.2 or earlier
-
-Two things moved. Nothing is deleted, but neither is found until you act:
-
-- **OCR texts** were directly in `<output_dir>/ocr/`; since 0.8.3 only `ocr/plain/` and `ocr/figures/` are
-  read. Their Documents show as missing, and a Text Extraction or pipeline repeats their OCR. Move the
-  `.md` files to `ocr/plain/` before starting one. The backend and both CLIs warn while any are left.
-  Do not move a file with `figures_read` in its frontmatter (0.8.2 added Figure Values to the text itself): run
-  its OCR again, so that the `ocr` text stays free of them.
-- **Chunks** indexed before 0.8.2 belong to no [Chunk set](#neo4j-schema) and are ignored, so their
-  Documents show as not indexed. Index them again; a Retrieval run also does so by itself. The old Chunks stay in
-  Neo4j until their Document is deleted.
 
 ### Figure values
 
@@ -884,11 +869,6 @@ one to import on another install. With nothing stored, the answer is 404.
 With nothing stored, `POST /benchmark` answers 404, the pipeline skips the Benchmark, and a run without a
 scope covers the whole Corpus. Neo4j out of reach is an error instead (503) and starts nothing; only
 the Document list still loads, with `in_ground_truth` false for every Document.
-
-**Upgrading from 0.9.0 or earlier.** Neither the server nor the CLI reads
-`data/ground_truth/ground_truth.xlsx` any more: import it once, on the Documents page or with
-`ground-truth-import`. Until then there is no Ground Truth, so Benchmarks are unavailable and a run without
-a scope covers the whole Corpus. Keep the file, and `ground_truth.previous.xlsx`, as a backup if you like.
 
 **Importing from the command line** follows the same rules and needs only Neo4j:
 

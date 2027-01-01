@@ -392,13 +392,6 @@ class InMemoryRepositoryTest(RepositoryContract, unittest.TestCase):
         return self.memory.restarted(seed_zip=seed_zip)
 
 
-class StoredNodeTest(unittest.TestCase):
-    @patch("analysis.prompt_sets.ANSWER_FORMAT", 2)  # the format of the fingerprint below
-    def test_a_node_has_the_fingerprint_that_backends_up_to_0_8_5_need(self):
-        [seeded] = [v for v in read_history_zip(SEED_ZIP.read_bytes()) if v.tag.endswith("dbde766")]
-        self.assertEqual(version_to_node(seeded).get("fingerprint"), "aab21dbde766")
-
-
 class ImageSeedPathTest(unittest.TestCase):
     def test_the_image_seeds_from_the_place_the_shipped_zip_is_copied_to(self):
         """A wrong path is only logged, and leaves a fresh database without Prompt Sets."""
@@ -586,11 +579,6 @@ class Neo4jRepositoryTest(RepositoryContract, unittest.TestCase):
         self.assertIn("constraint", str(caught.exception).lower())
         with self.assertRaises(Exception):
             self.cypher("CREATE (:PromptSet {property: $p})", p=OVERPOTENTIAL.value)
-
-    def test_a_fingerprint_stored_by_an_older_backend_is_not_read(self):
-        saved = self.repository.save(OVERPOTENTIAL, text()).version
-        self.cypher("MATCH (v:PromptSetVersion) SET v.fingerprint = 'outdated'")
-        self.assertEqual(self.repository.latest(OVERPOTENTIAL).tag, saved.tag)
 
     def test_versions_are_linked_from_one_prompt_set(self):
         self.repository.save(OVERPOTENTIAL, text())

@@ -55,9 +55,7 @@ _STORED = ("property", "number", "text", "created_at", "note")
 
 def version_to_node(version: PromptSetVersion) -> dict[str, Any]:
     data = version.model_dump(mode="json", include=set(_STORED))
-    # Backends up to 0.8.5 cannot read a node without a fingerprint. Never read it here: it keeps
-    # the ANSWER_FORMAT of the day it was written.
-    return {name: data[name] for name in _STORED} | {"fingerprint": version.fingerprint}
+    return {name: data[name] for name in _STORED}
 
 
 def node_to_version(node: dict[str, Any]) -> PromptSetVersion:

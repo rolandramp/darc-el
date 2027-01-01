@@ -7,7 +7,6 @@ from corpus import (
     RenditionStore,
     body_hash,
     cut_back_matter,
-    misplaced_ocr,
     ocr_text_hash,
     rendition_file,
     split_pages,
@@ -15,7 +14,6 @@ from corpus import (
 from vocabulary import Rendition
 
 from tests.fakes import markdown
-from tests.typed import present
 
 
 class SplitPagesTest(unittest.TestCase):
@@ -95,18 +93,6 @@ class RenditionStoreTest(unittest.TestCase):
                 path.write_text(markdown({1: folder}), encoding="utf-8")
                 self.assertEqual(self.store.available(rendition)["10.1000/x"], path)
                 self.assertEqual(self.store.read("10.1000/x", rendition).pages[0].text, folder)
-
-    def test_a_file_directly_in_the_ocr_folder_is_no_rendition(self):
-        (self.root / "ocr" / "10.1000_old.md").write_text(markdown({1: "a"}), encoding="utf-8")
-        for rendition in Rendition:
-            self.assertNotIn("10.1000/old", self.store.available(rendition))
-        message = present(misplaced_ocr(self.root))
-        self.assertIn("1 OCR texts", message)
-        self.assertIn(str(self.root / "ocr" / "plain"), message)
-
-    def test_nothing_is_said_when_no_ocr_text_is_misplaced(self):
-        self.assertIsNone(misplaced_ocr(self.root))
-        self.assertIsNone(misplaced_ocr(self.root / "missing"))
 
     def test_a_text_that_is_not_utf_8_does_not_hide_the_page_counts(self):
         folder = self.root / "ocr" / "plain"

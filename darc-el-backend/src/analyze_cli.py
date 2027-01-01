@@ -945,12 +945,9 @@ def main(argv: list[str] | None = None) -> int:
         "pipeline": cmd_pipeline,
         "retrieval-check": cmd_retrieval_check,
     }
-    from corpus import misplaced_ocr
     from infra.errors import ServiceUnavailable, Unavailable
     from infra.tracing import load_tracing_env, tracing_active
 
-    if message := misplaced_ocr(Path(args.extracted_root)):
-        print(message, file=sys.stderr)
     load_tracing_env(REPO_ROOT / ".env")
     try:
         with tracing_active(), workspace_from_args(args) as workspace:
