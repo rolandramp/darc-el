@@ -153,6 +153,7 @@ class TracingTestCase(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         PROPAGATED.clear()
+        tracing._copied_prompts.clear()
 
 
 class DisabledTracingTestCase(TracingTestCase):
@@ -191,6 +192,11 @@ class DisabledTracingTest(DisabledTracingTestCase):
     def test_a_warning_does_nothing(self):
         with self.assertNoLogs("infra.tracing"):
             tracing.trace_warning("unusable-answer", "not JSON", {"attempt": 1})
+
+    def test_no_prompt_is_copied_or_linked(self):
+        copy = tracing.PromptCopy(number=1, tag="v1+a", text_hash="a", messages=[], config={})
+        with self.assertNoLogs("infra.tracing"):
+            self.assertEqual(tracing.link_prompts({"stability": [copy]}), {})
 
     def test_start_and_stop_do_nothing(self):
         with self.assertNoLogs("infra.tracing"):
@@ -615,6 +621,7 @@ class TraceScopeTest(EnabledTracingTestCase):
                     },
                     "tags": ["prompted", "m"],
                     "trace_name": "analysis",
+                    "prompt": None,
                 }
             ],
         )

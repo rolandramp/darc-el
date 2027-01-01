@@ -369,6 +369,16 @@ compare them. Its metadata has them too, with the Chunk Version's values (`chunk
 change its values in `config/chunking.yaml`: under the same name its tag stays the same, and charts mix the runs from
 before and after the change.
 
+Each call is linked to the Prompt Set Version it used, so Langfuse can show speed and tokens per version. For that, a run
+or trial first copies the missing versions to Langfuse, as one chat prompt per Property (`overpotential`) with the same
+version numbers. The Prompt Sets themselves stay in Neo4j: saving one doesn't touch Langfuse, and a change made to a
+prompt in Langfuse has no effect on a run. Langfuse numbers the versions itself, from 1. When a Property's history here
+starts later, as in the shipped `config/prompts/prompt-sets.zip` (at 2), the missing numbers are filled with versions
+marked as placeholders. Calls stay unlinked, with a warning in the backend's log, when the numbers or texts don't match:
+after the database was reset, after a version was deleted in Langfuse, when more than 20 placeholders would be needed, or
+when a version was imported here after its placeholder was made. They are also unlinked, with one warning per run, when
+Langfuse doesn't answer or needs more than about 10 seconds; the next run carries on with the copying.
+
 ```bash
 make env           # once per checkout: fills in the missing secrets and keys in .env
 make langfuse-up   # starts Langfuse

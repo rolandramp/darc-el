@@ -401,6 +401,7 @@ class RecordingTraces:
         session_id: str | None = None,
         metadata: dict[str, Any] | None = None,
         tags: Sequence[str] = (),
+        prompt: Any = None,
     ) -> Generator[RecordedScope]:
         scope = RecordedScope(
             name,
@@ -458,6 +459,8 @@ def recording_traces(test: Any, client: Any | None = None) -> RecordingTraces:
         patch.object(tracing, "trace_step", traces.step),
         patch.object(tracing, "trace_warning", traces.warning),
         patch.object(tracing, "calls_are_traced", lambda: True),
+        # Would ask a Langfuse server; tests/test_prompt_links.py has one.
+        patch.object(tracing, "link_prompts", lambda prompts: {}),
     ):
         patcher.start()
         test.addCleanup(patcher.stop)

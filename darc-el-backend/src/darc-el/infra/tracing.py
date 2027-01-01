@@ -10,8 +10,10 @@ from __future__ import annotations
 import logging
 import os
 import threading
+import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -32,6 +34,20 @@ _langfuse: Any | None = None
 _setup_failed = False
 _scope_failure_logged = False
 _openai_failure_logged = False
+
+# One thread copies prompts at a time. Langfuse numbers versions in the order it gets them.
+_prompts_lock = threading.Lock()
+# The versions this process has found in Langfuse or copied there: name, number and text hash.
+_copied_prompts: set[tuple[str, int, str]] = set()
+# Seconds to wait for Langfuse in one request about prompts: an Analysis Run waits with it.
+PROMPT_TIMEOUT_S = 3
+# Seconds after which an Analysis Run sends no further such request; the next run carries on.
+PROMPT_COPY_LIMIT_S = 10
+# How many missing versions at the start of a history Langfuse gets a placeholder for: a history
+# can start at any number, and each placeholder takes a request.
+MAX_PLACEHOLDERS = 20
+# The HTTP statuses that, for a version to copy, are about that version and not about Langfuse.
+_INVALID_PROMPT = (400, 413, 422)
 
 
 def tracing_enabled() -> bool:
@@ -187,10 +203,12 @@ def trace_scope(
     session_id: str | None = None,
     metadata: Mapping[str, Any] | None = None,
     tags: Sequence[str] = (),
+    prompt: PromptLink | None = None,
 ) -> Generator[OpenObservation]:
     """One Langfuse Trace named `name` for every traced call made inside the block, in the
     Session `session_id` when one is given, carrying `input` (JSON data), `version`, `metadata`
-    and `tags`. The block gets the Trace, to read its id and set its output.
+    and `tags`. Its calls are linked to `prompt`, one of the links `link_prompts` gives. The block gets
+    the Trace, to read its id and set its output.
 
     The Trace is always a new one, never nested under a span already current. Open it in the
     thread that makes the calls: the Trace follows the thread's context. With tracing off, or
@@ -222,6 +240,7 @@ def trace_scope(
                 metadata=_sdk_metadata(metadata or {}),
                 tags=list(tags),
                 trace_name=name,
+                prompt=prompt,
             )
         )
         return OpenObservation(observation)
@@ -304,6 +323,193 @@ def trace_warning(name: str, reason: str, metadata: Mapping[str, Any]) -> None:
         )
     except Exception:
         _scope_failed()
+
+
+# The name and version of a Langfuse prompt, as the SDK takes it to link calls.
+PromptLink = Mapping[str, Any]
+
+
+@dataclass(frozen=True)
+class PromptCopy:
+    """One version of a prompt, as Langfuse is to hold it. `text_hash` tells whether a version
+    there is this one; `tag` names it in a warning. Both are kept in the prompt's config, with
+    `config` (JSON data)."""
+
+    number: int
+    tag: str
+    text_hash: str
+    messages: Sequence[Mapping[str, str]]
+    config: Mapping[str, Any]
+
+
+def link_prompts(prompts: Mapping[str, Sequence[PromptCopy]]) -> dict[str, PromptLink]:
+    """The links to the last of the versions given for each prompt name, lowest number first. What
+    Langfuse lacks up to that version is copied there first: it resolves a link when it receives
+    the call.
+
+    A name is left out, with a warning, when Langfuse doesn't have or give that version our number
+    and text, or finds one of its versions invalid. When Langfuse can't be reached or fails, or
+    PROMPT_COPY_LIMIT_S is over, it isn't asked again: one warning names all that are left out for
+    it, and a later call carries on from there. Never raises. Empty when calls aren't traced."""
+    client = _langfuse_client() if calls_are_traced() else None
+    if client is None:
+        return {}
+    used = {name: versions[-1] for name, versions in prompts.items()}
+    keys = {name: (name, copy.number, copy.text_hash) for name, copy in used.items()}
+    unknown = [name for name, key in keys.items() if key not in _copied_prompts]
+    if unknown:  # otherwise there is no need to wait for a thread that is copying
+        failure: Exception | None = None
+        left_out: list[str] = []
+        deadline = time.monotonic() + PROMPT_COPY_LIMIT_S  # waiting for another thread counts
+        with _prompts_lock:
+            for name in unknown:
+                if keys[name] in _copied_prompts:  # by that thread
+                    continue
+                if failure is not None:
+                    left_out.append(name)
+                    continue
+                try:
+                    if _ensure_copied(client, name, prompts[name], deadline):
+                        _copied_prompts.add(keys[name])
+                except _PromptRefused as error:
+                    _warn_unlinked([name], error)
+                except Exception as error:
+                    failure = error
+                    left_out.append(name)
+        if failure is not None:
+            _warn_unlinked(left_out, failure)
+    return {
+        name: {"name": name, "version": copy.number}
+        for name, copy in used.items()
+        if keys[name] in _copied_prompts
+    }
+
+
+class _PromptRefused(Exception):
+    """Langfuse finds one version to copy invalid. That says nothing about the other prompts."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__(f"HTTP {status_code}")
+        self.status_code = status_code
+
+
+def _warn_unlinked(names: Sequence[str], error: Exception) -> None:
+    status = getattr(error, "status_code", None)
+    if status is None:
+        reason = str(error) or type(error).__name__
+    # Not the text of the SDK's HTTP errors: it starts with every response header.
+    elif status >= 400:
+        reason = f"HTTP {status}"
+    else:
+        reason = f"HTTP {status} with an answer that is not Langfuse's"
+    logger.warning(
+        "Langfuse's prompts could not be read or written, so calls for %s are not linked to their "
+        "prompt: %s",
+        ", ".join(names),
+        reason,
+    )
+
+
+def _ensure_copied(client: Any, name: str, versions: Sequence[PromptCopy], deadline: float) -> bool:
+    """Whether Langfuse holds the last of `versions`, after copying what it lacks. Logs why not."""
+    used = versions[-1]
+    stored = _stored_prompt(client, name, deadline, version=used.number)
+    if stored is None:
+        stored = _copy_missing(client, name, versions, deadline)
+    if (
+        stored is not None
+        and stored.version == used.number
+        and _config(stored).get("text_hash") == used.text_hash
+    ):
+        return True
+    logger.warning(
+        "Calls for %s are not linked to their prompt: the Prompt Set Version used is %s, but "
+        "Langfuse has %s",
+        name,
+        used.tag,
+        "no version of it"
+        if stored is None
+        else f"version {stored.version} ({_config(stored).get('tag', 'not copied from here')})",
+    )
+    return False
+
+
+def _copy_missing(
+    client: Any, name: str, versions: Sequence[PromptCopy], deadline: float
+) -> Any | None:
+    """Copy the versions after Langfuse's latest one, in order, and return the latest there is then
+    (None: there is none). Langfuse numbers from 1, so numbers missing before our first version get
+    a placeholder. Copies nothing when those are more than MAX_PLACEHOLDERS."""
+    from langfuse.api import (  # type: ignore[import-not-found]
+        CreateChatPromptRequest,
+        CreateChatPromptType,
+    )
+
+    latest = _stored_prompt(client, name, deadline, label="latest")
+    number = latest.version if latest is not None else 0
+    missing = [version for version in versions if version.number > number]
+    gap = range(number + 1, missing[0].number if missing else 0)
+    if len(gap) > MAX_PLACEHOLDERS:
+        return latest
+    for version in [*map(_placeholder, gap), *missing]:
+        try:
+            latest = client.api.prompts.create(
+                request=CreateChatPromptRequest(
+                    name=name,
+                    type=CreateChatPromptType.CHAT,
+                    prompt=[dict(message) for message in version.messages],
+                    config={"tag": version.tag, "text_hash": version.text_hash, **version.config},
+                ),
+                request_options=_request_options(deadline),
+            )
+        except Exception as error:
+            status = getattr(error, "status_code", None)
+            if status in _INVALID_PROMPT:
+                raise _PromptRefused(status) from error
+            raise
+        if latest.version != version.number:
+            break  # something else added a version meanwhile
+    return latest
+
+
+def _placeholder(number: int) -> PromptCopy:
+    """Takes up `number` in Langfuse. Without a text hash, no call is ever linked to it."""
+    message = f"Placeholder: version {number} of this Prompt Set is not stored in DARC-EL."
+    return PromptCopy(
+        number=number,
+        tag="placeholder",
+        text_hash="",
+        messages=[{"role": "system", "content": message}],
+        config={"placeholder": True},
+    )
+
+
+def _stored_prompt(client: Any, name: str, deadline: float, **which: Any) -> Any | None:
+    """A version of a prompt in Langfuse, or None. Not by the SDK's `get_prompt`, which repeats a
+    failed request and logs a missing version as a warning."""
+    from langfuse.api import NotFoundError  # type: ignore[import-not-found]
+
+    try:
+        return client.api.prompts.get(
+            quote(name, safe=""),
+            **which,
+            request_options=_request_options(deadline),
+        )
+    except NotFoundError:
+        return None
+
+
+def _request_options(deadline: float) -> dict[str, Any]:
+    """The SDK's options for one request about prompts. TimeoutError when `deadline`, a time of
+    `time.monotonic`, is over. The timeout is for each wait, not for an answer that trickles in."""
+    if time.monotonic() > deadline:
+        raise TimeoutError(f"no time left after {PROMPT_COPY_LIMIT_S} s, a later run goes on")
+    return {"timeout_in_seconds": PROMPT_TIMEOUT_S, "max_retries": 0}
+
+
+def _config(stored: Any) -> Mapping[str, Any]:
+    """The config of a prompt in Langfuse: any JSON value, when it was not copied from here."""
+    return stored.config if isinstance(stored.config, dict) else {}
 
 
 def _close_scope(scope: ExitStack, error: BaseException | None) -> None:

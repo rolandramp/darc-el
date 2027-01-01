@@ -18,6 +18,7 @@ from vocabulary import AnalysisMethod, Property, Rendition
 from .asker import PropertyAsker
 from .methods import MethodBuilder
 from .models import Evidence, PropertyFinding
+from .prompt_links import PromptLinks
 from .prompt_sets import PromptSetRepository
 from .prompted import PageOutcome
 from .retrieval_options import KEYWORD_SEARCH_FIELD
@@ -104,6 +105,9 @@ class PromptTrialService:
 
         started = time.monotonic()
         method.source_text(doi, request.rendition)  # fails without text, before a Trace opens
+        links = PromptLinks(self.prompt_sets, {request.property: version.number})
+        prompt, waited_s = links.get(request.property)
+        started += waited_s
         with property_trace(
             "prompt-trial",
             doi,
@@ -117,6 +121,7 @@ class PromptTrialService:
                 prompt_number=version.number,
                 retrieval=method.retrieval,
             ),
+            prompt=prompt,
             extra_tags=["prompt-trial"],
         ) as trace:
             result = method.find(doi, request.rendition, prompt_set, on_page=on_page)

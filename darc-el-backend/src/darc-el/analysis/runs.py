@@ -32,6 +32,7 @@ from .models import (
     finding_key,
     parameters_recorded,
 )
+from .prompt_links import PromptLinks
 from .prompt_sets import PromptSet, PromptSetRepository, PromptSetVersion
 from .prompted import PromptedMethod
 from .retrieval import RetrievalMethod, RetrievalSettings
@@ -68,10 +69,12 @@ def property_trace(
     prop: Property,
     configuration: TracedConfiguration,
     *,
+    prompt: tracing.PromptLink | None,
     run_id: str | None = None,
     extra_tags: Sequence[str] = (),
 ) -> AbstractContextManager[tracing.OpenObservation]:
-    """The Trace of one Document x Property, in the Session of the Analysis Run `run_id` if given.
+    """The Trace of one Document x Property, in the Session of the Analysis Run `run_id` if given,
+    with its calls linked to the Langfuse prompt `prompt`.
 
     Langfuse's charts group by the whole list of tags, so one list is one configuration: keep the
     order fixed, and nothing in it that changes per Document."""
@@ -93,6 +96,7 @@ def property_trace(
             **(retrieval.metadata() if retrieval else {}),
         },
         tags=[*extra_tags, method, model, prop.value, *(retrieval.tags() if retrieval else [])],
+        prompt=prompt,
     )
 
 
@@ -211,6 +215,7 @@ class AnalysisRunService:
         should_stop: Callable[[], bool] = lambda: False,
     ) -> AnalysisRun:
         """Analyse every Document x Property; the run's state and outcomes are saved as it goes."""
+        links = PromptLinks(self.prompt_sets, run.prompt_numbers)
         run.state, run.message = "running", "Run in progress."
         self.store.save_run(run)
         try:
@@ -219,7 +224,7 @@ class AnalysisRunService:
                 for prop in run.properties:
                     if should_stop():
                         raise RunCancelled
-                    outcome = self._one(run, method, doi, prompt_sets[prop], overwrite)
+                    outcome = self._one(run, method, doi, prompt_sets[prop], links, overwrite)
                     run.outcomes.append(outcome)
                     self.store.save_run(run)
                     if on_progress:
@@ -245,6 +250,7 @@ class AnalysisRunService:
         method: PromptedMethod | RetrievalMethod,
         doi: str,
         prompt_set: PromptSet,
+        links: PromptLinks,
         overwrite: bool,
     ) -> FindingOutcome:
         """One Document x Property. Asking the model is one Trace, whose id the new Finding
@@ -293,6 +299,8 @@ class AnalysisRunService:
                 figure_values=text.figure_values,
             )
 
+        prompt, waited_s = links.get(prop)
+        started += waited_s
         try:
             # Opened in the operation's worker thread, which makes the calls. The errors are
             # caught outside it: one that leaves the block marks the Trace as an error.
@@ -309,6 +317,7 @@ class AnalysisRunService:
                     prompt_number=run.prompt_numbers[prop],
                     retrieval=method.retrieval,
                 ),
+                prompt=prompt,
                 run_id=run.id,
             ) as trace:
                 result = method.find(doi, run.rendition, prompt_set)

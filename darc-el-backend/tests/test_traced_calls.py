@@ -54,7 +54,7 @@ client = tracing.openai_client(
     f"http://127.0.0.1:{server.server_port}/v1", "key", traced=True, client_retries=False
 )
 asker = PropertyAsker(client, "m", **{**CHAT_PARAMETERS, "top_k": 20})
-with tracing.trace_scope("analysis"):
+with tracing.trace_scope("analysis", prompt={"name": "overpotential", "version": 3}):
     asker.ask(config_prompt_set_map()[Property.OVERPOTENTIAL], "text", page=4)
 tracing.stop_tracing()
 server.shutdown()
@@ -64,7 +64,7 @@ spans = [
         "name": span.name,
         "trace": span.context.trace_id,
         "error": not span.status.is_unset and not span.status.is_ok,
-        "attributes": {k: v for k, v in span.attributes.items() if isinstance(v, str)},
+        "attributes": {k: v for k, v in span.attributes.items() if isinstance(v, (str, int))},
     }
     for span in exporter.get_finished_spans()
 ]
@@ -134,6 +134,19 @@ class TracedCallsTest(unittest.TestCase):
         self.assertEqual(
             self.metadata(calls[0], "sent_parameters"),
             {"temperature": 0.0, "max_tokens": 2048, "top_k": 20},
+        )
+
+    def test_every_call_is_linked_to_the_prompt_of_its_trace(self):
+        calls = [span["attributes"] for span in self.spans if span["name"] == "overpotential"]
+        self.assertEqual(
+            [
+                (
+                    call.get("langfuse.observation.prompt.name"),
+                    call.get("langfuse.observation.prompt.version"),
+                )
+                for call in calls
+            ],
+            [("overpotential", 3)] * 2,
         )
 
 
