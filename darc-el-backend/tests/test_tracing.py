@@ -1,11 +1,14 @@
 """Langfuse tracing (infra/tracing.py): on only with all three LANGFUSE_* variables, chat and
 OCR clients traced, embeddings never, and tracing failures never reach the caller.
 
-No test talks to a Langfuse server: a fake `langfuse` package stands in for the SDK."""
+No test talks to a Langfuse server: a fake `langfuse` package stands in for the SDK, or the real one
+exports to memory."""
 
 from __future__ import annotations
 
 import contextlib
+import functools
+import json
 import os
 import sys
 import tempfile
@@ -15,9 +18,12 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
+import langfuse
 import openai
 from infra import tracing
 from opentelemetry import trace
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from tests.typed import ContractCase
 
@@ -45,6 +51,22 @@ class FakeSpan:
         self.attributes = {"langfuse.observation.type": observation_type}
 
 
+class FakeObservation:
+    """Stands in for the SDK's observation: it carries the id of the Trace it belongs to."""
+
+    update_error: Exception | None = None
+
+    def __init__(self, trace_id: str, input: Any):
+        self.trace_id = trace_id
+        self.input = input
+        self.output: Any = None
+
+    def update(self, *, output: Any) -> None:
+        if self.update_error is not None:
+            raise self.update_error
+        self.output = output
+
+
 class FakeLangfuse:
     """Stands in for `langfuse.Langfuse`; records what it is asked."""
 
@@ -57,6 +79,7 @@ class FakeLangfuse:
         self.calls: list[str] = []
         # The OTel span current as each observation opens: the real SDK nests under it.
         self.parents: list[trace.SpanContext] = []
+        self.observations: list[FakeObservation] = []
         type(self).instances.append(self)
 
     def auth_check(self) -> bool:
@@ -69,11 +92,11 @@ class FakeLangfuse:
         self.calls.append("flush")
 
     @contextlib.contextmanager
-    def start_as_current_observation(self, *, name, as_type="span"):
+    def start_as_current_observation(self, *, name, as_type="span", input=None):
         self.calls.append(f"open {as_type} {name}")
         self.parents.append(trace.get_current_span().get_span_context())
-        # The SDK's observation carries the id of the Trace it belongs to.
-        observation = types.SimpleNamespace(trace_id=f"trace{len(self.parents)}")
+        observation = FakeObservation(f"trace{len(self.parents)}", input)
+        self.observations.append(observation)
         try:
             yield observation
         except BaseException as error:
@@ -193,6 +216,11 @@ class EnabledTracingTest(EnabledTracingTestCase):
         client = tracing.openai_client("http://local:8080/v1", "key", traced=False)
         self.assertIs(type(client), openai.OpenAI)
 
+    def test_the_langfuse_client_carries_the_backend_version_as_release(self):
+        with patch.object(tracing, "backend_version", return_value="1.2.3", create=True):
+            tracing.start_tracing()
+        self.assertEqual(FakeLangfuse.instances[0].kwargs.get("release"), "1.2.3")
+
     def test_one_langfuse_client_is_set_up_for_every_traced_client(self):
         tracing.openai_client("http://a/v1", "key", traced=True)
         tracing.openai_client("http://b/v1", "key", traced=True)
@@ -221,8 +249,8 @@ class MissingOpenAiIntegrationTest(EnabledTracingTestCase):
             self.assertFalse(tracing.calls_are_traced())
             self.assertFalse(tracing.calls_are_traced())
         self.assertEqual(len(logs.records), 1)
-        with tracing.trace_scope("analysis") as trace_id:
-            self.assertIsNone(trace_id)  # a Trace no call could reach is never opened
+        with tracing.trace_scope("analysis") as opened:
+            self.assertIsNone(opened.id)  # a Trace no call could reach is never opened
 
 
 class BrokenLangfuse(FakeLangfuse):
@@ -510,8 +538,12 @@ class DisabledTraceScopeTest(DisabledTracingTestCase):
             raise KeyError("work failed")
 
     def test_a_scope_yields_no_trace_id(self):
-        with tracing.trace_scope("analysis", session_id="run1") as trace_id:
-            self.assertIsNone(trace_id)
+        with (
+            self.assertNoLogs("infra.tracing"),
+            tracing.trace_scope("analysis", session_id="run1") as opened,
+        ):
+            self.assertIsNone(opened.id)
+            opened.set_output({"reported": True})  # does nothing
 
 
 class TraceScopeTest(EnabledTracingTestCase):
@@ -523,8 +555,8 @@ class TraceScopeTest(EnabledTracingTestCase):
     def test_a_scope_yields_the_id_of_the_trace_it_opened(self):
         ids = []
         for doi in ("a", "b"):
-            with tracing.trace_scope("analysis", metadata={"doi": doi}) as trace_id:
-                ids.append(trace_id)
+            with tracing.trace_scope("analysis", metadata={"doi": doi}) as opened:
+                ids.append(opened.id)
         self.assertEqual(ids, ["trace1", "trace2"])
 
     def test_a_scope_that_failed_to_open_yields_no_trace_id(self):
@@ -533,8 +565,8 @@ class TraceScopeTest(EnabledTracingTestCase):
 
         self.propagate_with(broken)
         with self.assertLogs("infra.tracing", "WARNING"):
-            with tracing.trace_scope("analysis") as trace_id:
-                self.assertIsNone(trace_id)
+            with tracing.trace_scope("analysis") as opened:
+                self.assertIsNone(opened.id)
 
     def test_a_scope_is_one_root_observation_carrying_the_trace_attributes(self):
         with tracing.trace_scope(
@@ -546,7 +578,7 @@ class TraceScopeTest(EnabledTracingTestCase):
                 "max_tokens": 2048,
                 "use_json_schema": True,
                 "top_p": None,
-                "prompt_versions": {"overpotential": "v3+abc"},
+                "prompt_version": "v3+abc",
             },
             tags=["prompted", "m"],
         ):
@@ -558,19 +590,42 @@ class TraceScopeTest(EnabledTracingTestCase):
             [
                 {
                     "session_id": "run1",
+                    "version": None,
                     "metadata": {
                         "doi": "10.1/x",
                         "temperature": 0.0,
                         "max_tokens": 2048,
                         "use_json_schema": True,
                         "top_p": "null",
-                        "prompt_versions.overpotential": "v3+abc",
+                        "prompt_version": "v3+abc",
                     },
                     "tags": ["prompted", "m"],
                     "trace_name": "analysis",
                 }
             ],
         )
+
+    def test_a_scope_records_its_input_and_version(self):
+        asked = {"doi": "10.1/x", "property": "stability"}
+        with tracing.trace_scope("analysis", input=asked, version="v3"):
+            pass
+        self.assertEqual(FakeLangfuse.instances[0].observations[0].input, asked)
+        self.assertEqual(PROPAGATED[0]["version"], "v3")
+
+    def test_the_block_sets_the_output_of_its_trace(self):
+        with tracing.trace_scope("analysis") as opened:
+            opened.set_output({"reported": True})
+        self.assertEqual(FakeLangfuse.instances[0].observations[0].output, {"reported": True})
+
+    def test_a_failure_to_set_the_output_is_logged_once_and_not_raised(self):
+        with (
+            patch.object(FakeObservation, "update_error", RuntimeError("cannot encode")),
+            self.assertLogs("infra.tracing", "WARNING") as logs,
+        ):
+            for _ in range(2):
+                with tracing.trace_scope("analysis") as opened:
+                    opened.set_output({"reported": True})
+        self.assertEqual(len(logs.records), 1)
 
     def test_an_error_in_the_block_closes_the_observation_and_passes_through(self):
         with self.assertRaises(KeyError), tracing.trace_scope("analysis"):
@@ -623,9 +678,69 @@ class TraceScopeTest(EnabledTracingTestCase):
 
     def test_without_a_langfuse_client_a_scope_does_nothing(self):
         with patch.object(tracing, "_setup_failed", True):
-            with tracing.trace_scope("analysis") as trace_id:
-                self.assertIsNone(trace_id)
+            with tracing.trace_scope("analysis") as opened:
+                self.assertIsNone(opened.id)
         self.assertEqual(FakeLangfuse.instances, [])
+
+
+class RealSdkTraceTest(TracingTestCase):
+    """What the real SDK exports for a Trace, collected in memory instead of sent."""
+
+    def setUp(self):
+        super().setUp()
+        # The SDK keeps one exporter per public key for the whole process.
+        env = patch.dict(os.environ, {**ENV, "LANGFUSE_PUBLIC_KEY": f"pk-lf-{self.id()}"})
+        env.start()
+        self.addCleanup(env.stop)
+        self.exporter = InMemorySpanExporter()
+        in_memory = functools.partial(
+            langfuse.Langfuse, span_exporter=self.exporter, tracer_provider=TracerProvider()
+        )
+        # Its OpenAI integration would patch `openai` for every later test.
+        modules = patch.dict(sys.modules, {"langfuse.openai": fake_sdk()["langfuse.openai"]})
+        for patcher in (patch.object(langfuse, "Langfuse", in_memory), modules):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def exported(self):
+        tracing.stop_tracing()
+        (span,) = self.exporter.get_finished_spans()
+        return span
+
+    def test_a_trace_carries_its_attributes_input_and_output(self):
+        with tracing.trace_scope(
+            "analysis",
+            input={"doi": "10.1/x", "property": "stability"},
+            version="v3",
+            session_id="run1",
+            metadata={"prompt_version": "v3+abc"},
+            tags=["prompted", "m", "stability"],
+        ) as opened:
+            opened.set_output({"reported": True})
+
+        span = self.exported()
+        attributes = span.attributes
+        self.assertEqual(format(span.context.trace_id, "032x"), opened.id)
+        self.assertEqual(attributes["langfuse.trace.name"], "analysis")
+        self.assertEqual(attributes["session.id"], "run1")
+        self.assertEqual(attributes["langfuse.version"], "v3")
+        self.assertEqual(attributes["langfuse.release"], tracing.backend_version())
+        self.assertEqual(list(attributes["langfuse.trace.tags"]), ["prompted", "m", "stability"])
+        self.assertEqual(json.loads(attributes["langfuse.trace.metadata.prompt_version"]), "v3+abc")
+        self.assertEqual(
+            json.loads(attributes["langfuse.observation.input"]),
+            {"doi": "10.1/x", "property": "stability"},
+        )
+        self.assertEqual(json.loads(attributes["langfuse.observation.output"]), {"reported": True})
+        self.assertTrue(span.status.is_unset)
+
+    def test_an_error_in_the_block_marks_the_trace_with_its_message(self):
+        with self.assertRaises(ValueError), tracing.trace_scope("analysis"):
+            raise ValueError("no usable answer")
+
+        status = self.exported().status
+        self.assertFalse(status.is_ok)
+        self.assertIn("no usable answer", status.description)
 
 
 class WiringTest(unittest.TestCase):

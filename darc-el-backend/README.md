@@ -494,6 +494,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `duration_s` | float | Time spent on this Finding. |
 | `created_at` | string (ISO time) | When the Finding was stored. |
 | `trace_id` | string | The Langfuse Trace whose calls produced the Finding. A reused Finding keeps it; an overwritten one gets the new Trace. Null when untraced or unknown. |
+| `own_trace` | bool | Whether that Trace holds this Finding only. False when untraced. Null on older Findings, which means no: their Trace holds every Property of the Document. |
 
 **`AnalysisRun`** (model: `AnalysisRun` in [`src/darc-el/analysis/models.py`](src/darc-el/analysis/models.py))
 

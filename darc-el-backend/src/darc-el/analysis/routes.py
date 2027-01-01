@@ -52,7 +52,7 @@ def _workspace(request: Request) -> AbstractContextManager[Any]:
     responses={
         400: {"description": "Invalid Prompt Set or unknown Chunk version."},
         404: {
-            "description": "No Markdown Rendition of that kind, no Prompt Set, "
+            "description": "No Markdown Rendition of that kind or none with text, no Prompt Set, "
             "or no version with that number."
         },
         502: {

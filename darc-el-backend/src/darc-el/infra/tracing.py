@@ -17,6 +17,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+from .version import backend_version
+
 logger = logging.getLogger(__name__)
 
 ENV_VARS = ("LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "LANGFUSE_BASE_URL")
@@ -90,7 +92,7 @@ def _langfuse_client() -> Any | None:
             try:
                 from langfuse import Langfuse  # type: ignore[import-not-found]
 
-                _langfuse = Langfuse(should_export_span=_export_span)
+                _langfuse = Langfuse(should_export_span=_export_span, release=backend_version())
             except Exception:
                 _setup_failed = True
                 logger.warning(
@@ -154,29 +156,51 @@ def tracing_active() -> Generator[None]:
         stop_tracing()
 
 
+class OpenTrace:
+    """The Trace a `trace_scope` block runs in. When none was opened, `id` is None and
+    `set_output` does nothing."""
+
+    def __init__(self, observation: Any | None = None) -> None:
+        self._observation = observation
+        self.id: str | None = getattr(observation, "trace_id", None) or None
+
+    def set_output(self, output: Any) -> None:
+        """Record `output` (JSON data) as the Trace's result. A failure to do so is logged once
+        and never reaches the caller."""
+        if self._observation is None:
+            return
+        try:
+            self._observation.update(output=output)
+        except Exception:
+            _scope_failed()
+
+
 @contextmanager
 def trace_scope(
     name: str,
     *,
+    input: Any | None = None,
+    version: str | None = None,
     session_id: str | None = None,
     metadata: Mapping[str, Any] | None = None,
     tags: Sequence[str] = (),
-) -> Generator[str | None]:
+) -> Generator[OpenTrace]:
     """One Langfuse Trace named `name` for every traced call made inside the block, in the
-    Session `session_id` when one is given, carrying `metadata` and `tags`. The block gets the
-    Trace's id, or None when no Trace was opened.
+    Session `session_id` when one is given, carrying `input` (JSON data), `version`, `metadata`
+    and `tags`. The block gets the Trace, to read its id and set its output.
 
     The Trace is always a new one, never nested under a span already current. Open it in the
     thread that makes the calls: the Trace follows the thread's context. With tracing off, or
     when calls aren't traced (see `calls_are_traced`), it does nothing. A failure to open or
-    close the Trace is logged once and never reaches the caller; an error raised by the block is passed on unchanged.
+    close the Trace is logged once and never reaches the caller. An error raised by the block
+    marks the Trace as an error, with its message, and is passed on unchanged.
     """
     client = _langfuse_client() if calls_are_traced() else None
     if client is None:
-        yield None
+        yield OpenTrace()
         return
     scope = ExitStack()
-    trace_id: str | None = None
+    opened = OpenTrace()
     try:
         from langfuse import propagate_attributes  # type: ignore[import-not-found]
         from opentelemetry import context as otel_context
@@ -186,23 +210,24 @@ def trace_scope(
         # Operation's worker thread carries. Every Document would then share that one trace.
         scope.callback(otel_context.detach, otel_context.attach(otel_context.Context()))
         observation = scope.enter_context(
-            client.start_as_current_observation(name=name, as_type="span")
+            client.start_as_current_observation(name=name, as_type="span", input=input)
         )
         scope.enter_context(
             propagate_attributes(
                 session_id=session_id,
-                metadata=_flatten_metadata(metadata or {}),
+                version=version,
+                metadata=_sdk_metadata(metadata or {}),
                 tags=list(tags),
                 trace_name=name,
             )
         )
-        trace_id = getattr(observation, "trace_id", None) or None
+        opened = OpenTrace(observation)
     except Exception:
         _scope_failed()
         _close_scope(scope, None)
         scope = ExitStack()
     try:
-        yield trace_id
+        yield opened
     except BaseException as error:
         _close_scope(scope, error)
         raise
@@ -227,20 +252,17 @@ def _scope_failed() -> None:
             return
         _scope_failure_logged = True
     logger.warning(
-        "A Langfuse Trace could not be opened or closed: its calls may go ungrouped", exc_info=True
+        "A Langfuse Trace could not be opened, given its output or closed: it may be incomplete",
+        exc_info=True,
     )
 
 
-def _flatten_metadata(metadata: Mapping[str, Any], prefix: str = "") -> dict[str, Any]:
-    """Metadata as the SDK takes it: flat, with JSON scalar values it encodes itself. The SDK
-    drops None, so "not sent" is the string "null"; a nested mapping becomes `key.subkey`
-    entries, so no value nears the SDK's 200-character limit."""
+def _sdk_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
+    """Metadata as the SDK takes it: JSON scalar values, which it encodes itself. The SDK drops
+    None, so "not sent" is the string "null"; it also drops a value over 200 characters."""
     flat: dict[str, Any] = {}
-    for key, value in metadata.items():
-        name = f"{prefix}{key}"
-        if isinstance(value, Mapping):
-            flat.update(_flatten_metadata(value, f"{name}."))
-        elif value is None:
+    for name, value in metadata.items():
+        if value is None:
             flat[name] = "null"
         elif isinstance(value, Enum):
             flat[name] = value.value

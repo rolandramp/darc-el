@@ -11,7 +11,6 @@ from collections.abc import Callable
 from corpus import RenditionStore
 from ground_truth import ExpectedFinding, GroundTruth
 from indexing import CHUNKING_FIELD, RetrievedChunk
-from infra import tracing
 from infra.doi import normalize_doi
 from pydantic import BaseModel, Field
 from vocabulary import AnalysisMethod, Property, Rendition
@@ -22,7 +21,7 @@ from .models import Evidence, PropertyFinding
 from .prompt_sets import PromptSetRepository
 from .prompted import PageOutcome
 from .retrieval_options import KEYWORD_SEARCH_FIELD
-from .runs import trace_metadata
+from .runs import property_trace
 
 
 class PromptTrialRequest(BaseModel):
@@ -104,19 +103,21 @@ class PromptTrialService:
         method = self.methods.build(request.method, asker, request.chunking, request.keyword_search)
 
         started = time.monotonic()
-        with tracing.trace_scope(
+        method.source_text(doi, request.rendition)  # fails without text, before a Trace opens
+        with property_trace(
             "prompt-trial",
-            metadata=trace_metadata(
-                doi,
-                request.method,
-                request.rendition,
-                asker.model,
-                parameters=asker.recorded_parameters(),
-                prompt_versions={request.property: version.tag},
-            ),
-            tags=["prompt-trial", request.method.value, asker.model],
-        ):
+            doi,
+            request.property,
+            method=request.method,
+            rendition=request.rendition,
+            model=asker.model,
+            parameters=asker.recorded_parameters(),
+            prompt_version=version.tag,
+            prompt_number=version.number,
+            extra_tags=["prompt-trial"],
+        ) as trace:
             result = method.find(doi, request.rendition, prompt_set, on_page=on_page)
+            trace.set_output(result.finding.model_dump(mode="json"))
         return PromptTrialResult(
             doi=doi,
             property=request.property,

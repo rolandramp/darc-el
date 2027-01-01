@@ -302,6 +302,13 @@ class StoredFinding(RecordedParameters, PropertyFinding):
             "Findings stored before Trace ids were."
         ),
     )
+    own_trace: bool = Field(
+        default=False,
+        description=(
+            "Whether that Trace holds this Finding only. False when untraced, and for Findings "
+            "from when one Trace held every Property of a Document."
+        ),
+    )
 
 
 # Which Documents a run was asked to cover: the whole Corpus, the Ground Truth

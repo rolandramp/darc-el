@@ -143,8 +143,14 @@ class PromptedMethod:
         return cached
 
     def source_text(self, doi: str, rendition: Rendition) -> SourceText:
-        """The text `find` puts to the model. FileNotFoundError without the Rendition."""
-        return self._read(doi, rendition).source_text
+        """The text `find` puts to the model. FileNotFoundError without the Rendition, or when no
+        page of it has text: "not reported" would be a claim about a text the model never saw."""
+        document = self._read(doi, rendition)
+        if not document.pages:
+            raise FileNotFoundError(
+                f"the {rendition.value} Rendition of {doi} has no page with text to analyse"
+            )
+        return document.source_text
 
     def find(
         self,

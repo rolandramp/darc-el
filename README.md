@@ -354,8 +354,8 @@ Windows it needs Docker Desktop with the WSL 2 backend and NVIDIA GPU support.
 
 ### Tracing with Langfuse
 
-Chat and OCR calls can be traced in a self-hosted Langfuse (profile `langfuse`). Each Analysis Run's Traces, one per Document, form a
-Session; so do each Text Extraction's; each Prompt Trial is its own Trace. Embeddings are not traced.
+Chat and OCR calls can be traced in a self-hosted Langfuse (profile `langfuse`). Each Analysis Run's Traces, one per
+Document and Property, form a Session; so do each Text Extraction's, one per Document; each Prompt Trial is its own Trace. Embeddings are not traced.
 
 ```bash
 make env           # once per checkout: fills in the missing secrets and keys in .env

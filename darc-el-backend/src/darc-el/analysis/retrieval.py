@@ -88,7 +88,7 @@ class RetrievalMethod:
     def source_text(self, doi: str, rendition: Rendition) -> SourceText:
         """The text the Chunks that `find` searches were cut from: an older one than the
         Rendition's when they are Stale. Creates a missing Chunk set first; FileNotFoundError
-        when that fails."""
+        when that fails or gives no Chunks."""
         self._ensure_indexed(doi, rendition)
         return self.chunks.source_text(doi, rendition, self.chunk_set)
 
@@ -114,6 +114,8 @@ class RetrievalMethod:
         outcome = self.indexer.index(doi, rendition)
         if outcome.status == "failed":
             raise FileNotFoundError(outcome.error or f"indexing {doi} failed")
+        if not outcome.chunk_count:  # a Rendition without text
+            raise FileNotFoundError(f"{doi} has no {rendition.value} Chunks to search")
 
     def find(self, doi: str, rendition: Rendition, prompt_set: PromptSet, **_: Any) -> MethodResult:
         retrieved = self.retrieve(doi, rendition, prompt_set)

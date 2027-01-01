@@ -36,6 +36,7 @@ from tests.fakes import (
     connect_timeout,
     last_passage,
     markdown,
+    recording_traces,
     unreachable,
 )
 from tests.paths import SEED_ZIP
@@ -462,6 +463,7 @@ class AnalysisRunServiceTest(RunFixture):
         self.assertEqual(len(run.outcomes), 1)
 
     def test_a_run_records_whether_it_is_traced(self):
+        recording_traces(self)  # the real trace_scope would send to Langfuse's cloud
         for active in (True, False):
             with self.subTest(active=active):
                 with patch.object(tracing, "calls_are_traced", return_value=active):
@@ -473,6 +475,7 @@ class AnalysisRunServiceTest(RunFixture):
 
     def test_a_running_run_is_already_stored_with_its_traced_flag(self):
         stored = []
+        recording_traces(self)  # the real trace_scope would send to Langfuse's cloud
         with patch.object(tracing, "calls_are_traced", return_value=True):
             self.service().run(
                 AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]),
@@ -761,6 +764,24 @@ class ExportAndNodesTest(RunFixture):
         old_finding = finding_to_node(self.findings[0].model_copy(update={"trace_id": "abc123"}))
         del old_finding["trace_id"]
         self.assertIsNone(node_to_finding(old_finding).trace_id)
+
+    def test_the_own_trace_flag_round_trips_through_nodes(self):
+        finding = self.findings[0].model_copy(update={"trace_id": "abc123", "own_trace": True})
+        self.assertIs(node_to_finding(finding_to_node(finding)).own_trace, True)
+
+    def test_a_finding_stored_before_it_had_its_own_trace_is_reused_and_keeps_its_trace(self):
+        for finding in self.findings:
+            node = finding_to_node(finding.model_copy(update={"trace_id": "document-trace"}))
+            node.pop("own_trace", None)
+            self.store.save_finding(self.run_.id, node_to_finding(node))
+
+        again = self.service().run(AnalysisRunRequest(properties=self.run_.properties))
+
+        self.assertEqual(again.summary()["reused"], len(self.findings))
+        self.assertEqual(
+            {(f.trace_id, f.own_trace) for f in self.store.run_findings(again.id)},
+            {("document-trace", False)},
+        )
 
     def test_records_stored_before_top_p_and_effort_load_them_as_null(self):
         old_run = run_to_node(self.run_)

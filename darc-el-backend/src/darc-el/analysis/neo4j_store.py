@@ -36,6 +36,7 @@ _FINDING_SCALARS = (
     "duration_s",
     "created_at",
     "trace_id",  # absent on Findings stored before Trace ids: reads as None
+    "own_trace",
 )
 
 
@@ -50,6 +51,7 @@ def finding_to_node(finding: StoredFinding) -> dict[str, Any]:
 def node_to_finding(node: dict[str, Any]) -> StoredFinding:
     data = {name: node.get(name) for name in _FINDING_SCALARS if name != "verified"}
     data["settings"] = data.get("settings") or ""  # Findings stored before Phase 3
+    data["own_trace"] = bool(node.get("own_trace"))  # older Findings shared their Document's Trace
     data["values"] = json.loads(node.get("values_json") or "[]")
     data["statement"] = json.loads(node.get("statement_json") or "null")
     return StoredFinding.model_validate(data)

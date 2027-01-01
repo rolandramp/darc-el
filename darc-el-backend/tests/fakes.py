@@ -332,6 +332,8 @@ def parameter_registry(**models):
 
 @dataclass
 class RecordedScope:
+    """One scope, and what its block gets: `id` and `set_output`, as `tracing.OpenTrace`."""
+
     name: str
     session_id: str | None
     metadata: dict[str, Any]
@@ -339,12 +341,23 @@ class RecordedScope:
     thread: int = 0
     calls: list[dict[str, Any]] = field(default_factory=list)
     trace_id: str = ""
+    input: Any = None
+    version: str | None = None
+    output: Any = None
+    error: str | None = None  # of the exception that left the block: marks the Trace as an error
+
+    @property
+    def id(self) -> str:
+        return self.trace_id
+
+    def set_output(self, output: Any) -> None:
+        self.output = output
 
 
 class RecordingTraces:
     """Stands in for `infra.tracing.trace_scope`: records each scope it is given and, when told a
     client, the calls that client got while the scope was open. Each scope yields a new Trace
-    id, kept on its RecordedScope."""
+    id, kept on its RecordedScope with the output or the error of its block."""
 
     def __init__(self, client: Any | None = None) -> None:
         self.scopes: list[RecordedScope] = []
@@ -355,10 +368,12 @@ class RecordingTraces:
         self,
         name: str,
         *,
+        input: Any = None,
+        version: str | None = None,
         session_id: str | None = None,
         metadata: dict[str, Any] | None = None,
         tags: Sequence[str] = (),
-    ) -> Generator[str]:
+    ) -> Generator[RecordedScope]:
         scope = RecordedScope(
             name,
             session_id,
@@ -366,11 +381,16 @@ class RecordingTraces:
             list(tags),
             threading.get_ident(),
             trace_id=uuid.uuid4().hex,
+            input=input,
+            version=version,
         )
         self.scopes.append(scope)
         before = len(self._calls())
         try:
-            yield scope.trace_id
+            yield scope
+        except BaseException as error:
+            scope.error = str(error)
+            raise
         finally:
             scope.calls = self._calls()[before:]
 

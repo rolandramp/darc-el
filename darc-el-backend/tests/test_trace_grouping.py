@@ -1,5 +1,6 @@
-"""Langfuse grouping, seen through a recording `trace_scope`: one Trace per Document of an
-Analysis Run or a Text Extraction, grouped in a Session, and one Trace per Prompt Trial."""
+"""Langfuse grouping, seen through a recording `trace_scope`: one Trace per Document
+and Property of an Analysis Run, or per Document of a Text Extraction, grouped in a Session, and
+one Trace per Prompt Trial."""
 
 import os
 import tempfile
@@ -10,25 +11,38 @@ from unittest.mock import MagicMock, patch
 
 import analysis
 import text_extraction
-from analysis import AnalysisRunRequest, PromptTrialRequest
+from analysis import (
+    AnalysisRunRequest,
+    AnalysisRunService,
+    AskError,
+    InMemoryAnalysisStore,
+    PromptTrialRequest,
+    PromptTrialService,
+)
 from infra.background_operations import BackgroundOperations
 from text_extraction import BatchExtractionRequest, OcrService
-from vocabulary import Property
+from vocabulary import AnalysisMethod, Property
 from workspace import MemoryStorage, Workspace
 
 from tests.fakes import (
     CHUNK_VERSIONS,
     OCR_PARAMETERS,
+    FakeChatClient,
     FakeModels,
     RecordingOperation,
+    config_prompt_sets,
     last_passage,
+    markdown,
     recording_traces,
 )
-from tests.test_analysis_run_service import GROUND_TRUTH, A, B, RunFixture
+from tests.test_analysis_run_service import GROUND_TRUTH, A, B, RunFixture, reply, save_stricter
 from tests.test_markdown_extraction_service import build_pdf
 from tests.test_prompt_trial import TrialFixture
+from tests.test_retrieval import DOI, RetrievalFixture
+from tests.typed import present
 
 PROMPT_VERSION = r"^v\d+\+[0-9a-f]{12}$"
+BOTH = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL, Property.ECONOMIC_VIABILITY])
 
 
 class AnalysisRunGroupingTest(RunFixture):
@@ -36,18 +50,28 @@ class AnalysisRunGroupingTest(RunFixture):
         super().setUp()
         self.traces = recording_traces(self, self.client)
 
-    def test_each_document_is_one_trace_in_the_run_session(self):
-        run = self.service().run(
-            AnalysisRunRequest(properties=[Property.OVERPOTENTIAL, Property.ECONOMIC_VIABILITY])
+    def test_each_document_and_property_is_one_trace_in_the_run_session(self):
+        run = self.service().run(BOTH)
+
+        self.assertEqual([s.name for s in self.traces.scopes], ["analysis"] * 4)
+        self.assertEqual([s.session_id for s in self.traces.scopes], [run.id] * 4)
+        self.assertEqual(
+            [s.input for s in self.traces.scopes],
+            [
+                {"doi": A, "property": "overpotential"},
+                {"doi": A, "property": "economic_viability"},
+                {"doi": B, "property": "overpotential"},
+                {"doi": B, "property": "economic_viability"},
+            ],
         )
 
-        self.assertEqual([s.name for s in self.traces.scopes], ["analysis", "analysis"])
-        self.assertEqual([s.session_id for s in self.traces.scopes], [run.id, run.id])
-        self.assertEqual([s.metadata["doi"] for s in self.traces.scopes], [A, B])
-        first = self.traces.scopes[0]
-        versions = first.metadata.pop("prompt_versions")
+    def test_a_trace_carries_the_run_its_settings_and_the_prompt_set_version(self):
+        chosen = save_stricter(self.prompt_sets, Property.ECONOMIC_VIABILITY)
+        run = self.service().run(BOTH)
+
+        first, second = self.traces.scopes[:2]
         self.assertEqual(
-            first.metadata,
+            second.metadata,
             {
                 "run_id": run.id,
                 "doi": A,
@@ -62,24 +86,85 @@ class AnalysisRunGroupingTest(RunFixture):
                 "seed": None,
                 "presence_penalty": None,
                 "top_k": None,
+                "prompt_version": chosen.tag,
             },
         )
-        self.assertEqual(set(versions), {"overpotential", "economic_viability"})
-        for version in versions.values():
-            self.assertRegex(version, PROMPT_VERSION)
-        self.assertEqual(first.tags, ["prompted", "m"])
+        self.assertEqual(second.version, f"v{chosen.number}")
+        self.assertNotEqual(first.version, second.version)
+        self.assertRegex(first.metadata["prompt_version"], PROMPT_VERSION)
+        self.assertEqual(first.tags, ["prompted", "m", "overpotential"])
+        self.assertEqual(second.tags, ["prompted", "m", "economic_viability"])
 
-    def test_every_call_for_a_document_is_inside_its_trace(self):
-        self.service().run(
-            AnalysisRunRequest(properties=[Property.OVERPOTENTIAL, Property.ECONOMIC_VIABILITY])
+    def test_a_trace_holds_the_calls_for_its_property_only(self):
+        self.service().run(BOTH)
+
+        # Two pages for A, one for B.
+        self.assertEqual([len(s.calls) for s in self.traces.scopes], [2, 2, 1, 1])
+        self.assertEqual(sum(len(s.calls) for s in self.traces.scopes), len(self.client.calls))
+        for scope in self.traces.scopes:
+            economic = scope.input["property"] == "economic_viability"
+            for call in scope.calls:
+                self.assertEqual("statement_evidence" in call["messages"][0]["content"], economic)
+                self.assertEqual(
+                    "nothing here" in last_passage(call["messages"]), scope.input["doi"] == B
+                )
+
+    def test_the_output_of_a_trace_is_its_finding(self):
+        self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+
+        found, not_reported = (scope.output for scope in self.traces.scopes)
+        self.assertEqual((found["doi"], found["property"]), (A, "overpotential"))
+        self.assertEqual((found["reported"], found["verified"]), (True, True))
+        self.assertEqual([v["value"] for v in found["values"]], [310.0])
+        self.assertEqual((not_reported["doi"], not_reported["reported"]), (B, False))
+
+    def test_unusable_answers_mark_only_their_own_trace_and_the_run_goes_on(self):
+        def broken_for_economic_viability(messages, n):
+            economic = "statement_evidence" in messages[0]["content"]
+            return "not json" if economic else reply(messages, n)
+
+        self.client = FakeChatClient(broken_for_economic_viability)
+        self.traces = recording_traces(self, self.client)
+        run = self.service().run(BOTH)
+
+        self.assertEqual(run.state, "completed")
+        self.assertEqual(
+            [o.status for o in run.outcomes], ["analysed", "failed", "analysed", "failed"]
+        )
+        errors = [scope.error for scope in self.traces.scopes]
+        self.assertEqual(errors, [None, run.outcomes[1].error, None, run.outcomes[3].error])
+        self.assertIn("gave a usable answer", present(errors[1]))
+        self.assertIsNone(self.traces.scopes[1].output)
+
+    def test_cancelling_a_run_marks_no_trace_as_an_error(self):
+        seen = []
+        run = self.service().run(
+            BOTH,
+            on_progress=lambda current, outcome: seen.append(outcome),
+            should_stop=lambda: len(seen) >= 1,
         )
 
-        first, second = self.traces.scopes
-        # Two pages x two Properties for A, one page x two Properties for B.
-        self.assertEqual((len(first.calls), len(second.calls)), (4, 2))
-        self.assertEqual(len(first.calls) + len(second.calls), len(self.client.calls))
-        self.assertTrue(all("nothing here" in last_passage(c["messages"]) for c in second.calls))
-        self.assertFalse(any("nothing here" in last_passage(c["messages"]) for c in first.calls))
+        self.assertEqual(run.state, "cancelled")
+        self.assertEqual([scope.error for scope in self.traces.scopes], [None])
+
+    def test_a_document_without_a_rendition_opens_no_trace(self):
+        run = self.service().run(
+            AnalysisRunRequest(properties=[Property.OVERPOTENTIAL], dois=["10.1000/none"])
+        )
+
+        self.assertEqual([o.status for o in run.outcomes], ["failed"])
+        self.assertEqual(self.traces.scopes, [])
+
+    def test_a_document_without_text_fails_unasked_and_opens_no_trace(self):
+        ocr = self.root / "extracted" / "ocr" / "plain"
+        (ocr / "10.1039_D3MH02090H.md").write_text(markdown({1: "", 2: ""}), encoding="utf-8")
+        run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+
+        self.assertEqual(run.state, "completed")
+        self.assertEqual([o.status for o in run.outcomes], ["failed", "analysed"])
+        self.assertIn("no page with text", present(run.outcomes[0].error))
+        self.assertEqual([scope.input["doi"] for scope in self.traces.scopes], [B])
+        self.assertEqual([f.doi for f in self.store.run_findings(run.id)], [B])
 
     def test_the_trace_carries_the_run_overrides(self):
         self.service().run(
@@ -107,34 +192,33 @@ class AnalysisRunGroupingTest(RunFixture):
     def trace_ids(self, run_id):
         return {(f.doi, f.property): f.trace_id for f in self.store.run_findings(run_id)}
 
-    def test_each_finding_stores_the_trace_of_its_document(self):
-        run = self.service().run(
-            AnalysisRunRequest(properties=[Property.OVERPOTENTIAL, Property.ECONOMIC_VIABILITY])
-        )
+    def test_each_finding_stores_its_own_trace(self):
+        run = self.service().run(BOTH)
 
-        first, second = (scope.trace_id for scope in self.traces.scopes)
-        self.assertNotEqual(first, second)
+        ids = [scope.trace_id for scope in self.traces.scopes]
+        self.assertEqual(len(set(ids)), 4)
         self.assertEqual(
             self.trace_ids(run.id),
             {
-                (A, Property.OVERPOTENTIAL): first,
-                (A, Property.ECONOMIC_VIABILITY): first,
-                (B, Property.OVERPOTENTIAL): second,
-                (B, Property.ECONOMIC_VIABILITY): second,
+                (A, Property.OVERPOTENTIAL): ids[0],
+                (A, Property.ECONOMIC_VIABILITY): ids[1],
+                (B, Property.OVERPOTENTIAL): ids[2],
+                (B, Property.ECONOMIC_VIABILITY): ids[3],
             },
         )
+        self.assertEqual([f.own_trace for f in self.store.run_findings(run.id)], [True] * 4)
 
-    def test_a_reused_finding_keeps_the_trace_that_produced_it(self):
+    def test_a_reused_finding_opens_no_trace_and_keeps_the_one_that_produced_it(self):
         request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL])
         first = self.service().run(request)
         second = self.service().run(request)
 
         self.assertEqual(second.summary()["reused"], 2)
-        self.assertEqual(len(self.traces.scopes), 4)
+        self.assertEqual(len(self.traces.scopes), 2)
         self.assertEqual(self.trace_ids(second.id), self.trace_ids(first.id))
         self.assertEqual(
             set(self.trace_ids(second.id).values()),
-            {scope.trace_id for scope in self.traces.scopes[:2]},
+            {scope.trace_id for scope in self.traces.scopes},
         )
 
     def test_an_overwritten_finding_stores_the_new_trace(self):
@@ -152,13 +236,36 @@ class AnalysisRunGroupingTest(RunFixture):
         )
 
 
+class EmptyRenditionGroupingTest(RetrievalFixture):
+    def test_a_document_without_chunks_opens_no_trace(self):
+        path = self.root / "ocr" / "plain" / "10.1039_D3MH02090H.md"
+        path.write_text(markdown({1: ""}), encoding="utf-8")
+        traces = recording_traces(self, self.client)
+        run = AnalysisRunService(
+            self.renditions,
+            config_prompt_sets(),
+            self.asker,
+            InMemoryAnalysisStore(),
+            methods=self.methods,
+        ).run(
+            AnalysisRunRequest(
+                method=AnalysisMethod.RETRIEVAL, properties=[Property.OVERPOTENTIAL], dois=[DOI]
+            )
+        )
+
+        self.assertEqual([o.status for o in run.outcomes], ["failed"])
+        self.assertIn("no ocr Chunks to search", present(run.outcomes[0].error))
+        self.assertEqual(traces.scopes, [])
+
+
 class UntracedAnalysisRunTest(RunFixture):
     def test_findings_of_an_untraced_run_have_no_trace_id(self):
         # The real trace_scope, with tracing off.
         with patch.dict(os.environ, {"LANGFUSE_PUBLIC_KEY": ""}):
             run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
 
-        self.assertEqual([f.trace_id for f in self.store.run_findings(run.id)], [None, None])
+        findings = self.store.run_findings(run.id)
+        self.assertEqual([(f.trace_id, f.own_trace) for f in findings], [(None, False)] * 2)
 
 
 class BackgroundAnalysisRunGroupingTest(RunFixture, unittest.IsolatedAsyncioTestCase):
@@ -199,8 +306,10 @@ class PromptTrialGroupingTest(TrialFixture):
         (scope,) = traces.scopes
         self.assertEqual(scope.name, "prompt-trial")
         self.assertIsNone(scope.session_id)
-        self.assertIn("prompt-trial", scope.tags)
-        versions = scope.metadata.pop("prompt_versions")
+        self.assertEqual(scope.tags, ["prompt-trial", "prompted", "default-model", "overpotential"])
+        version = self.prompt_sets.latest(Property.OVERPOTENTIAL)
+        self.assertEqual(scope.input, {"doi": "10.1039/d3mh02090h", "property": "overpotential"})
+        self.assertEqual(scope.version, f"v{version.number}")
         self.assertEqual(
             scope.metadata,
             {
@@ -216,10 +325,9 @@ class PromptTrialGroupingTest(TrialFixture):
                 "seed": None,
                 "presence_penalty": None,
                 "top_k": None,
+                "prompt_version": version.tag,
             },
         )
-        self.assertEqual(list(versions), ["overpotential"])
-        self.assertRegex(versions["overpotential"], PROMPT_VERSION)
         self.assertEqual(len(scope.calls), len(self.client.calls))
         self.assertEqual(len(scope.calls), 3)  # pages 1-3; the back matter is cut
 
@@ -235,7 +343,46 @@ class PromptTrialGroupingTest(TrialFixture):
         )
 
         (scope,) = traces.scopes
-        self.assertEqual(scope.metadata["prompt_versions"], {"overpotential": chosen.tag})
+        self.assertEqual(scope.metadata["prompt_version"], chosen.tag)
+        self.assertEqual(scope.version, f"v{chosen.number}")
+
+    def test_the_output_of_a_trial_trace_is_its_finding(self):
+        traces = recording_traces(self, self.client)
+
+        result = self.service().run(
+            PromptTrialRequest(doi="10.1039/D3MH02090H", property=Property.OVERPOTENTIAL)
+        )
+
+        output = traces.scopes[0].output
+        self.assertEqual([v["value"] for v in output["values"]], [310.0])
+        self.assertEqual(output, result.finding.model_dump(mode="json"))
+
+    def test_a_failed_trial_marks_its_trace_as_an_error(self):
+        self.client = FakeChatClient(lambda messages, n: "not json")
+        traces = recording_traces(self, self.client)
+
+        with self.assertRaises(AskError) as caught:
+            self.service().run(
+                PromptTrialRequest(doi="10.1039/D3MH02090H", property=Property.OVERPOTENTIAL)
+            )
+
+        self.assertEqual(traces.scopes[0].error, str(caught.exception))
+
+
+class EmptyRenditionTrialTest(RetrievalFixture):
+    def test_a_trial_on_a_document_without_text_fails_unasked_and_opens_no_trace(self):
+        path = self.root / "ocr" / "plain" / "10.1039_D3MH02090H.md"
+        path.write_text(markdown({1: ""}), encoding="utf-8")
+        traces = recording_traces(self, self.client)
+        trials = PromptTrialService(
+            self.renditions, config_prompt_sets(), self.asker, methods=self.methods
+        )
+        for method in AnalysisMethod:
+            with self.subTest(method=method), self.assertRaises(FileNotFoundError):
+                trials.run(
+                    PromptTrialRequest(doi=DOI, property=Property.OVERPOTENTIAL, method=method)
+                )
+            self.assertEqual((self.client.calls, traces.scopes), ([], []))
 
 
 class TextExtractionGroupingTest(unittest.TestCase):
