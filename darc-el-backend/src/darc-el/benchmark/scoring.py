@@ -24,6 +24,7 @@ from collections.abc import Callable
 
 from analysis import AnalysisRun, AnalysisStore, RecordedParameters, StoredFinding
 from ground_truth import ExpectedFinding, GroundTruth
+from infra import tracing
 from infra.clock import utc_now
 from pydantic import BaseModel, Field
 from vocabulary import Property, Quantity
@@ -241,6 +242,19 @@ def summarize(
     return row
 
 
+def _trace_scores(score: DocumentScore) -> dict[str, bool | float]:
+    """The scores the Finding's Langfuse Trace gets, by name; none that can't be calculated."""
+    scores: dict[str, bool | float | None] = {
+        "value_precision": _ratio(score.found_matched, score.found_values - score.found_unscorable),
+        "value_recall": _ratio(score.expected_matched, score.expected_values),
+    }
+    if score.status == "scored":
+        scores["reported_correct"] = score.found_reported == score.expected_reported
+    if score.evidence:
+        scores["evidence_verified"] = score.evidence_unverified == 0
+    return {name: value for name, value in scores.items() if value is not None}
+
+
 class BenchmarkService:
     def __init__(
         self,
@@ -274,6 +288,7 @@ class BenchmarkService:
         excluded = self.few_shot_dois(runs)
         rows: list[BenchmarkRow] = []
         documents: list[DocumentScore] = []
+        by_trace: dict[str, tuple[StoredFinding, DocumentScore]] = {}
         in_scope = False
         for run in runs:
             findings = {(f.doi, f.property): f for f in self.store.run_findings(run.id)}
@@ -289,9 +304,20 @@ class BenchmarkService:
                     for doi, e in zip(scored, expected, strict=True)
                 ]
                 documents.extend(scores)
+                for score in scores:
+                    finding = findings.get((score.doi, prop))
+                    if finding is not None and finding.trace_id and finding.own_trace:
+                        by_trace[finding.trace_id] = (finding, score)
                 rows.append(summarize(run, prop, scores, known))
         if not in_scope:
             raise NoGroundTruthInScope()
+        tracing.send_scores(
+            [
+                tracing.TraceScore(trace_id, name, value, finding.created_at)
+                for trace_id, (finding, score) in by_trace.items()
+                for name, value in _trace_scores(score).items()
+            ]
+        )
         return BenchmarkReport(
             created_at=utc_now(),
             ground_truth=self.ground_truth.source,

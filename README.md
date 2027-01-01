@@ -379,6 +379,24 @@ after the database was reset, after a version was deleted in Langfuse, when more
 when a version was imported here after its placeholder was made. They are also unlinked, with one warning per run, when
 Langfuse doesn't answer or needs more than about 10 seconds; the next run carries on with the copying.
 
+Every Benchmark (Analysis page, CLI and pipeline) also sends its results to Langfuse, as scores on the Trace of each
+Property Finding, so charts can compare versions and settings by quality:
+
+| Score | Meaning |
+| --- | --- |
+| `reported_correct` | Whether the Finding is Reported, or not, as in the Ground Truth |
+| `value_precision` | Share of the found values (those with a normalized value) that match the Ground Truth |
+| `value_recall` | Share of the Ground Truth values that were found |
+| `evidence_verified` | Whether every evidence quote was found in the text |
+
+A score that can't be calculated is not sent: for a Property that wasn't assessed for the Document only
+`evidence_verified` is, and a Finding without quotes doesn't get that one. Failed and untraced Findings, those from when
+one Trace held every Property of a Document, and the few-shot Documents that the Benchmark leaves out get no scores. A
+later Benchmark replaces the scores of an earlier one; a score that can't be calculated any more, after a change of the
+Ground Truth, keeps its old value. The Benchmark waits until Langfuse has the scores, but at most 3 seconds for an
+answer and about 10 in all; when scores are missing for that or another reason, the backend logs one warning, and
+repeating the Benchmark can send the rest. The Benchmark's own report never depends on Langfuse, and stays the reference.
+
 ```bash
 make env           # once per checkout: fills in the missing secrets and keys in .env
 make langfuse-up   # starts Langfuse

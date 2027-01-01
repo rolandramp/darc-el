@@ -6,7 +6,6 @@ import threading
 import time
 import unittest
 from hashlib import sha256
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from unittest.mock import patch
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -15,7 +14,13 @@ from analysis import AnalysisRunRequest, PromptTrialRequest
 from infra import tracing
 from vocabulary import Property
 
-from tests.fakes import InMemoryPromptSetRepository, config_prompt_sets
+from tests.fakes import (
+    InMemoryPromptSetRepository,
+    JsonRequestHandler,
+    LocalServer,
+    config_prompt_sets,
+    use_langfuse_server,
+)
 from tests.test_analysis_run_service import A, RunFixture, save_stricter
 from tests.test_prompt_trial import TrialFixture
 from tests.test_tracing import RealSdkTestCase
@@ -33,7 +38,7 @@ def numbered_from_one():
     )
 
 
-class LangfuseServer:
+class LangfuseServer(LocalServer):
     """The prompts part of Langfuse's public API, in memory."""
 
     def __init__(self) -> None:
@@ -50,7 +55,7 @@ class LangfuseServer:
         self.number_skew = 0  # versions that someone else adds before the next one
         langfuse = self
 
-        class Handler(BaseHTTPRequestHandler):
+        class Handler(JsonRequestHandler):
             def do_GET(self) -> None:
                 url = urlsplit(self.path)
                 query = {name: values[0] for name, values in parse_qs(url.query).items()}
@@ -65,7 +70,7 @@ class LangfuseServer:
                 self.answer(200, found[0]) if found else self.answer(404, {"message": "none"})
 
             def do_POST(self) -> None:
-                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                body = self.body()
                 langfuse.requests.append("POST")
                 if body["name"] in langfuse.refused:
                     self.answer(langfuse.refused[body["name"]], {"message": "invalid"})
@@ -82,35 +87,19 @@ class LangfuseServer:
                 failing = self.command in langfuse.failing
                 time.sleep(langfuse.delay if failing else 0)
                 data = langfuse.raw or json.dumps(body).encode()
-                self.send_response((langfuse.status if failing else None) or status)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                self.answer_raw((langfuse.status if failing else None) or status, data)
 
-            def log_message(self, format: str, *args: Any) -> None:
-                pass
-
-        self._server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.url = f"http://127.0.0.1:{self._server.server_port}"
-        threading.Thread(target=self._server.serve_forever, args=(0.01,), daemon=True).start()
+        super().__init__(Handler)
 
     def numbers(self, name: str = "overpotential") -> list[int]:
         return [version["version"] for version in self.prompts.get(name, [])]
-
-    def close(self) -> None:
-        self._server.shutdown()
-        self._server.server_close()
 
 
 class PromptLinkFixture(RealSdkTestCase):
     def setUp(self):
         super().setUp()
         self.langfuse = LangfuseServer()
-        self.addCleanup(self.langfuse.close)
-        env = patch.dict("os.environ", {"LANGFUSE_BASE_URL": self.langfuse.url})
-        env.start()
-        self.addCleanup(env.stop)
+        use_langfuse_server(self, self.langfuse)
 
     def restart_backend(self):
         tracing._copied_prompts.clear()

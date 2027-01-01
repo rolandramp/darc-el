@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import logging
 import os
+import random
 import threading
 import time
 from collections.abc import Callable, Generator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -43,6 +45,12 @@ _copied_prompts: set[tuple[str, int, str]] = set()
 PROMPT_TIMEOUT_S = 3
 # Seconds after which an Analysis Run sends no further such request; the next run carries on.
 PROMPT_COPY_LIMIT_S = 10
+# Seconds to wait for Langfuse in one request with scores: a Benchmark waits with it.
+SCORES_TIMEOUT_S = 3
+# Seconds after which a Benchmark sends no further such request.
+SCORES_LIMIT_S = 10
+# About 130 kB; Langfuse takes up to 1 MB in one request.
+SCORES_PER_REQUEST = 500
 # How many missing versions at the start of a history Langfuse gets a placeholder for: a history
 # can start at any number, and each placeholder takes a request.
 MAX_PLACEHOLDERS = 20
@@ -334,6 +342,84 @@ def trace_warning(name: str, reason: str, metadata: Mapping[str, Any]) -> None:
         _scope_failed()
 
 
+@dataclass(frozen=True)
+class TraceScore:
+    """The score `name` of a Trace: boolean for a bool, otherwise numeric. `timestamp` is ISO text."""
+
+    trace_id: str
+    name: str
+    value: bool | float
+    timestamp: str
+
+
+def send_scores(scores: Sequence[TraceScore]) -> None:
+    """Send the scores to Langfuse and wait until it has them. Sent again, a score replaces the one
+    before, as long as its timestamp has the same date: Langfuse compares that, the name and the id.
+
+    Not by the SDK's `create_score`: its queue tries every 15 scores three times, and a command
+    waits for all of them before it exits. Here the first failed request is the last, and none is
+    sent once SCORES_LIMIT_S is over. One warning says that scores are missing. Never raises. Does
+    nothing with tracing off."""
+    client = _langfuse_client() if tracing_enabled() and _sdk_switched_on() else None
+    if client is None:
+        return
+    failure: Exception | None = None
+    requests: list[Any] = []
+    for score in scores:
+        try:
+            requests.append(_score_request(score))
+        except Exception as error:
+            failure = error
+    try:
+        _post_scores(client, requests)
+    except Exception as error:
+        failure = error
+    if failure is not None:
+        logger.warning("Langfuse did not get all scores: %s", _reason(failure))
+
+
+def _sdk_switched_on() -> bool:
+    """False when the SDK's own switch turns tracing off: its API client doesn't look at it."""
+    return os.environ.get("LANGFUSE_TRACING_ENABLED", "").strip().lower() != "false"
+
+
+def _score_request(score: TraceScore) -> Any:
+    from langfuse.api import CreateScoreRequest
+
+    return CreateScoreRequest(
+        id=f"{score.trace_id}-{score.name}",
+        trace_id=score.trace_id,
+        name=score.name,
+        value=float(score.value),
+        data_type="BOOLEAN" if isinstance(score.value, bool) else "NUMERIC",
+        timestamp=datetime.fromisoformat(score.timestamp),
+        # Where the SDK puts the Traces. Left out, it would be sent as null.
+        environment=os.environ.get("LANGFUSE_TRACING_ENVIRONMENT") or "default",
+    )
+
+
+def _post_scores(client: Any, requests: Sequence[Any]) -> None:
+    """Send them in as many requests as needed. Raises when one fails, when the time is up, or, at
+    the end, when Langfuse rejected some of them."""
+    # In a new order every time: when the time is never enough for all, sending them again reaches
+    # others, and after some repeats all of them.
+    requests = random.sample(requests, len(requests))
+    rejected = 0
+    reasons: list[str] = []
+    deadline = time.monotonic() + SCORES_LIMIT_S
+    for start in range(0, len(requests), SCORES_PER_REQUEST):
+        if time.monotonic() > deadline:
+            raise TimeoutError(f"no time left after {SCORES_LIMIT_S} s")
+        answer = client.api.scores.create(
+            request=requests[start : start + SCORES_PER_REQUEST],
+            request_options={"timeout_in_seconds": SCORES_TIMEOUT_S, "max_retries": 0},
+        )
+        rejected += getattr(answer, "rejected", 0)
+        reasons += [error.message for error in getattr(answer, "errors", [])]
+    if rejected:
+        raise ValueError(f"{rejected} rejected: {', '.join(reasons[:1])}")
+
+
 # The name and version of a Langfuse prompt, as the SDK takes it to link calls.
 PromptLink = Mapping[str, Any]
 
@@ -402,20 +488,23 @@ class _PromptRefused(Exception):
         self.status_code = status_code
 
 
-def _warn_unlinked(names: Sequence[str], error: Exception) -> None:
+def _reason(error: Exception) -> str:
+    """Why a request to Langfuse failed, for a warning."""
     status = getattr(error, "status_code", None)
     if status is None:
-        reason = str(error) or type(error).__name__
+        return str(error) or type(error).__name__
     # Not the text of the SDK's HTTP errors: it starts with every response header.
-    elif status >= 400:
-        reason = f"HTTP {status}"
-    else:
-        reason = f"HTTP {status} with an answer that is not Langfuse's"
+    if status >= 400:
+        return f"HTTP {status}"
+    return f"HTTP {status} with an answer that is not Langfuse's"
+
+
+def _warn_unlinked(names: Sequence[str], error: Exception) -> None:
     logger.warning(
         "Langfuse's prompts could not be read or written, so calls for %s are not linked to their "
         "prompt: %s",
         ", ".join(names),
-        reason,
+        _reason(error),
     )
 
 
@@ -560,6 +649,8 @@ def _sdk_metadata(metadata: Mapping[str, Any]) -> dict[str, Any]:
     return flat
 
 
+# The SDK takes these for Traces when its client is set up, `send_scores` for each score.
+SDK_ENV_VARS = ("LANGFUSE_TRACING_ENABLED", "LANGFUSE_TRACING_ENVIRONMENT")
 LINK_ENV_VARS = ("LANGFUSE_UI_URL", "LANGFUSE_PROJECT_ID")
 
 
@@ -588,13 +679,13 @@ def _project_url(kind: str, item_id: str) -> str | None:
 
 
 def load_tracing_env(dotenv_path: Path) -> None:
-    """Take the three LANGFUSE_* tracing variables and the two link variables from a .env file,
-    for the CLIs, which don't load .env as the server does. Any other variable in it, and any
+    """Take the three LANGFUSE_* tracing variables, the two link variables and the SDK's own
+    switches from a .env file, for the CLIs, which don't load .env as the server does. Any other variable in it, and any
     of these already set (even empty), is left alone."""
     from dotenv import dotenv_values
 
     values = dotenv_values(dotenv_path) if dotenv_path.is_file() else {}
-    for name in (*ENV_VARS, *LINK_ENV_VARS):
+    for name in (*ENV_VARS, *LINK_ENV_VARS, *SDK_ENV_VARS):
         value = values.get(name)
         if value is not None and name not in os.environ:
             os.environ[name] = value

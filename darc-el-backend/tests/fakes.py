@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import uuid
 from collections.abc import Callable, Generator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -16,6 +18,7 @@ import httpx2
 import openai
 from ground_truth import InMemoryGroundTruthStore
 from indexing import ChunkSet, ChunkVersion, ChunkVersions
+from infra.tracing import TraceScore
 
 # Model Parameters for tests, as a registry entry would give them.
 CHAT_PARAMETERS: dict[str, Any] = {
@@ -380,15 +383,16 @@ class RecordedScope:
 
 
 class RecordingTraces:
-    """Stands in for `infra.tracing.trace_scope`, `trace_step` and `trace_warning`: records each
-    scope it is given and, when told a client, the calls that client got while the scope was open.
+    """Stands in for `infra.tracing.trace_scope`, `trace_step`, `trace_warning` and `send_scores`:
+    records each scope it is given and, when told a client, the calls that client got while the scope was open.
     Each scope yields a new Trace id, kept on its RecordedScope with the output or the error of its block. `events`
-    holds every event and `steps` every step, whatever scope was open."""
+    holds every event, `steps` every step and `scores` every score, whatever scope was open."""
 
     def __init__(self, client: Any | None = None) -> None:
         self.scopes: list[RecordedScope] = []
         self.events: list[RecordedEvent] = []
         self.steps: list[RecordedStep] = []
+        self.scores: list[TraceScore] = []
         self._client = client
 
     @contextmanager
@@ -440,6 +444,9 @@ class RecordingTraces:
     def warning(self, name: str, reason: str, metadata: dict[str, Any]) -> None:
         self.events.append(RecordedEvent(name, reason, dict(metadata)))
 
+    def send_scores(self, scores: Sequence[TraceScore]) -> None:
+        self.scores.extend(scores)
+
     def _calls(self) -> list[Any]:
         if self._client is None:
             return []
@@ -458,6 +465,7 @@ def recording_traces(test: Any, client: Any | None = None) -> RecordingTraces:
         patch.object(tracing, "trace_scope", traces),
         patch.object(tracing, "trace_step", traces.step),
         patch.object(tracing, "trace_warning", traces.warning),
+        patch.object(tracing, "send_scores", traces.send_scores),
         patch.object(tracing, "calls_are_traced", lambda: True),
         # Would ask a Langfuse server; tests/test_prompt_links.py has one.
         patch.object(tracing, "link_prompts", lambda prompts: {}),
@@ -465,6 +473,56 @@ def recording_traces(test: Any, client: Any | None = None) -> RecordingTraces:
         patcher.start()
         test.addCleanup(patcher.stop)
     return traces
+
+
+class JsonRequestHandler(BaseHTTPRequestHandler):
+    """Base of a LocalServer's handlers: JSON in, JSON out, and nothing logged."""
+
+    def body(self) -> Any:
+        return json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+
+    def answer(self, status: int, body: Any) -> None:
+        self.answer_raw(status, json.dumps(body).encode())
+
+    def answer_raw(self, status: int, data: bytes) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+class _QuietServer(ThreadingHTTPServer):
+    """Prints nothing when a client has hung up, as one that timed out has: it would land in the
+    output of whatever test runs by then."""
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        if not isinstance(sys.exception(), ConnectionError):
+            super().handle_error(request, client_address)
+
+
+class LocalServer:
+    """An HTTP server on this machine, at `url`, answering with `handler` until it is closed."""
+
+    def __init__(self, handler: type[JsonRequestHandler]) -> None:
+        self._server = _QuietServer(("127.0.0.1", 0), handler)
+        self.url = f"http://127.0.0.1:{self._server.server_port}"
+        threading.Thread(target=self._server.serve_forever, args=(0.01,), daemon=True).start()
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def use_langfuse_server(test: Any, server: LocalServer) -> None:
+    """For the rest of `test`, LANGFUSE_BASE_URL is this server, which is closed at the end."""
+    test.addCleanup(server.close)
+    env = patch.dict("os.environ", {"LANGFUSE_BASE_URL": server.url})
+    env.start()
+    test.addCleanup(env.stop)
 
 
 class InMemoryPromptSetRepository:

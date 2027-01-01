@@ -461,6 +461,15 @@ class TracingEnvFromDotenvTest(unittest.TestCase):
             self.assertNotIn("LANGFUSE_SALT", os.environ)
             self.assertNotIn("NEO4J_URI", os.environ)
 
+    def test_the_sdks_own_switches_are_taken(self):
+        # Otherwise the scores, sent after the rest of .env is loaded, differ from the Traces.
+        with self.dotenv.open("a", encoding="utf-8") as file:
+            file.write("LANGFUSE_TRACING_ENVIRONMENT=tuning\nLANGFUSE_TRACING_ENABLED=false\n")
+        with without_langfuse_env():
+            tracing.load_tracing_env(self.dotenv)
+            self.assertEqual(os.environ.get("LANGFUSE_TRACING_ENVIRONMENT"), "tuning")
+            self.assertEqual(os.environ.get("LANGFUSE_TRACING_ENABLED"), "false")
+
     def test_a_variable_already_set_wins_even_when_empty(self):
         with without_langfuse_env(), patch.dict(os.environ, {"LANGFUSE_PUBLIC_KEY": ""}):
             tracing.load_tracing_env(self.dotenv)
