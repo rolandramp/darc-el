@@ -1,4 +1,4 @@
-"""The Ground Truth: what people recorded by hand about each Document (GLOSSARY.md).
+"""The Ground Truth: what people recorded by hand about each Document.
 
 It knows nothing about where it came from. Consumers ask `GroundTruth`; how it keeps the
 Documents is its own business.

@@ -1,4 +1,4 @@
-"""Ground Truth: the hand-made expected values (GLOSSARY.md).
+"""Ground Truth: the hand-made expected values.
 
 The expected values per Document and Property (`models`), what the rows of a file mean
 (`workbook`), reading an `.xlsx` or `.csv` import file (`file_reader`) and writing one

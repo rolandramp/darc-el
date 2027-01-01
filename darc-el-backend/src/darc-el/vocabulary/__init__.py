@@ -1,4 +1,4 @@
-"""The shared domain enums every slice may use, and which Quantities belong to each Property. Terms follow GLOSSARY.md at the repo root.
+"""The shared domain enums every slice may use, and which Quantities belong to each Property.
 
 This package imports nothing from the project, so any slice can depend on it without
 depending on another slice.

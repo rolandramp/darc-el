@@ -1,4 +1,4 @@
-"""The models of Analysis: model answers, Property Findings and Analysis Runs (GLOSSARY.md)."""
+"""The models of Analysis: model answers, Property Findings and Analysis Runs."""
 
 from __future__ import annotations
 

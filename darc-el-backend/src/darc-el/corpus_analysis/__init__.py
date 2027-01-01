@@ -1,5 +1,4 @@
-"""Corpus Analysis: Analysis Runs over the whole Corpus, described rather than scored
-(GLOSSARY.md).
+"""Corpus Analysis: Analysis Runs over the whole Corpus, described rather than scored.
 
 Readiness per Rendition, the Corpus runs and which Documents they don't cover, choosing the
 latest Corpus runs, the Reporting Matrix and the combined Property Findings export. The

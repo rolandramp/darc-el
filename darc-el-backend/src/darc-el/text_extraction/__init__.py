@@ -1,4 +1,4 @@
-"""Text Extraction: turning a Document's PDF into a Markdown Rendition (GLOSSARY.md).
+"""Text Extraction: turning a Document's PDF into a Markdown Rendition.
 
 The pypdf and OCR Text Extraction Methods, PDF page reading, writing Markdown Renditions where
 the Corpus says they live, and the Text Extraction Outcomes. `start(request)` is its Background

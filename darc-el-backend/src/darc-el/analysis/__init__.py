@@ -1,4 +1,4 @@
-"""Analysis: finding Properties in Documents with the chat model (GLOSSARY.md).
+"""Analysis: finding Properties in Documents with the chat model.
 
 The Prompt Sets (loading, editing with version conflicts, their few-shot DOIs, and their
 version history: the `PromptSetRepository` and its Neo4j implementation), asking the chat

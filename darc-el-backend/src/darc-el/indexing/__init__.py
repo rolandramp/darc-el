@@ -1,4 +1,4 @@
-"""Indexing: cutting Markdown Renditions into Chunks and embedding them (GLOSSARY.md).
+"""Indexing: cutting Markdown Renditions into Chunks and embedding them.
 
 Chunk cutting, the embedding model, the indexer, and the chunk store (its interface, its Neo4j
 implementation and its in-memory implementation). The chunk store is also the Corpus's
