@@ -26,6 +26,7 @@ from infra import tracing
 from opentelemetry import trace
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from opentelemetry.sdk.trace.sampling import TraceIdRatioBased
 from vocabulary import AnalysisMethod, Property
 
 from tests.fakes import config_prompt_sets
@@ -104,7 +105,8 @@ class FakeLangfuse:
         observation = FakeObservation(f"trace{len(self.parents)}", input)
         self.observations.append(observation)
         try:
-            yield observation
+            with TracerProvider().get_tracer("fake").start_as_current_span(name):
+                yield observation
         except BaseException as error:
             self.calls.append(f"close {name} after {type(error).__name__}")
             raise
@@ -795,6 +797,26 @@ class RealSdkTraceTest(RealSdkTestCase):
         )
         self.assertEqual(json.loads(attributes["langfuse.observation.output"]), {"reported": True})
         self.assertTrue(span.status.is_unset)
+
+    def assert_unrecorded(self):
+        with tracing.trace_scope("analysis") as opened:
+            self.assertIsNone(opened.id)  # a link to it would open nothing
+            with tracing.trace_step("retrieval", "retriever") as step:
+                self.assertIsNone(step.id)
+                step.set_output([])
+            opened.set_output({"reported": True})
+        self.assertEqual(self.exported(), ())
+
+    def test_a_trace_has_no_id_when_the_sdk_is_switched_off(self):
+        with patch.dict(os.environ, {"LANGFUSE_TRACING_ENABLED": "false"}):
+            self.assert_unrecorded()
+
+    def test_a_sampled_out_trace_has_no_id(self):
+        # The provider the SDK makes for LANGFUSE_SAMPLE_RATE=0. It ignores the rate when given one.
+        sampling = TracerProvider(sampler=TraceIdRatioBased(0))
+        client = functools.partial(langfuse.Langfuse, tracer_provider=sampling)
+        with patch.object(langfuse, "Langfuse", client):
+            self.assert_unrecorded()
 
     def test_an_error_in_the_block_marks_the_trace_with_its_message(self):
         with self.assertRaises(ValueError), tracing.trace_scope("analysis"):

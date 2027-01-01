@@ -396,7 +396,8 @@ running, the backend logs one warning and works as usual; traces are dropped. Th
 `make langfuse-down` stops it and keeps its data volumes.
 
 The Analysis page links each traced Analysis Run to its Langfuse Session and each Property
-Finding to the Trace that produced it (a reused Finding to its original Trace). The backend
+Finding to the Trace that produced it (a reused Finding to its original Trace). A Prompt Trial's
+result links to its Trace, on the Prompt Set page and in the CLI. The backend
 builds the links from two variables, and shows none unless both are set: `LANGFUSE_UI_URL`, a
 Langfuse URL a browser can open (compose defaults it to `http://localhost:3000`; outside compose
 it falls back to `LANGFUSE_BASE_URL`), and `LANGFUSE_PROJECT_ID` (compose sets it from

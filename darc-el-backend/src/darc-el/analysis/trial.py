@@ -11,8 +11,9 @@ from collections.abc import Callable
 from corpus import RenditionStore
 from ground_truth import ExpectedFinding, GroundTruth
 from indexing import CHUNKING_FIELD, RetrievedChunk
+from infra import tracing
 from infra.doi import normalize_doi
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 from vocabulary import AnalysisMethod, Property, Rendition
 
 from .asker import PropertyAsker
@@ -69,6 +70,15 @@ class PromptTrialResult(BaseModel):
     )
     back_matter_from: int | None = None
     duration_s: float
+    trace_id: str | None = Field(
+        default=None, description="The Langfuse Trace of this trial; None when untraced."
+    )
+
+    @computed_field
+    @property
+    def langfuse_trace_url(self) -> str | None:
+        """The page of that Trace: None unless the trial was traced and the links are configured."""
+        return tracing.trace_url(self.trace_id)
 
 
 class PromptTrialService:
@@ -142,6 +152,7 @@ class PromptTrialService:
             retrieved=result.retrieved,
             back_matter_from=result.back_matter_from,
             duration_s=round(time.monotonic() - started, 2),
+            trace_id=trace.id,
         )
 
     def _expected(self, doi: str, prop: Property) -> ExpectedFinding | None:
@@ -209,4 +220,6 @@ def format_trial(result: PromptTrialResult) -> str:
         lines.append(f"EXPECTED  reported={expected.reported}")
         for quantity, numbers in expected.values.items():
             lines.append(f"  {quantity.value}: {', '.join(_number(n) for n in numbers)}")
+    if result.langfuse_trace_url:
+        lines.append(f"Trace: {result.langfuse_trace_url}")
     return "\n".join(lines)

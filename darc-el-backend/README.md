@@ -102,7 +102,9 @@ Property Analysis (see [Property Analysis](#property-analysis)):
 - `GET /prompt-sets/download.zip` and `POST /prompt-sets/upload.zip` export and import the whole
   prompt history, every version of every Property (see [Prompt Sets](#prompt-sets)).
 - `POST /analysis/trial` runs a Prompt Set Version on one Document (Prompt Trial; nothing
-  stored): the one numbered `version`, or the latest when `version` is left out.
+  stored): the one numbered `version`, or the latest when `version` is left out. The result carries
+  `trace_id`, `null` when untraced, and `langfuse_trace_url`, `null` without a link (see
+  [Langfuse links](#langfuse-links)).
 - `POST /analysis/runs`, `GET /analysis/status`, `POST /analysis/runs/cancel` run an Analysis Run in the background.
   `prompt_numbers` picks the Prompt Set Version per Property (see [Prompt Sets](#prompt-sets)).
 - `GET /analysis/runs`, `GET /analysis/runs/{id}`, `GET /analysis/runs/{id}/findings`, `GET /analysis/runs/{id}/findings.csv` read stored runs and Property Findings.
@@ -1109,7 +1111,7 @@ and `make prompts-import` run the same commands. Both print what they did per Pr
 
 1. Pick a Document and Property, and run a Prompt Trial. It prints the Finding, every
    value with its quote and page, whether each quote was verified, and the Ground Truth
-   values next to it:
+   values next to it, and ends with the link to its Langfuse Trace when there is one:
 
    ```bash
    uv run python src/analyze_cli.py trial --doi 10.1039/D3MH02090H --property stability \
@@ -1278,9 +1280,10 @@ embedding container and Neo4j. Without them, a request for it gets 400 and only
 
 ### Langfuse links
 
-The backend builds the Analysis page's Langfuse links; the UI only renders them. A run links to
-`{LANGFUSE_UI_URL}/project/{LANGFUSE_PROJECT_ID}/sessions/{run_id}` when its `traced` is true,
-and a Finding to `.../traces/{trace_id}` when it has a `trace_id`. Both need the two variables:
+The backend builds the Langfuse links of the Analysis and Prompt Set pages; the UI only renders them.
+A run links to `{LANGFUSE_UI_URL}/project/{LANGFUSE_PROJECT_ID}/sessions/{run_id}` when its `traced`
+is true, and a Finding or a Prompt Trial's result to `.../traces/{trace_id}` when it has a
+`trace_id`. All need the two variables:
 
 | Variable | Meaning |
 | --- | --- |

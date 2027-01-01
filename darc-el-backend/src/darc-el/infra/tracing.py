@@ -59,7 +59,8 @@ def calls_are_traced() -> bool:
     """True when chat calls made now would land in a Langfuse Trace: tracing is enabled, the
     Langfuse client that `trace_scope` opens Traces with is set up, and
     `openai_client(..., traced=True)` gives Langfuse's traced client. `trace_scope` opens a
-    Trace only when this is true, so a Trace id and a run recorded as traced go together.
+    Trace only when this is true, so a Trace id and a run recorded as traced go together, unless
+    the SDK's own switches keep the Trace from being recorded: then it has no id.
 
     Unlike `tracing_enabled()`, which looks only at the LANGFUSE_* variables, this sets the
     client up (once) and checks that it worked. `tracing_active()` is something else again: the
@@ -177,7 +178,7 @@ def tracing_active() -> Generator[None]:
 
 class OpenObservation:
     """What a `trace_scope` or `trace_step` block runs in: the Trace, or a step in it. `id` is the
-    Trace's id in both cases. When nothing was opened, it is None and `set_output` does nothing."""
+    Trace's id in both cases. When nothing was opened or recorded, it is None and `set_output` does nothing."""
 
     def __init__(self, observation: Any | None = None) -> None:
         self._observation = observation
@@ -243,7 +244,7 @@ def trace_scope(
                 prompt=prompt,
             )
         )
-        return OpenObservation(observation)
+        return _if_recorded(observation)
 
     with _opened(open_trace) as opened:
         yield opened
@@ -264,7 +265,7 @@ def trace_step(
         return
 
     def open_step(scope: ExitStack) -> OpenObservation:
-        return OpenObservation(
+        return _if_recorded(
             scope.enter_context(
                 client.start_as_current_observation(
                     name=name, as_type=kind, input=input, metadata=_sdk_metadata(metadata or {})
@@ -274,6 +275,14 @@ def trace_step(
 
     with _opened(open_step) as opened:
         yield opened
+
+
+def _if_recorded(observation: Any) -> OpenObservation:
+    """The observation just opened, or none when the SDK's own switches, such as
+    LANGFUSE_SAMPLE_RATE, leave it unrecorded: its id would lead nowhere."""
+    from opentelemetry import trace as otel_trace
+
+    return OpenObservation(observation if otel_trace.get_current_span().is_recording() else None)
 
 
 def _in_trace() -> bool:
@@ -559,9 +568,9 @@ def session_url(session_id: str) -> str | None:
     return _project_url("sessions", session_id)
 
 
-def trace_url(trace_id: str) -> str | None:
-    """The Langfuse page of a Trace, or None when the links aren't configured."""
-    return _project_url("traces", trace_id)
+def trace_url(trace_id: str | None) -> str | None:
+    """The Langfuse page of a Trace, or None without a Trace or when the links aren't configured."""
+    return _project_url("traces", trace_id) if trace_id else None
 
 
 def _project_url(kind: str, item_id: str) -> str | None:

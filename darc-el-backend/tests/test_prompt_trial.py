@@ -1,3 +1,5 @@
+import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -28,10 +30,13 @@ from tests.fakes import (
     config_prompt_sets,
     last_passage,
     markdown,
+    recording_traces,
 )
 from tests.paths import REPO_ROOT
 
 LLM_CONFIG_PATH = REPO_ROOT / "config" / "llm_models.yaml"
+LINKS = {"LANGFUSE_UI_URL": "http://localhost:3000", "LANGFUSE_PROJECT_ID": "darc-el"}
+NO_LINKS = {"LANGFUSE_UI_URL": "", "LANGFUSE_BASE_URL": "", "LANGFUSE_PROJECT_ID": ""}
 
 GROUND_TRUTH = parse_ground_truth_rows(
     [
@@ -86,6 +91,12 @@ class TrialFixture(unittest.TestCase):
         data["instructions"] += f"\n{marker}-INSTRUCTIONS"
         data["examples"][0]["text"] += f" {marker}-EXAMPLE"
         return self.prompt_sets.save(Property.OVERPOTENTIAL, yaml.safe_dump(data)).version
+
+    def link_variables(self, variables):
+        # Empty, not absent: the CLI takes an absent variable from the developer's .env.
+        env = patch.dict(os.environ, {**NO_LINKS, **variables})
+        env.start()
+        self.addCleanup(env.stop)
 
     def service(self):
         return PromptTrialService(
@@ -229,6 +240,32 @@ class PromptTrialRouteTest(TrialFixture):
         self.assertTrue(body["finding"]["verified"])
         self.assertEqual(body["expected"]["values"], {"overpotential_mV": [310.0, 333.0]})
 
+    def trial_link(self):
+        response = self.http.post(
+            "/analysis/trial", json={"doi": "10.1039/D3MH02090H", "property": "overpotential"}
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        return body["trace_id"], body["langfuse_trace_url"]
+
+    def test_a_traced_trial_links_to_its_trace(self):
+        self.link_variables(LINKS)
+        traces = recording_traces(self)
+        link = self.trial_link()
+        (scope,) = traces.scopes
+        url = f"http://localhost:3000/project/darc-el/traces/{scope.trace_id}"
+        self.assertEqual(link, (scope.trace_id, url))
+
+    def test_an_untraced_trial_has_no_link(self):
+        self.link_variables(LINKS)
+        self.assertEqual(self.trial_link(), (None, None))
+
+    def test_a_traced_trial_has_no_link_without_the_link_variables(self):
+        self.link_variables(NO_LINKS)
+        traces = recording_traces(self)
+        link = self.trial_link()
+        self.assertEqual(link, (traces.scopes[0].trace_id, None))
+
     def test_trial_endpoint_with_a_version(self):
         chosen = self.save_marked("CHOSEN")
         self.save_marked("LATER")
@@ -274,7 +311,7 @@ class PromptTrialRouteTest(TrialFixture):
 
 
 class AnalyzeCliTest(TrialFixture):
-    def test_trial_command(self):
+    def printed_trial(self, *options):
         with (
             cli_workspace(
                 models=FakeModels(self.client, default_model="cli-model"),
@@ -292,39 +329,48 @@ class AnalyzeCliTest(TrialFixture):
                     "overpotential",
                     "--extracted-root",
                     str(self.root),
+                    *options,
                 ]
             )
         self.assertEqual(code, 0)
-        output = "\n".join(str(call.args[0]) for call in printed.call_args_list if call.args)
+        (output,) = [c.args[0] for c in printed.call_args_list if "file" not in c.kwargs]
+        return output
+
+    def test_trial_command(self):
+        output = self.printed_trial()
         self.assertIn("cli-model", output)
         self.assertIn("overpotential_mV: 310, 333", output)
+
+    def test_a_traced_trial_prints_its_trace_link_last(self):
+        self.link_variables(LINKS)
+        traces = recording_traces(self)
+        last_line = self.printed_trial().splitlines()[-1]
+        (scope,) = traces.scopes
+        self.assertEqual(
+            last_line, f"Trace: http://localhost:3000/project/darc-el/traces/{scope.trace_id}"
+        )
+
+    def test_a_trial_without_a_link_prints_none(self):
+        self.link_variables(LINKS)
+        self.assertNotIn("Trace", self.printed_trial())  # untraced
+        self.link_variables(NO_LINKS)
+        recording_traces(self)
+        self.assertNotIn("Trace", self.printed_trial())
+
+    def test_the_json_of_a_traced_trial_has_its_trace_link(self):
+        self.link_variables(LINKS)
+        traces = recording_traces(self)
+        result = json.loads(self.printed_trial("--json"))
+        (scope,) = traces.scopes
+        self.assertEqual(
+            result["langfuse_trace_url"],
+            f"http://localhost:3000/project/darc-el/traces/{scope.trace_id}",
+        )
 
     def test_trial_command_with_a_version(self):
         chosen = self.save_marked("CHOSEN")
         self.save_marked("LATER")
-        with (
-            cli_workspace(
-                models=FakeModels(self.client, default_model="cli-model"),
-                ground_truth=GROUND_TRUTH,
-                prompt_sets=self.prompt_sets,
-            ),
-            patch("builtins.print") as printed,
-        ):
-            code = analyze_cli.main(
-                [
-                    "trial",
-                    "--doi",
-                    "10.1039/D3MH02090H",
-                    "--property",
-                    "overpotential",
-                    "--version",
-                    str(chosen.number),
-                    "--extracted-root",
-                    str(self.root),
-                ]
-            )
-        self.assertEqual(code, 0)
-        output = "\n".join(str(call.args[0]) for call in printed.call_args_list if call.args)
+        output = self.printed_trial("--version", str(chosen.number))
         self.assertIn(f"prompt {chosen.tag}", output)
 
     def test_trial_command_with_an_unknown_version(self):
