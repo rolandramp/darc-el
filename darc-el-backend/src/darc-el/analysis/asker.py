@@ -12,6 +12,7 @@ from email.utils import parsedate_to_datetime
 from enum import Enum
 from typing import Any
 
+from infra import tracing
 from infra.completion_text import extract_completion_text, extract_finish_reason
 from infra.llm import ReasoningEffort, is_answer_timeout
 from pydantic import ValidationError
@@ -159,6 +160,33 @@ class _NotGiven(Enum):
 NOT_GIVEN = _NotGiven.NOT_GIVEN
 
 
+class _TracedCalls:
+    """The calls of one `ask` as its Trace shows them: named after the Property, with the page (if
+    the text is one page) and a number that counts every call, whatever it repeats."""
+
+    def __init__(self, prop: Property, page: int | None) -> None:
+        self._name = prop.value
+        self._page = {} if page is None else {"page": page}
+        self._attempt = 0
+
+    def next_labels(self, sent_parameters: dict[str, Any]) -> dict[str, Any]:
+        """Count one more call; the extra arguments that label it in the Trace."""
+        self._attempt += 1
+        return tracing.call_labels(
+            self._name,
+            {**self._page, "attempt": self._attempt, "sent_parameters": sent_parameters},
+        )
+
+    def mark_unusable(self, reason: str, finish_reason: str | None) -> None:
+        """Say that the last call's answer could not be used. It takes an event of its own: the
+        call is closed, as a success, before its answer is read."""
+        tracing.trace_warning(
+            "unusable-answer",
+            reason,
+            {**self._page, "attempt": self._attempt, "finish_reason": finish_reason},
+        )
+
+
 class PropertyAsker:
     """Sends one Prompt Set + one text to an OpenAI-compatible chat client.
 
@@ -239,12 +267,15 @@ class PropertyAsker:
             sleep=self._sleep,
         )
 
-    def ask(self, prompt_set: PromptSet, text: str) -> PropertyAnswer:
+    def ask(self, prompt_set: PromptSet, text: str, page: int | None = None) -> PropertyAnswer:
+        """The model's answer; AskError when no call gave a usable one. `page` is where the text
+        comes from, when that is one page: only the Trace shows it."""
+        calls = _TracedCalls(prompt_set.property, page)
         messages = build_messages(prompt_set, text)
         max_tokens = self.max_tokens
         last_error = ""
         for _ in range(self.retries + 1):
-            raw, finish_reason = self._complete(prompt_set.property, messages, max_tokens)
+            raw, finish_reason = self._complete(prompt_set.property, messages, max_tokens, calls)
             if not raw.strip():
                 # Never echo an empty answer back: some providers (Mistral) reject an
                 # assistant message without content. A reasoning model that spent the
@@ -254,24 +285,29 @@ class PropertyAsker:
                     max_tokens *= LENGTH_RETRY_FACTOR
                 else:
                     last_error = "the model gave an empty answer"
-                continue
-            try:
-                return parse_answer(raw, prompt_set.property)
-            except ValueError as exc:
-                last_error = str(exc)
-                messages = [
-                    *messages,
-                    {"role": "assistant", "content": raw},
-                    {
-                        "role": "user",
-                        "content": f"That answer was not usable ({last_error}). "
-                        "Answer again with one JSON object matching the schema.",
-                    },
-                ]
+            else:
+                try:
+                    return parse_answer(raw, prompt_set.property)
+                except ValueError as exc:
+                    last_error = str(exc)
+                    messages = [
+                        *messages,
+                        {"role": "assistant", "content": raw},
+                        {
+                            "role": "user",
+                            "content": f"That answer was not usable ({last_error}). "
+                            "Answer again with one JSON object matching the schema.",
+                        },
+                    ]
+            calls.mark_unusable(last_error, finish_reason)
         raise AskError(last_error)
 
     def _complete(
-        self, prop: Property, messages: list[dict[str, str]], max_tokens: int
+        self,
+        prop: Property,
+        messages: list[dict[str, str]],
+        max_tokens: int,
+        calls: _TracedCalls,
     ) -> tuple[str, str | None]:
         from openai import Timeout  # type: ignore[import-not-found]
 
@@ -307,9 +343,13 @@ class PropertyAsker:
                     "strict": True,
                 },
             }
-        for attempt in range(TRANSIENT_RETRIES + 1):
+        # Read from the request itself, so the Trace shows what was sent and nothing else.
+        sent = {**payload, **payload.get("extra_body", {})}
+        sent_parameters = {name: sent[name] for name in RECORDED_PARAMETERS if name in sent}
+        for repeat in range(TRANSIENT_RETRIES + 1):
+            labels = calls.next_labels(sent_parameters)
             try:
-                completion = self.client.chat.completions.create(**payload)
+                completion = self.client.chat.completions.create(**payload, **labels)
                 break
             except Exception as exc:
                 # Strata answers a JSON-schema request that ran out of tokens with an error
@@ -322,8 +362,8 @@ class PropertyAsker:
                     raise AskError(
                         f"the model did not answer within {self.request_timeout:g} s"
                     ) from exc
-                if _is_transient(exc) and attempt < TRANSIENT_RETRIES:
-                    delay = _retry_after(exc) or FIRST_RETRY_DELAY_S * 2**attempt
+                if _is_transient(exc) and repeat < TRANSIENT_RETRIES:
+                    delay = _retry_after(exc) or FIRST_RETRY_DELAY_S * 2**repeat
                     self._sleep(delay)
                     continue
                 # A 400 is about this request (its text, its length), not the model being

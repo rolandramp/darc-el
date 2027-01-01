@@ -187,6 +187,7 @@ class PromptedMethod:
 
     def _ask_page(self, prompt_set: PromptSet, page: Page) -> PageOutcome:
         try:
-            return PageOutcome(page=page.number, answer=self.asker.ask(prompt_set, page.text))
+            answer = self.asker.ask(prompt_set, page.text, page=page.number)
+            return PageOutcome(page=page.number, answer=answer)
         except AskError as exc:
             return PageOutcome(page=page.number, error=str(exc))

@@ -331,6 +331,15 @@ def parameter_registry(**models):
 
 
 @dataclass
+class RecordedEvent:
+    """One `tracing.trace_warning`."""
+
+    name: str
+    reason: str
+    metadata: dict[str, Any]
+
+
+@dataclass
 class RecordedScope:
     """One scope, and what its block gets: `id` and `set_output`, as `tracing.OpenTrace`."""
 
@@ -355,12 +364,14 @@ class RecordedScope:
 
 
 class RecordingTraces:
-    """Stands in for `infra.tracing.trace_scope`: records each scope it is given and, when told a
-    client, the calls that client got while the scope was open. Each scope yields a new Trace
-    id, kept on its RecordedScope with the output or the error of its block."""
+    """Stands in for `infra.tracing.trace_scope` and `trace_warning`: records each scope it is given
+    and, when told a client, the calls that client got while the scope was open. Each scope yields
+    a new Trace id, kept on its RecordedScope with the output or the error of its block. `events`
+    holds every event, whatever scope was open."""
 
     def __init__(self, client: Any | None = None) -> None:
         self.scopes: list[RecordedScope] = []
+        self.events: list[RecordedEvent] = []
         self._client = client
 
     @contextmanager
@@ -394,6 +405,9 @@ class RecordingTraces:
         finally:
             scope.calls = self._calls()[before:]
 
+    def warning(self, name: str, reason: str, metadata: dict[str, Any]) -> None:
+        self.events.append(RecordedEvent(name, reason, dict(metadata)))
+
     def _calls(self) -> list[Any]:
         if self._client is None:
             return []
@@ -404,13 +418,17 @@ class RecordingTraces:
 
 
 def recording_traces(test: Any, client: Any | None = None) -> RecordingTraces:
-    """Patch `infra.tracing.trace_scope` with a recorder for the rest of `test`."""
+    """For the rest of `test`, calls count as traced and `infra.tracing` records to a recorder."""
     from infra import tracing
 
     traces = RecordingTraces(client)
-    patcher = patch.object(tracing, "trace_scope", traces)
-    patcher.start()
-    test.addCleanup(patcher.stop)
+    for patcher in (
+        patch.object(tracing, "trace_scope", traces),
+        patch.object(tracing, "trace_warning", traces.warning),
+        patch.object(tracing, "calls_are_traced", lambda: True),
+    ):
+        patcher.start()
+        test.addCleanup(patcher.stop)
     return traces
 
 

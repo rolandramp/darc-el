@@ -356,6 +356,9 @@ Windows it needs Docker Desktop with the WSL 2 backend and NVIDIA GPU support.
 
 Chat and OCR calls can be traced in a self-hosted Langfuse (profile `langfuse`). Each Analysis Run's Traces, one per
 Document and Property, form a Session; so do each Text Extraction's, one per Document; each Prompt Trial is its own Trace. Embeddings are not traced.
+An Analysis Run's or Prompt Trial's calls are named after the Property; their metadata holds the page (Prompted Method),
+the attempt and, in `sent_parameters`, the Model Parameters that were really sent (Langfuse itself shows OpenAI's default
+for one that wasn't). An answer that couldn't be used is followed by an `unusable-answer` event with the reason.
 
 ```bash
 make env           # once per checkout: fills in the missing secrets and keys in .env

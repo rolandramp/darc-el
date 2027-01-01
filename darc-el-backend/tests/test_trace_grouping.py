@@ -109,6 +109,22 @@ class AnalysisRunGroupingTest(RunFixture):
                     "nothing here" in last_passage(call["messages"]), scope.input["doi"] == B
                 )
 
+    def test_the_calls_of_a_trace_show_their_property_and_page(self):
+        self.service().run(BOTH)
+
+        shown = [
+            [(c["name"], c["metadata"].get("page")) for c in s.calls] for s in self.traces.scopes
+        ]
+        self.assertEqual(
+            shown,
+            [
+                [("overpotential", 1), ("overpotential", 2)],
+                [("economic_viability", 1), ("economic_viability", 2)],
+                [("overpotential", 1)],
+                [("economic_viability", 1)],
+            ],
+        )
+
     def test_the_output_of_a_trace_is_its_finding(self):
         self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
 

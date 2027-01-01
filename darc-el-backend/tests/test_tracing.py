@@ -178,6 +178,13 @@ class DisabledTracingTest(DisabledTracingTestCase):
     def test_calls_are_not_traced_and_langfuse_is_never_loaded(self):
         self.assertFalse(tracing.calls_are_traced())
 
+    def test_a_call_gets_no_labels(self):
+        self.assertEqual(tracing.call_labels("stability", {"attempt": 1}), {})
+
+    def test_a_warning_does_nothing(self):
+        with self.assertNoLogs("infra.tracing"):
+            tracing.trace_warning("unusable-answer", "not JSON", {"attempt": 1})
+
     def test_start_and_stop_do_nothing(self):
         with self.assertNoLogs("infra.tracing"):
             tracing.start_tracing()
@@ -627,6 +634,19 @@ class TraceScopeTest(EnabledTracingTestCase):
                     opened.set_output({"reported": True})
         self.assertEqual(len(logs.records), 1)
 
+    def test_a_failure_to_add_a_warning_is_logged_once_and_not_raised(self):
+        def broken(**_):
+            raise RuntimeError("cannot encode")
+
+        with (
+            patch.object(FakeLangfuse, "create_event", broken, create=True),
+            self.assertLogs("infra.tracing", "WARNING") as logs,
+            tracing.trace_scope("analysis"),
+        ):
+            for _ in range(2):
+                tracing.trace_warning("unusable-answer", "not JSON", {"attempt": 1})
+        self.assertEqual(len(logs.records), 1)
+
     def test_an_error_in_the_block_closes_the_observation_and_passes_through(self):
         with self.assertRaises(KeyError), tracing.trace_scope("analysis"):
             raise KeyError("work failed")
@@ -704,8 +724,7 @@ class RealSdkTraceTest(TracingTestCase):
 
     def exported(self):
         tracing.stop_tracing()
-        (span,) = self.exporter.get_finished_spans()
-        return span
+        return self.exporter.get_finished_spans()
 
     def test_a_trace_carries_its_attributes_input_and_output(self):
         with tracing.trace_scope(
@@ -718,7 +737,7 @@ class RealSdkTraceTest(TracingTestCase):
         ) as opened:
             opened.set_output({"reported": True})
 
-        span = self.exported()
+        (span,) = self.exported()
         attributes = span.attributes
         self.assertEqual(format(span.context.trace_id, "032x"), opened.id)
         self.assertEqual(attributes["langfuse.trace.name"], "analysis")
@@ -738,9 +757,36 @@ class RealSdkTraceTest(TracingTestCase):
         with self.assertRaises(ValueError), tracing.trace_scope("analysis"):
             raise ValueError("no usable answer")
 
-        status = self.exported().status
+        (span,) = self.exported()
+        status = span.status
         self.assertFalse(status.is_ok)
         self.assertIn("no usable answer", status.description)
+
+    def test_a_warning_is_an_event_in_the_open_trace_which_stays_unmarked(self):
+        with tracing.trace_scope("analysis") as opened:
+            tracing.trace_warning("unusable-answer", "not JSON", {"page": 4, "attempt": 1})
+
+        spans = {span.name: span for span in self.exported()}
+        self.assertEqual(set(spans), {"analysis", "unusable-answer"})
+        root, event = spans["analysis"], spans["unusable-answer"]
+        self.assertEqual(format(event.context.trace_id, "032x"), opened.id)
+        self.assertEqual(event.parent.span_id, root.context.span_id)
+        attributes = event.attributes
+        self.assertEqual(attributes["langfuse.observation.type"], "event")
+        self.assertEqual(attributes["langfuse.observation.level"], "WARNING")
+        self.assertEqual(attributes["langfuse.observation.status_message"], "not JSON")
+        self.assertEqual(json.loads(attributes["langfuse.observation.metadata.page"]), 4)
+        self.assertEqual(json.loads(attributes["langfuse.observation.metadata.attempt"]), 1)
+        self.assertTrue(root.status.is_unset)
+        self.assertNotIn("langfuse.observation.level", root.attributes)
+
+    def test_a_warning_shows_a_value_that_is_none(self):
+        with tracing.trace_scope("analysis"):
+            tracing.trace_warning("unusable-answer", "empty", {"finish_reason": None})
+
+        event = next(span for span in self.exported() if span.name == "unusable-answer")
+        shown = event.attributes.get("langfuse.observation.metadata.finish_reason")
+        self.assertEqual(shown, '"null"')
 
 
 class WiringTest(unittest.TestCase):

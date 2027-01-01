@@ -234,6 +234,27 @@ def trace_scope(
     _close_scope(scope, None)
 
 
+def call_labels(name: str, metadata: Mapping[str, Any]) -> dict[str, Any]:
+    """Extra arguments for `chat.completions.create` that name a traced call and give it `metadata`
+    (JSON data). Langfuse's client keeps them to itself. Empty when calls aren't traced: the plain
+    client refuses `name` and sends `metadata` to the Provider."""
+    return {"name": name, "metadata": dict(metadata)} if calls_are_traced() else {}
+
+
+def trace_warning(name: str, reason: str, metadata: Mapping[str, Any]) -> None:
+    """Add an event `name` of level WARNING to the Trace now open, with `reason` as its message.
+    Does nothing when calls aren't traced. A failure is logged once and never reaches the caller."""
+    client = _langfuse_client() if calls_are_traced() else None
+    if client is None:
+        return
+    try:
+        client.create_event(
+            name=name, level="WARNING", status_message=reason, metadata=_sdk_metadata(metadata)
+        )
+    except Exception:
+        _scope_failed()
+
+
 def _close_scope(scope: ExitStack, error: BaseException | None) -> None:
     try:
         if error is None:
@@ -252,7 +273,7 @@ def _scope_failed() -> None:
             return
         _scope_failure_logged = True
     logger.warning(
-        "A Langfuse Trace could not be opened, given its output or closed: it may be incomplete",
+        "A Langfuse Trace could not be opened, written to or closed: it may be incomplete",
         exc_info=True,
     )
 
