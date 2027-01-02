@@ -59,8 +59,8 @@ def start(
     """The setup step of an Analysis Run for `request`.
 
     `retrieval` is passed to the Workspace's run service (see `Workspace.methods`). The setup
-    raises ValueError when there is nothing to analyse or `prompt_numbers` names a Property
-    outside the request, PromptSetNotFound when a Property has no Prompt Set or not the chosen
+    raises ValueError when there is nothing to analyse, `prompt_numbers` names a Property
+    outside the request or the seed given to ask again with is used, PromptSetNotFound when a Property has no Prompt Set or not the chosen
     version, ServiceUnavailable when Neo4j cannot be reached, NotConfigured when the
     method is not set up, and Unavailable when the store or the model cannot be set up otherwise.
     """
@@ -80,7 +80,12 @@ def start(
                 )
 
             finished = service.execute(
-                run, prompt_sets, asker, request.overwrite, on_progress, operation.cancelled
+                run,
+                prompt_sets,
+                asker,
+                request.stored_findings,
+                on_progress,
+                operation.cancelled,
             )
             return {
                 "state": finished.state,

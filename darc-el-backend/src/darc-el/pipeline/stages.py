@@ -14,15 +14,20 @@ from pathlib import Path
 from typing import Any, Literal
 
 from analysis import (
+    ASK_AGAIN_FIELD,
     KEYWORD_SEARCH_FIELD,
     PROMPT_NUMBERS_FIELD,
     AnalysisRun,
     AnalysisRunRequest,
     AnalysisRunService,
     FindingOutcome,
+    FindingRef,
     ParameterOverrides,
     PromptNumbers,
     RunScope,
+    TextChanges,
+    check_ask_again,
+    seed_in_use,
 )
 from benchmark import BenchmarkReport, BenchmarkService, NoGroundTruthInScope
 from corpus import CorpusService
@@ -30,7 +35,7 @@ from ground_truth import GroundTruth
 from indexing import CHUNKING_FIELD, IndexOutcome, RenditionIndexService
 from infra.clock import utc_now
 from infra.doi import normalize_doi
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from text_extraction import (
     ExtractionMethod,
     FigureCounts,
@@ -77,7 +82,13 @@ class PipelineRequest(ParameterOverrides):
             "in the older runs that include it."
         ),
     )
+    ask_again: bool = Field(default=False, description=ASK_AGAIN_FIELD)
     benchmark: bool = True
+
+    @model_validator(mode="after")
+    def _ask_again_possible(self) -> PipelineRequest:
+        check_ask_again(self, ask_again=self.ask_again, overwrite=self.overwrite_findings)
+        return self
 
 
 class StageReport(BaseModel):
@@ -124,6 +135,33 @@ class PipelineEvents:
         self.on_finding = on_finding
 
 
+def _run_request(
+    request: PipelineRequest,
+    method: AnalysisMethod,
+    rendition: Rendition,
+    dois: list[str],
+    scope: RunScope,
+) -> AnalysisRunRequest:
+    """One of the pipeline's Analysis Runs."""
+    return AnalysisRunRequest(
+        method=method,
+        rendition=rendition,
+        model=request.model,
+        max_tokens=request.max_tokens,
+        properties=request.properties,
+        dois=dois,
+        scope=scope,
+        overwrite=request.overwrite_findings,
+        ask_again=request.ask_again,
+        chunking=request.chunking,
+        keyword_search=request.keyword_search,
+        prompt_numbers=request.prompt_numbers,
+        # Passed on only when given, so a missing one stays no override and one
+        # given as null stays "not sent".
+        **request.nullable_overrides(),
+    )
+
+
 class Pipeline:
     """The stages, each done by the slice the Workspace hands in.
 
@@ -162,6 +200,51 @@ class Pipeline:
         for method in request.methods:
             self.analysis_runs.check(method, request.chunking)
         self.analysis_runs.chosen_versions(request.properties, request.prompt_numbers)
+
+    def with_seed(self, request: PipelineRequest, dois: list[str]) -> PipelineRequest:
+        """The request with the seed for all its Analysis Runs when they ask again. ValueError
+        when it gives one that a Finding they would or may reuse has. A method or Rendition named
+        twice counts once: its second run would find the first one's Findings."""
+        if not request.ask_again:
+            return request
+        request = request.model_copy(
+            update={
+                "methods": list(dict.fromkeys(request.methods)),
+                "renditions": list(dict.fromkeys(request.renditions)),
+            }
+        )
+        if request.seed is None:
+            return request.model_copy(update={"seed": self.analysis_runs.new_seed()})
+        if self.matching_findings(request, dois):
+            raise seed_in_use(request.seed)
+        return request
+
+    def matching_findings(self, request: PipelineRequest, dois: list[str]) -> list[FindingRef]:
+        """The stored Findings that the Analysis Runs of the request would reuse, or replace when
+        they overwrite, as far as can be told before the texts are extracted."""
+        found: list[FindingRef] = []
+        for rendition in request.renditions:
+            available = self.analysis_runs.documents_with(rendition)
+            changes = TextChanges(
+                extracted=[
+                    doi for doi in dois if request.overwrite_extraction or doi not in available
+                ],
+                reindexed=request.overwrite_index,
+            )
+            for method in request.methods:
+                planned = _run_request(request, method, rendition, dois, self.run_scope(request))
+                run, _, _ = self.analysis_runs.plan(planned, check_seed=False)
+                found += self.analysis_runs.matching_findings(run, changes)
+        return found
+
+    def affected_findings(self, request: PipelineRequest, dois: list[str]) -> list[FindingRef]:
+        """The stored Findings that the request can replace when it overwrites: also those from
+        the old Chunks' text, which stays when cutting them again fails."""
+        found = self.matching_findings(request, dois)
+        if request.overwrite_index:
+            kept_chunks = request.model_copy(update={"overwrite_index": False})
+            found += self.matching_findings(kept_chunks, dois)
+        return found
 
     def run_scope(self, request: PipelineRequest) -> RunScope:
         """The scope the pipeline's Analysis Runs record."""
@@ -323,29 +406,16 @@ class Pipeline:
                     )
                     state = "partial"
                     continue
-                run_request = AnalysisRunRequest(
-                    method=method,
-                    rendition=rendition,
-                    model=request.model,
-                    max_tokens=request.max_tokens,
-                    properties=request.properties,
-                    dois=dois,
-                    scope=report.scope,
-                    overwrite=request.overwrite_findings,
-                    chunking=request.chunking,
-                    keyword_search=request.keyword_search,
-                    prompt_numbers=request.prompt_numbers,
-                    # Passed on only when given, so a missing one stays no override and one
-                    # given as null stays "not sent".
-                    **request.nullable_overrides(),
-                )
-                run, prompt_sets, asker = self.analysis_runs.plan(run_request)
+                run_request = _run_request(request, method, rendition, dois, report.scope)
+                # `with_seed` checked the seed. A Document whose text turned out to be one that
+                # has Findings with it after all then loses only its own Findings.
+                run, prompt_sets, asker = self.analysis_runs.plan(run_request, check_seed=False)
                 events.on_run_start(run)
                 run = self.analysis_runs.execute(
                     run,
                     prompt_sets,
                     asker,
-                    overwrite=request.overwrite_findings,
+                    stored_findings=run_request.stored_findings,
                     on_progress=events.on_finding,
                     should_stop=should_stop,
                 )

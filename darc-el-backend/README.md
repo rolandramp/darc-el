@@ -117,6 +117,8 @@ Property Analysis (see [Property Analysis](#property-analysis)):
 - `POST /benchmark` scores runs against the Ground Truth.
 - `POST /ground-truth/import` imports a Ground Truth file and `GET /ground-truth/file?format=csv|xlsx` downloads all of it as one; `GET /ground-truth` and `GET /ground-truth/{doi}` list the Ground Truth and read one Document's rows; `DELETE /ground-truth` and `DELETE /ground-truth/{doi}` delete all of it or one Document's (see [Managing the Ground Truth](#inputs)).
 - `POST /pipeline`, `GET /pipeline/status`, `POST /pipeline/cancel` run everything from PDFs to the Benchmark.
+  `POST /pipeline/affected-runs` takes the same body, starts nothing and names the older runs whose Findings
+  `overwrite_findings` would replace.
 
 ## Model Registry
 
@@ -191,7 +193,8 @@ reported under `ocr`, next to `model`, in the operation's status and result.
 **Repeating a run.** `seed` tells repeated runs apart: runs with different seeds don't share
 Findings and are separate Benchmark groups. It is best-effort and doesn't promise identical output.
 Start at 1, because Strata reads 0 as "the engine's own default". At temperature 0 a seed has no
-effect on the answer, so repeat runs with a temperature above 0.
+effect on the answer, so repeat runs with a temperature above 0. `--ask-again` (API: `ask_again`) picks an
+unused seed for you, see [Reuse](#analysis-runs-the-benchmark-and-the-pipeline-cli).
 
 **Timeouts and retries of chat calls.** The OpenAI client's own retries are off for chat models
 (OCR and embedding clients keep them). Instead:
@@ -305,6 +308,11 @@ the Ground Truth. The PDFs and the Markdown Renditions live in files. A `Documen
 when it is first indexed or analysed, or when Ground Truth is imported for it.
 
 The server and the CLI read the Ground Truth from here (see [Managing the Ground Truth](#inputs)).
+Or can also be show in Noe4J with the Cypher command 
+
+```cypher
+CALL db.schema.visualization();
+```
 
 ```mermaid
 erDiagram
@@ -1163,6 +1171,9 @@ uv run python src/analyze_cli.py run --method retrieval --rendition ocr --keywor
 uv run python src/analyze_cli.py run --prompt-versions stability=2,overpotential=3 \
   --llm-base-url http://localhost:1235
 
+# run and pipeline can ask again and keep the stored Findings (see "Reuse" below)
+uv run python src/analyze_cli.py run --ask-again --llm-base-url http://localhost:1235
+
 # score the newest completed run of each group (see "Benchmark metrics")
 uv run python src/analyze_cli.py benchmark --latest
 
@@ -1205,11 +1216,29 @@ Options that matter:
   has no hash and adds nothing to the key, so its Findings stay reusable. The `prompted`
   method needs the Rendition for this, also to reuse a Finding. A run reuses a stored
   Finding with the same key, so an interrupted run continues where it stopped, and two runs
-  that share Findings both point to them. `--overwrite` (pipeline:
-  `--overwrite-findings`; API: `overwrite`, `overwrite_findings`) asks again and replaces the
-  Finding with the same key. **This changes the results of older runs**: every run that shares the
-  Finding shows the new answer, and so does its Benchmark. The pipeline's `--overwrite-index` and
-  `--overwrite-extraction` redo Chunks and Markdown, not Findings.
+  that share Findings both point to them.
+
+  There are three ways to treat the stored Findings:
+
+  | Choice | CLI | API | What happens |
+  | --- | --- | --- | --- |
+  | Reuse them (default) | | | Only missing Findings are asked for. |
+  | Ask again and keep them | `--ask-again` | `ask_again` | Every Finding is asked for, with a `seed` that no stored run or Finding has. Older runs and their Benchmarks stay as they are. |
+  | Ask again and replace them | `--overwrite`, pipeline: `--overwrite-findings` | `overwrite`, pipeline: `overwrite_findings` | Every Finding is asked for and takes the place of the one with the same key. **This changes the results of older runs**: every run that shares the Finding shows the new answer, and so does its Benchmark. |
+
+  - Asking again and keeping them together with replacing them is refused.
+  - With `ask_again` the pipeline gives all its runs the same `seed`. It is recorded like one given by hand, the
+    CLI prints it and the API returns it, in the pipeline's reply as `seed`. The runs are a configuration
+    of their own in the Benchmark. At `temperature` 0 their answers will mostly be the same as the old ones.
+  - The API also takes a `seed` together with `ask_again` and uses that one. If a stored Finding that the
+    run would otherwise reuse has it, the request is refused (400) before anything starts. For a Document whose text the pipeline
+    extracts first, a Finding from any of its earlier texts counts. If a Document's Chunks could not be indexed
+    again, so that its old text is used after all, only its own Findings fail. `seed: null` ("not sent") is refused (422).
+  - A Provider that rejects the `seed` fails the Findings or the run with its message. Nothing is
+    asked again without the `seed`.
+  - The CLI and the API replace Findings without a question. `POST /pipeline/affected-runs` tells beforehand
+    which older runs would change; the Analysis page uses it to ask.
+  - The pipeline's `--overwrite-index` and `--overwrite-extraction` redo Chunks and Markdown, not Findings.
 - **Output files:** `run` writes `extracted/runs/<id>.csv` (one row per value) and
   `<id>.json`. `benchmark` writes `extracted/benchmarks/benchmark_<time>.json`, `.csv`
   and `_documents.csv`. `pipeline` writes all of these to `extracted/pipeline/`. Every CSV has a
@@ -1306,7 +1335,7 @@ and how to chart them is in [the main README](../README.md#tracing-with-langfuse
 Limits:
 
 - A Finding gets scores only when `own_trace` is true. Older ones share a Trace with the other Properties of the Document, and
-  a run that reuses them gets none either: `overwrite` makes new ones. The scores of a replaced Finding stay on its old Trace,
+  a run that reuses them gets none either: `overwrite` and `ask_again` make new ones. The scores of a replaced Finding stay on its old Trace,
   so Langfuse's averages then hold both answers, while the Benchmark only sees the new one.
 - A reused Finding opens no Trace. It keeps its own, in the Session of the run that made it, so the Session of a fully
   reused run is empty.

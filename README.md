@@ -397,7 +397,7 @@ and so does a slightly different number that `value_recall` still accepts. So do
 writes as what is left ("91.3 % retention" for a loss of 8.7 %) or only in words ("no decay" for 0 %). `value_recall` is
 therefore often the higher one.
 Findings of the Prompted Method, which is shown every page, and those stored before the shown text was kept don't get
-this score; a run with "Ask again (ignore stored Findings)" makes new ones.
+this score; a run that asks again (either "Ask again" choice under Stored Findings) makes new ones.
 
 A score that can't be calculated is not sent: for a Property that wasn't assessed for the Document only
 `evidence_verified` is, and a Finding without quotes doesn't get that one. Failed and untraced Findings, those from when
@@ -419,7 +419,7 @@ To compare by score, as in Langfuse 4.107:
     Version with `version:v2`. Each bar is one whole list of tags, which Langfuse sorts by name; the labels are cut off,
     and the type Table shows more of them.
   - Rendition, Model Parameters and embedding model are not in the tags, and Langfuse can't filter scores by them or by Session. Runs that
-    differ in them share a bar, and so do a Finding and the one that replaced it with "Ask again", whose older scores stay.
+    differ in them share a bar, and so do a Finding and the one that replaced it with "Ask again and replace the old answers", whose older scores stay.
     Only the chart's period can keep them apart; otherwise use the Benchmark.
 - **Prompt Set Versions.** The Metrics page of a prompt (Prompts > `overpotential` > Metrics) shows median latency, tokens and
   the scores per version. Its speed and tokens include Prompt Trials, which have no scores.

@@ -405,7 +405,8 @@ async def upload_prompt_set(
         "Runs one Analysis Method over Documents x Properties in the background and stores the "
         "Property Findings in Neo4j. Findings already stored for the same Document, Property, "
         "method, Rendition, model, Prompt Set version and Model Parameters are reused unless "
-        "`overwrite` is true. `temperature`, `top_p`, `reasoning_effort`, `seed`, "
+        "`overwrite` (the new answers replace them) or `ask_again` (they stay, and the run gets an "
+        "unused `seed`) is true. `temperature`, `top_p`, `reasoning_effort`, `seed`, "
         "`presence_penalty` and `top_k` default to the chat model's registry values when missing; "
         'an explicit null overrides to "not sent" (the field is left out of the request, so the '
         "provider's default applies). `max_tokens` defaults to the registry value when missing or "
@@ -420,8 +421,9 @@ async def upload_prompt_set(
     response_description="The planned run.",
     responses={
         400: {
-            "description": "No Documents, invalid Prompt Set, unknown Chunk version, or a "
-            "`prompt_numbers` Property that is not in the request."
+            "description": "No Documents, invalid Prompt Set, unknown Chunk version, a "
+            "`prompt_numbers` Property that is not in the request, or `ask_again` with a `seed` "
+            "that a stored Finding the run would reuse has."
         },
         404: {"description": "A Property has no Prompt Set, or not the version asked for."},
         409: {"description": "An Analysis Run or another Background Operation is running."},
@@ -490,6 +492,7 @@ def get_analysis_run(request: Request, run_id: str) -> dict[str, Any]:
 @router.get(
     "/analysis/runs/{run_id}/findings",
     summary="Get a run's Property Findings",
+    description="`failed` names each Document x Property without a Finding, with its error.",
     responses={404: {"description": "Unknown run."}},
 )
 def get_analysis_run_findings(request: Request, run_id: str) -> dict[str, Any]:
@@ -499,6 +502,11 @@ def get_analysis_run_findings(request: Request, run_id: str) -> dict[str, Any]:
         "run": run_payload(run, with_outcomes=False),
         "findings": [finding_payload(finding) for finding in findings],
         "count": len(findings),
+        "failed": [
+            outcome.model_dump(mode="json", include={"doi", "property", "error"})
+            for outcome in run.outcomes
+            if outcome.status == "failed"
+        ],
     }
 
 

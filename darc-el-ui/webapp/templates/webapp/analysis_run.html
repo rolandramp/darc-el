@@ -1,4 +1,5 @@
 {% extends "webapp/base.html" %}
+{% load model_parameters_tags %}
 
 {% block title %}DARC-EL UI Run {{ run_id }}{% endblock %}
 
@@ -20,6 +21,7 @@
         <div class="kv-item"><span class="kv-key">Method / Rendition</span><span class="kv-value">{{ run.method }}/{{ run.rendition }}</span></div>
         <div class="kv-item"><span class="kv-key">Model</span><span class="kv-value">{{ run.model }}</span></div>
         <div class="kv-item"><span class="kv-key">Chunk version</span><span class="kv-value chunk-version">{% include "webapp/_run_chunk_version.html" %}</span></div>
+        <div class="kv-item"><span class="kv-key">Seed</span><span class="kv-value seed">{% with cells=run|parameter_cells %}{{ cells.seed }}{% endwith %}</span></div>
         <div class="kv-item"><span class="kv-key">Settings</span><span class="kv-value">{{ run.settings|default:"-" }}</span></div>
         <div class="kv-item"><span class="kv-key">Documents with figure values</span><span class="kv-value">{{ run.figure_documents|default:"none" }}</span></div>
         <div class="kv-item"><span class="kv-key">State</span><span class="kv-value">{{ run.state }} · {{ run.message|default:"" }}</span></div>
@@ -37,6 +39,27 @@
         <button class="btn btn-danger" type="submit">Delete run</button>
     </form>
 </section>
+
+{% if failed_count %}
+<section class="card spaced">
+    <div class="title-row"><span>Failed Findings ({{ failed_count }})</span></div>
+    <div class="table-wrap">
+        <table class="data-table">
+            <thead><tr><th>Document</th><th>Property</th><th>Error</th></tr></thead>
+            <tbody>
+                {% for finding in failed_shown %}
+                <tr>
+                    <td class="nowrap">{% include "webapp/_document_link.html" with doi=finding.doi %}</td>
+                    <td>{{ finding.property }}</td>
+                    <td class="wrap error">{{ finding.error }}</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% if failed_more %}<p class="note">and {{ failed_more }} more</p>{% endif %}
+</section>
+{% endif %}
 
 <section class="card spaced">
     <div class="title-row">

@@ -149,6 +149,22 @@ def _add_prompt_versions_option(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_ask_again_options(parser: argparse.ArgumentParser, overwrite: str) -> None:
+    """Asking again when a Finding is stored: replace it (the option `overwrite`) or keep it."""
+    either = parser.add_mutually_exclusive_group()
+    either.add_argument(
+        overwrite,
+        action="store_true",
+        help="Ask again even when a Finding is stored; the new answer replaces it, also in older runs",
+    )
+    either.add_argument(
+        "--ask-again",
+        action="store_true",
+        help="Ask again and keep the stored Findings: the run gets an unused seed, which makes it a "
+        "separate configuration in the Benchmark",
+    )
+
+
 def _add_neo4j_uri(parser: argparse.ArgumentParser, purpose: str, note: str = "") -> None:
     parser.add_argument(
         "--neo4j-uri",
@@ -226,11 +242,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--dois", default="", help="Comma-separated DOIs (default: every Ground Truth Document)"
     )
-    run.add_argument(
-        "--overwrite",
-        action="store_true",
-        help="Ask again even when a Finding is stored; the new answer replaces it, also in older runs",
-    )
+    _add_ask_again_options(run, "--overwrite")
     run.add_argument(
         "--out",
         default=str(REPO_ROOT / "extracted" / "runs"),
@@ -348,11 +360,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pipeline.add_argument("--overwrite-extraction", action="store_true")
     pipeline.add_argument("--overwrite-index", action="store_true")
-    pipeline.add_argument(
-        "--overwrite-findings",
-        action="store_true",
-        help="Ask again even when a Finding is stored; the new answer replaces it, also in older runs",
-    )
+    _add_ask_again_options(pipeline, "--overwrite-findings")
     pipeline.add_argument("--no-benchmark", action="store_true")
     pipeline.add_argument(
         "--out",
@@ -566,6 +574,7 @@ def cmd_run(args: argparse.Namespace, workspace) -> int:
             properties=[Property(name) for name in _split(args.properties)],
             dois=_split(args.dois) or None,
             overwrite=args.overwrite,
+            ask_again=args.ask_again,
             chunking=args.chunking,
             keyword_search=args.keyword_search,
             prompt_numbers=args.prompt_versions,
@@ -584,7 +593,8 @@ def cmd_run(args: argparse.Namespace, workspace) -> int:
         f"{len(planned['properties'])} Properties, "
         f"{planned['method']}/{planned['rendition']}, {planned['model']}"
         + (f", {planned['chunk_version']}" if planned["chunk_version"] else "")
-        + (", keyword search" if planned["keyword_search"] else ""),
+        + (", keyword search" if planned["keyword_search"] else "")
+        + (f", asking again with seed {planned['seed']}" if args.ask_again else ""),
         flush=True,
     )
     store = workspace.analysis_store()
@@ -742,6 +752,7 @@ def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
             overwrite_extraction=args.overwrite_extraction,
             overwrite_index=args.overwrite_index,
             overwrite_findings=args.overwrite_findings,
+            ask_again=args.ask_again,
             benchmark=not args.no_benchmark,
         )
         _say_without_ground_truth(workspace)
@@ -756,6 +767,8 @@ def cmd_pipeline(args: argparse.Namespace, workspace) -> int:
     def say(line: str) -> None:
         print(line, flush=True)
 
+    if args.ask_again:
+        say(f"Asking again with seed {launch.reply['seed']}.")
     try:
         launch.work(PrintingOperation(str, describe_event=describe_pipeline_event))
         out = Path(args.out)

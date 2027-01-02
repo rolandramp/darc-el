@@ -15,13 +15,15 @@ import main
 from tests.fakes import (
     CHUNK_VERSIONS,
     BrokenStorage,
+    FakeChatClient,
     FakeModels,
     InMemoryPromptSetRepository,
     cli_workspace,
     recording_traces,
 )
 from tests.paths import REPO_ROOT
-from tests.test_analysis_run_service import GROUND_TRUTH, RunFixture
+from tests.test_analysis_run_service import GROUND_TRUTH, A, RunFixture
+from tests.test_property_asker import StatusError
 from tests.test_tracing import without_langfuse_env
 
 LLM_CONFIG_PATH = REPO_ROOT / "config" / "llm_models.yaml"
@@ -91,6 +93,33 @@ class AnalysisRouteTest(RunFixture):
         self.assertTrue(csv.headers["content-type"].startswith("text/csv"))
         self.assertIn(f"findings_{run_id}.csv", csv.headers["content-disposition"])
         self.assertIn("overpotential_mV", csv.text)
+
+    def test_a_run_shows_why_the_provider_rejected_the_seed_and_never_asks_without_it(self):
+        message = "Unsupported parameter: 'seed'"
+        for status_code in (400, 422):
+            self.client = FakeChatClient(
+                lambda messages, n, code=status_code: StatusError(message, code)
+            )
+            with self.subTest(status_code), self.http:
+                body = {"properties": ["overpotential"], "ask_again": True}
+                run = self.http.post("/analysis/runs", json=body).json()["run"]
+                self.wait_until_done()
+                shown = self.http.get(f"/analysis/runs/{run['id']}/findings").json()
+                errors = [shown["run"]["message"], *(f["error"] for f in shown["failed"])]
+                self.assertTrue(any(message in error for error in errors), errors)
+                self.assertEqual({call.get("seed") for call in self.client.calls}, {run["seed"]})
+
+    def test_a_runs_findings_come_with_those_that_failed(self):
+        missing = "10.1038/s41563-019-0535-9"
+        with self.http:
+            body = {"properties": ["overpotential"], "dois": [A, missing]}
+            run_id = self.http.post("/analysis/runs", json=body).json()["run"]["id"]
+            self.wait_until_done()
+        shown = self.http.get(f"/analysis/runs/{run_id}/findings").json()
+        self.assertEqual([f["doi"] for f in shown["findings"]], [A])
+        [failed] = shown["failed"]
+        self.assertEqual((failed["doi"], failed["property"]), (missing, "overpotential"))
+        self.assertIn("no ocr Rendition", failed["error"])
 
     def test_invalid_requests(self):
         self.assertEqual(

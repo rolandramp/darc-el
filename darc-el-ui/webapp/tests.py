@@ -243,6 +243,126 @@ class AnalysisPageTest(SimpleTestCase):
         self.client.post(reverse("analysis"), {"action": "start_pipeline", **form})
         return next(body for _, path, body in self.calls if path == "/pipeline")
 
+    def started(self):
+        return [body for _, path, body in self.calls if path == "/pipeline"]
+
+    def test_stored_findings_are_reused_unless_another_choice_is_made(self):
+        self.backend(
+            {
+                ("POST", "/pipeline"): (
+                    202,
+                    {"status": "started", "pipeline_id": "p1", "dois": ["a"], "seed": 4711},
+                ),
+                ("POST", "/pipeline/affected-runs"): (200, {"run_ids": [], "count": 0}),
+            }
+        )
+        page = self.client.get(reverse("analysis")).content.decode()
+        choices = re.findall(r'<input type="radio" name="findings" value="(\w+)"( checked)?>', page)
+        self.assertEqual(choices, [("reuse", " checked"), ("ask_again", ""), ("overwrite", "")])
+
+        for form, ask_again, overwrite in (
+            ({}, False, False),
+            ({"findings": "reuse"}, False, False),
+            ({"findings": "ask_again"}, True, False),
+            ({"findings": "overwrite"}, False, True),  # with no run affected: no question
+        ):
+            with self.subTest(form):
+                response = self.client.post(
+                    reverse("analysis"), {"action": "start_pipeline", **form}
+                )
+                self.assertRedirects(response, reverse("analysis"), fetch_redirect_response=False)
+                body = self.started()[-1]
+                self.assertEqual(
+                    (body["ask_again"], body["overwrite_findings"]), (ask_again, overwrite)
+                )
+        self.assertEqual(len(self.started()), 4)
+        # The seed the backend picked is named.
+        self.assertContains(self.client.get(reverse("analysis")), "with seed 4711")
+
+    def test_asking_again_needs_a_seed_that_is_sent(self):
+        self.backend()
+        form = {"findings": "ask_again", "seed": "", "seed_not_sent": "on", "prefilled_seed": "42"}
+        self.client.post(reverse("analysis"), {"action": "start_pipeline", **form})
+        self.assertEqual(self.started(), [])
+        self.assertContains(self.client.get(reverse("analysis")), "needs a seed")
+        # Unchanged from the registry's "not sent", it is no contradiction.
+        form |= {"prefilled_seed": "", "prefilled_seed_not_sent": "on"}
+        self.client.post(reverse("analysis"), {"action": "start_pipeline", **form})
+        self.assertNotIn("seed", self.started()[0])
+
+    def test_replacing_answers_names_the_affected_runs_and_starts_once_confirmed(self):
+        affected = {"run_ids": ["run1", "run2"], "count": 2}
+        self.backend({("POST", "/pipeline/affected-runs"): (200, affected)})
+        form = {
+            "action": "start_pipeline",
+            "findings": "overwrite",
+            "scope": "custom",
+            "dois": ["10.1/a", '10.1/"b'],
+            "methods": ["prompted"],
+            "renditions": ["ocr", "pypdf"],
+            "temperature": "0.5",
+        }
+
+        page = self.client.post(reverse("analysis"), form)
+
+        self.assertContains(page, "2 older Analysis Runs")
+        self.assertContains(page, reverse("analysis_run", args=["run2"]))
+        self.assertEqual(self.started(), [])
+        question = found(
+            r'<form method="post" id="confirm-overwrite">(.*?)</form>',
+            page.content.decode(),
+            re.DOTALL,
+        ).group(1)
+        confirmed: dict[str, list[str]] = {}
+        for name, value in re.findall(r'name="([^"]+)" value="([^"]*)"', question):
+            confirmed.setdefault(name, []).append(unescape(value))
+        response = self.client.post(reverse("analysis"), confirmed)
+        self.assertRedirects(response, reverse("analysis"), fetch_redirect_response=False)
+        [body] = self.started()
+        asked = [body for _, path, body in self.calls if path == "/pipeline/affected-runs"]
+        self.assertEqual(asked, [body, body])
+        self.assertEqual(body["dois"], ["10.1/a", '10.1/"b'])
+        self.assertEqual((body["methods"], body["temperature"]), (["prompted"], 0.5))
+
+        # Other runs than were confirmed, also just as many: asked anew.
+        for run_ids in (["run1", "run2", "run3"], ["run1", "run3"]):
+            affected |= {"run_ids": run_ids, "count": len(run_ids)}
+            self.assertContains(
+                self.client.post(reverse("analysis"), confirmed),
+                f"{len(run_ids)} older Analysis Runs",
+            )
+            self.assertEqual(len(self.started()), 1)
+
+        # None left, as the confirmed ones were deleted: nothing to ask.
+        affected |= {"run_ids": [], "count": 0}
+        self.client.post(reverse("analysis"), confirmed)
+        self.assertEqual(len(self.started()), 2)
+
+    def test_replacing_answers_starts_nothing_when_the_runs_cannot_be_counted(self):
+        self.backend({("POST", "/pipeline/affected-runs"): (503, {"detail": "Neo4j down"})})
+        self.client.post(reverse("analysis"), {"action": "start_pipeline", "findings": "overwrite"})
+        self.assertEqual(self.started(), [])
+        self.assertContains(self.client.get(reverse("analysis")), "Neo4j down")
+
+    def test_the_run_page_shows_the_seed_and_why_findings_failed(self):
+        failed = [
+            {"doi": f"10.1/{i}", "property": "stability", "error": f"rejected <seed> {i}"}
+            for i in range(25)
+        ]
+        run = {**RUN, "max_tokens": 2048, "seed": 4711}
+        path = ("GET", "/analysis/runs/run1/findings")
+        self.backend({path: (200, {"run": run, "findings": [], "count": 0, "failed": failed})})
+        page = self.client.get(reverse("analysis_run", args=["run1"]))
+        self.assertContains(page, '<span class="kv-value seed">4711</span>')
+        self.assertContains(page, "Failed Findings (25)")
+        self.assertContains(page, "rejected &lt;seed&gt; 0")
+        self.assertContains(page, "rejected &lt;seed&gt;", count=20)
+        self.assertContains(page, "and 5 more")
+
+        self.backend()
+        page = self.client.get(reverse("analysis_run", args=["run1"]))
+        self.assertNotContains(page, "Failed Findings")
+
     def test_whole_corpus_scope_is_sent_with_benchmark(self):
         self.backend()
         body = self.start(scope="corpus", benchmark="on")
@@ -397,11 +517,15 @@ class AnalysisPageTest(SimpleTestCase):
         ):
             self.assertContains(response, cell, html=True)
 
-    def test_the_start_form_says_that_asking_again_replaces_findings_of_older_runs(self):
+    def test_the_start_form_says_what_asking_again_does_to_the_benchmark_and_older_runs(self):
         self.backend()
-        self.assertContains(
-            self.client.get(reverse("analysis")), "also in the older runs that include it"
-        )
+        page = self.client.get(reverse("analysis"))
+        for said in (
+            "a separate configuration in the Benchmark",
+            "At temperature 0 the answers will mostly be the same",
+            "the older runs that share these Findings change too",
+        ):
+            self.assertContains(page, said)
 
     def test_benchmark_without_selection_benchmarks_nothing(self):
         self.backend()
@@ -3299,7 +3423,7 @@ class RunsTableTest(SimpleTestCase):
         expected = {
             "runs": (
                 {"Select", "Run", "Method / Rendition"},
-                {*PARAMETER_HEADERS, "Chunk version", "Not covered"},
+                {*PARAMETER_HEADERS, "Chunk version", "Not covered"} - {"Seed"},
             ),
             "benchmark": ({"Method / Rendition", "Property"}, set(PARAMETER_HEADERS)),
         }
