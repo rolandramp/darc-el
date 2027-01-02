@@ -8,8 +8,8 @@ const PARAMETERS = [
     "Temperature", "Max tokens", "Top P", "Reasoning effort", "Seed", "Presence penalty", "Top K", "JSON schema",
 ];
 const SHOWN_AT_FIRST = [
-    "Select", "Run", "Method / Rendition", "Scope", "Model", "Prompt Set Versions", "State", "Started", "Documents",
-    "Analysed / reused / failed", "Findings CSV", "Latest",
+    "Select", "Run", "Method / Rendition", "Scope", "Model", "Prompt Set Versions", "Seed", "State", "Started",
+    "Documents", "Analysed / reused / failed", "Findings CSV", "Latest",
 ];
 const COLUMNS_KEY = "darc-el.runs.columns";
 
@@ -209,7 +209,7 @@ describe("Analysis page tables", { concurrency: true }, () => {
     });
 
     group("columns", (test) => {
-        test("hides the Model Parameters, Chunk version and Not covered at first", async (page) => {
+        test("hides the Model Parameters except Seed, Chunk version and Not covered at first", async (page) => {
             assert.deepEqual(await shownColumns(page), SHOWN_AT_FIRST);
             assert.equal(await page.run(() =>
                 Array.from(document.querySelector("#runs-form tbody tr").cells)
@@ -220,12 +220,11 @@ describe("Analysis page tables", { concurrency: true }, () => {
 
         test("flags hidden columns that differ between the runs of all pages", async (page) => {
             await page.open("/analysis?scope=ground_truth");
-            assert.equal(await menuButton(page), "Columns (3 hidden differ)");
+            assert.equal(await menuButton(page), "Columns (2 hidden differ)");
             assert.deepEqual(
                 (await offered(page)).filter(([, , differs]) => differs).map(([name]) => name),
-                ["Chunk version", "Temperature", "Seed"],
+                ["Chunk version", "Temperature"],
             );
-            await toggle(page, "Seed");
             await toggle(page, "Temperature");
             assert.equal(await menuButton(page), "Columns (1 hidden differs)");
             await toggle(page, "Chunk version");
@@ -251,7 +250,7 @@ describe("Analysis page tables", { concurrency: true }, () => {
             await page.send("Emulation.setScriptExecutionDisabled", { value: true });
             await page.open("/analysis");
             assert.equal((await shownRuns(page)).length, 60);
-            assert.equal((await shownColumns(page)).length, SHOWN_AT_FIRST.length + PARAMETERS.length + 2);
+            assert.equal((await shownColumns(page)).length, SHOWN_AT_FIRST.length + PARAMETERS.length + 1);
             assert.equal(await page.run(() => document.getElementById("runs-pager").offsetParent), null);
         });
     });
@@ -279,10 +278,10 @@ describe("Analysis page tables", { concurrency: true }, () => {
 
     group("remembered columns", (test) => {
         test("switched columns are remembered until reset", async (page) => {
-            await toggle(page, "Seed");
+            await toggle(page, "Top P");
             await toggle(page, "Scope");
             await page.open("/analysis");
-            await assertShown(page, { Seed: true, Scope: false });
+            await assertShown(page, { "Top P": true, Scope: false });
             await click(page, `${menu("runs")} button`);
             assert.deepEqual(await shownColumns(page), SHOWN_AT_FIRST);
             await page.open("/analysis");
@@ -296,28 +295,28 @@ describe("Analysis page tables", { concurrency: true }, () => {
         });
 
         test("columns switched in another tab are kept", async (page) => {
-            await page.run((key) => localStorage.setItem(key, '{"Seed": true}'), COLUMNS_KEY);
+            await page.run((key) => localStorage.setItem(key, '{"Top P": true}'), COLUMNS_KEY);
             await toggle(page, "Top K");
             await page.open("/analysis");
-            await assertShown(page, { Seed: true, "Top K": true });
+            await assertShown(page, { "Top P": true, "Top K": true });
         });
 
         test("the menu matches the columns after Back", async (page) => {
             await page.loads(() => click(page, 'a[href="?scope=ground_truth"]'));
-            await toggle(page, "Seed");
+            await toggle(page, "Top P");
             await page.loads(() => page.run(() => history.back()));
-            await assertShown(page, { Seed: true });
-            assert.equal((await offered(page)).find(([name]) => name === "Seed")[1], true);
-            await toggle(page, "Seed");
-            await assertShown(page, { Seed: false });
+            await assertShown(page, { "Top P": true });
+            assert.equal((await offered(page)).find(([name]) => name === "Top P")[1], true);
+            await toggle(page, "Top P");
+            await assertShown(page, { "Top P": false });
         });
 
         test("a page shown again from the back/forward cache picks up switched columns", async (page) => {
             await page.run((key) => {
-                localStorage.setItem(key, '{"Seed": true}');
+                localStorage.setItem(key, '{"Top P": true}');
                 dispatchEvent(new Event("pageshow"));
             }, COLUMNS_KEY);
-            await assertShown(page, { Seed: true });
+            await assertShown(page, { "Top P": true });
         });
 
         test("paging and menus work when the browser blocks storage", async (page) => {
@@ -328,9 +327,9 @@ describe("Analysis page tables", { concurrency: true }, () => {
             await page.open("/analysis");
             await next(page);
             assert.equal((await shownRuns(page))[0], "r35");
-            await toggle(page, "Seed");
+            await toggle(page, "Top P");
             await toggle(page, "Top K");
-            await assertShown(page, { Seed: true, "Top K": true });
+            await assertShown(page, { "Top P": true, "Top K": true });
         });
     });
 });

@@ -2,18 +2,32 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
+from dataclasses import dataclass
 from typing import Any
 
-from corpus import RenditionStore
+from corpus import RenditionStore, SourceText
 from indexing import ChunkSet, ChunkStore, ChunkVersion, ChunkVersions, RenditionIndexService
 from infra.errors import NotConfigured
-from vocabulary import AnalysisMethod
+from vocabulary import AnalysisMethod, Rendition
 
 from .asker import PropertyAsker
 from .prompted import PromptedMethod
 from .retrieval import DEFAULT_TOP_K, RetrievalMethod, RetrievalSettings
 
 PROMPTED_SETTINGS = "pages;back_matter_cut"
+
+
+@dataclass(frozen=True)
+class TextChanges:
+    """What is done before a run that can change the text it asks about: the Documents whose
+    Rendition is extracted, and whether existing Chunks are cut again."""
+
+    extracted: Collection[str] = ()
+    reindexed: bool = False
+
+
+NO_CHANGES = TextChanges()
 
 
 class MethodBuilder:
@@ -76,6 +90,27 @@ class MethodBuilder:
         embedder, _, version = parts
         chunk_set = ChunkSet(version=version, embedding_model=embedder.model_name)
         return RetrievalSettings(chunk_set, self.top_k, keyword_search).recorded()
+
+    def known_text(
+        self,
+        method: AnalysisMethod,
+        doi: str,
+        rendition: Rendition,
+        chunking: str | None = None,
+        changes: TextChanges = NO_CHANGES,
+    ) -> SourceText | None:
+        """The text the method would use after these changes, as its `source_text`, but found
+        without indexing anything. FileNotFoundError when there is none. None when it would be a
+        newly extracted one."""
+        parts = self._retrieval_parts(method, chunking)
+        if parts is not None and not changes.reindexed:
+            embedder, chunks, version = parts
+            chunk_set = ChunkSet(version=version, embedding_model=embedder.model_name)
+            if chunks.count(doi, rendition, chunk_set):
+                return chunks.source_text(doi, rendition, chunk_set)
+        if doi in changes.extracted:
+            return None
+        return self.renditions.read(doi, rendition).source_text
 
     def build(
         self,

@@ -2,9 +2,25 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
+from dataclasses import dataclass
 from typing import Protocol
 
+from vocabulary import AnalysisMethod, Property, Rendition
+
 from .models import AnalysisRun, StoredFinding
+
+
+@dataclass(frozen=True)
+class FindingRef:
+    """What tells whether a run would reuse or replace a stored Finding, and which runs that
+    concerns."""
+
+    key: str
+    doi: str
+    property: Property
+    text_hash: str | None
+    run_ids: frozenset[str]
 
 
 class AnalysisStore(Protocol):
@@ -25,6 +41,14 @@ class AnalysisStore(Protocol):
     def get_run(self, run_id: str) -> AnalysisRun | None: ...
 
     def run_findings(self, run_id: str) -> list[StoredFinding]: ...
+
+    def finding_refs(
+        self, dois: Collection[str], method: AnalysisMethod, rendition: Rendition
+    ) -> list[FindingRef]:
+        """The stored Findings of these Documents by this method and Rendition."""
+
+    def used_seeds(self) -> set[int]:
+        """Every `seed` that a stored run or Finding has."""
 
     def delete_run(self, run_id: str) -> int:
         """Remove the run and the Findings no other run includes; return the Findings removed.
@@ -65,6 +89,25 @@ class InMemoryAnalysisStore:
 
     def run_findings(self, run_id: str) -> list[StoredFinding]:
         return [self.findings[key] for key in self.included.get(run_id, [])]
+
+    def finding_refs(
+        self, dois: Collection[str], method: AnalysisMethod, rendition: Rendition
+    ) -> list[FindingRef]:
+        return [
+            FindingRef(
+                key=key,
+                doi=finding.doi,
+                property=finding.property,
+                text_hash=finding.text_hash,
+                run_ids=frozenset(run_id for run_id, keys in self.included.items() if key in keys),
+            )
+            for key, finding in self.findings.items()
+            if finding.doi in dois and finding.method is method and finding.rendition is rendition
+        ]
+
+    def used_seeds(self) -> set[int]:
+        records = [*self.runs.values(), *self.findings.values()]
+        return {record.seed for record in records if record.seed is not None}
 
     def delete_run(self, run_id: str) -> int:
         self.runs.pop(run_id, None)

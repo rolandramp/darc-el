@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from analysis import (
     AnalysisRunRequest,
+    FindingRef,
     InMemoryAnalysisStore,
     Neo4jAnalysisStore,
     Neo4jPromptSetRepository,
@@ -15,7 +16,7 @@ from analysis.prompt_store import reset_seeded
 from corpus import SourceText
 from indexing import Neo4jChunkStore, RenditionChunk
 from infra.neo4j import Neo4jConnection
-from vocabulary import Property, Rendition
+from vocabulary import AnalysisMethod, Property, Rendition
 
 from tests.fakes import WINDOW_SET
 from tests.paths import SEED_ZIP
@@ -91,6 +92,34 @@ class StoreContract(RunFixtureMixin):
         self.store.save_finding(run.id, finding.model_copy(update={"shown_text": shown}))
         self.assertEqual(present(self.store.get_finding(finding.key)).shown_text, shown)
         self.assertIn(shown, [f.shown_text for f in self.store.run_findings(run.id)])
+
+    def test_used_seeds_are_those_of_runs_and_findings(self):
+        request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL], dois=[A])
+        self.service().run(request)
+        self.assertEqual(self.store.used_seeds(), set())
+        run = self.service().run(request.model_copy(update={"seed": 7}))
+        self.assertEqual(self.store.used_seeds(), {7})
+        # A run without Findings, and Findings of a run that now says another seed.
+        self.store.save_run(run.model_copy(update={"id": "empty", "seed": 8}))
+        self.store.save_run(run.model_copy(update={"seed": 9}))
+        self.assertEqual(self.store.used_seeds(), {7, 8, 9})
+
+    def test_finding_refs_name_every_run_that_includes_the_finding(self):
+        request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL])
+        first, second = self.service().run(request), self.service().run(request)
+        prompted, ocr = AnalysisMethod.PROMPTED, Rendition.OCR
+
+        [ref] = self.store.finding_refs([A], prompted, ocr)
+
+        finding = next(f for f in self.store.run_findings(first.id) if f.doi == A)
+        self.assertEqual(
+            ref,
+            FindingRef(
+                finding.key, A, Property.OVERPOTENTIAL, None, frozenset({first.id, second.id})
+            ),
+        )
+        self.assertEqual(self.store.finding_refs([A], prompted, Rendition.PYPDF), [])
+        self.assertEqual(self.store.finding_refs([A], AnalysisMethod.RETRIEVAL, ocr), [])
 
     def test_deleting_an_unknown_run_removes_nothing(self):
         run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))

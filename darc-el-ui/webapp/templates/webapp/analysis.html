@@ -22,6 +22,28 @@
 <section class="card notice"><p class="error">{{ action_error }}</p></section>
 {% endif %}
 
+{% if overwrite_question %}
+<section class="card notice">
+    <div class="title-row"><span>Replace the old answers?</span></div>
+    <p class="error">
+        {{ overwrite_question.count }} older Analysis Run{{ overwrite_question.count|pluralize }}
+        share{{ overwrite_question.count|pluralize:"s," }} Findings that this pipeline can replace. The
+        new answers would then show in {{ overwrite_question.count|pluralize:"that run and its Benchmark,those runs and their Benchmarks" }},
+        and the old ones would be gone.
+    </p>
+    <p>{% for id in overwrite_question.run_ids %}<a href="{% url 'analysis_run' id %}">{{ id }}</a>{% if not forloop.last %}, {% endif %}{% endfor %}</p>
+    <form method="post" id="confirm-overwrite">
+        {% csrf_token %}
+        {% for name, value in overwrite_question.fields %}<input type="hidden" name="{{ name }}" value="{{ value }}">
+        {% endfor %}<input type="hidden" name="confirmed_runs" value="{{ overwrite_question.confirmed }}">
+        <p class="form-actions">
+            <button class="btn btn-danger" type="submit">Replace and start pipeline</button>
+            <a class="btn btn-link" href="{% url 'analysis' %}">Do not start</a>
+        </p>
+    </form>
+</section>
+{% endif %}
+
 {% include "webapp/_pipeline_status.html" %}
 
 {% if pipeline_benchmark %}
@@ -76,8 +98,15 @@
                 <label><input type="checkbox" name="benchmark" checked> Benchmark at the end (Ground Truth Documents only)</label>
                 <label><input type="checkbox" name="overwrite_extraction"> Re-extract Markdown</label>
                 <label><input type="checkbox" name="overwrite_index"> Re-index Chunks</label>
-                <label><input type="checkbox" name="overwrite_findings"> Ask again (ignore stored Findings)</label>
-                <p class="note">A changed text is asked about anyway, in new Findings; by the Retrieval Method only once its Chunks are indexed again. Asking again replaces the stored Finding with the same inputs, also in the older runs that include it.</p>
+            </fieldset>
+            <fieldset class="check-group" id="finding-choices">
+                <legend>Stored Findings</legend>
+                {% for key, label in finding_choices %}
+                <label><input type="radio" name="findings" value="{{ key }}"{% if forloop.first %} checked{% endif %}> {{ label }}</label>
+                {% endfor %}
+                <p class="note"><strong>Keep:</strong> the runs get an unused seed, or the one you enter under Model parameters; a prefilled seed that you leave as it is does not count as entered. That makes them a separate configuration in the Benchmark. At temperature 0 the answers will mostly be the same.</p>
+                <p class="note"><strong>Replace:</strong> the older runs that share these Findings change too, and so do their Benchmarks. You first see how many there are.</p>
+                <p class="note">A changed text is asked about anyway, in new Findings; by the Retrieval Method only once its Chunks are indexed again.</p>
             </fieldset>
         </div>
         <fieldset class="check-group" id="document-picker">
@@ -167,7 +196,7 @@
         <div class="table-wrap">
             <table class="data-table" data-pages="runs" data-pages-rows="runs" data-pages-filter="scope"
                    data-columns="runs" data-columns-fixed="Select,Run,Method / Rendition"
-                   data-columns-hidden="Chunk version,Temperature,Max tokens,Top P,Reasoning effort,Seed,Presence penalty,Top K,JSON schema,Not covered">
+                   data-columns-hidden="Chunk version,Temperature,Max tokens,Top P,Reasoning effort,Presence penalty,Top K,JSON schema,Not covered">
                 <thead>
                     <tr>
                         <th><span class="sr-only">Select</span></th>

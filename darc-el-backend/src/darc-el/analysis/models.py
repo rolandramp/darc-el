@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from enum import Enum
 from typing import Annotated, Any, Literal, TypeGuard
 
 from indexing import CHUNKING_FIELD
@@ -391,6 +392,36 @@ PROMPT_NUMBERS_FIELD = (
 )
 
 
+ASK_AGAIN_FIELD = (
+    "Ask the model again and keep the stored Findings: the run gets a `seed` that no stored run or "
+    "Finding has. A `seed` given as well is used instead, and refused when a stored Finding that "
+    "the run would reuse has it. Not together with overwriting Findings."
+)
+
+
+class StoredFindingsChoice(Enum):
+    """What a run does with a stored Finding that has its inputs."""
+
+    REUSE = "reuse"
+    KEEP = "keep"  # ask again with another seed, and never touch it
+    REPLACE = "replace"
+
+
+def check_ask_again(request: ParameterOverrides, *, ask_again: bool, overwrite: bool) -> None:
+    """ValueError when asking again contradicts the rest of the request."""
+    if not ask_again:
+        return
+    if overwrite:
+        raise ValueError(
+            "asking again and keeping the stored Findings cannot be combined with overwriting them"
+        )
+    if "seed" in request.model_fields_set and request.seed is None:
+        raise ValueError(
+            "asking again and keeping the stored Findings needs a seed, but the request says that "
+            "the seed is not sent"
+        )
+
+
 class AnalysisRunRequest(ParameterOverrides):
     method: AnalysisMethod = AnalysisMethod.PROMPTED
     rendition: Rendition = Rendition.OCR
@@ -416,11 +447,23 @@ class AnalysisRunRequest(ParameterOverrides):
             "that Finding, also in the older runs that include it."
         ),
     )
+    ask_again: bool = Field(default=False, description=ASK_AGAIN_FIELD)
     chunking: str | None = Field(
         default=None, description=f"{CHUNKING_FIELD} The Prompted Method ignores it."
     )
     keyword_search: bool = Field(default=False, description=KEYWORD_SEARCH_FIELD)
     prompt_numbers: PromptNumbers = Field(default_factory=dict, description=PROMPT_NUMBERS_FIELD)
+
+    @model_validator(mode="after")
+    def _ask_again_possible(self) -> AnalysisRunRequest:
+        check_ask_again(self, ask_again=self.ask_again, overwrite=self.overwrite)
+        return self
+
+    @property
+    def stored_findings(self) -> StoredFindingsChoice:
+        if self.ask_again:
+            return StoredFindingsChoice.KEEP
+        return StoredFindingsChoice.REPLACE if self.overwrite else StoredFindingsChoice.REUSE
 
 
 FindingStatus = Literal["analysed", "reused", "failed"]

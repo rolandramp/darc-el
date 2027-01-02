@@ -1,5 +1,6 @@
 import contextlib
 import io
+import shutil
 import tempfile
 import time
 import unittest
@@ -422,6 +423,117 @@ class PipelineRouteTest(PipelineFixture):
             with self.subTest(overrides=overrides):
                 response = self.http.post("/pipeline", json=overrides)
                 self.assertEqual(response.status_code, 422, response.text)
+
+    def test_ask_again_picks_a_seed_and_refuses_a_used_one_and_contradictions(self):
+        request = {"properties": ["overpotential"], "methods": ["prompted"], "ask_again": True}
+        with self.http:
+            response = self.http.post("/pipeline", json=request)
+            self.assertEqual(response.status_code, 202, response.text)
+            seed = response.json()["seed"]
+            [run_id] = self.wait_until_done()["run_ids"]
+            self.assertEqual(present(self.store.get_run(run_id)).seed, seed)
+            for path, body in (
+                ("/pipeline", request),
+                ("/analysis/runs", {"properties": ["overpotential"], "ask_again": True}),
+            ):
+                with self.subTest(path):
+                    used = self.http.post(path, json={**body, "seed": seed})
+                    self.assertEqual(used.status_code, 400, used.text)
+                    self.assertIn(f"seed {seed} ", used.json()["detail"])
+            for path, overwrite in (
+                ("/pipeline", "overwrite_findings"),
+                ("/analysis/runs", "overwrite"),
+            ):
+                with self.subTest(overwrite):
+                    both = self.http.post(path, json={"ask_again": True, overwrite: True})
+                    self.assertEqual(both.status_code, 422, both.text)
+
+    def affected(self, **request):
+        body = {"properties": ["overpotential"], "overwrite_findings": True, **request}
+        response = self.http.post("/pipeline/affected-runs", json=body)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertEqual(response.json()["count"], len(response.json()["run_ids"]))
+        return set(response.json()["run_ids"])
+
+    def pipeline_runs(self, **request):
+        """The ids of a finished pipeline's runs, by Analysis Method."""
+        request = PipelineRequest.model_validate({"properties": ["overpotential"], **request})
+        runs = [present(self.store.get_run(i)) for i in self.service().run(request).run_ids]
+        return {run.method.value: run.id for run in runs}
+
+    def test_affected_runs_are_those_whose_findings_overwriting_would_replace(self):
+        self.assertEqual(self.affected(), set())
+        first = self.pipeline_runs()
+        second = self.pipeline_runs(methods=["prompted"], dois=[B])  # reuses one of them
+        self.pipeline_runs(seed=7)
+        self.pipeline_runs(properties=["stability"])
+        calls, runs = len(self.client.calls), len(self.store.list_runs())
+
+        self.assertEqual(self.affected(), {*first.values(), *second.values()})
+        self.assertEqual(self.affected(methods=["retrieval"]), {first["retrieval"]})
+        self.assertEqual(self.affected(methods=["prompted"], dois=[A]), {first["prompted"]})
+        self.assertEqual(self.affected(temperature=0.5), set())
+        self.assertEqual((len(self.client.calls), len(self.store.list_runs())), (calls, runs))
+
+        # Findings from a Rendition that is gone: extracting it may give the same text again.
+        shutil.rmtree(self.extracted)
+        self.assertEqual(
+            self.affected(methods=["prompted"]), {first["prompted"], second["prompted"]}
+        )
+
+    def test_affected_runs_follow_the_text_each_method_will_use(self):
+        old = self.pipeline_runs()
+        with patch.dict(OCR_TEXT, {name: ["Another text."] for name in OCR_TEXT}):
+            new = self.pipeline_runs(methods=["prompted"], overwrite_extraction=True)
+        # The new text has no Retrieval Findings yet, and its Chunks are still the old ones.
+        self.assertEqual(self.affected(), {new["prompted"], old["retrieval"]})
+        # A new extraction can give any text again.
+        self.assertEqual(
+            self.affected(methods=["prompted"], overwrite_extraction=True),
+            {old["prompted"], new["prompted"]},
+        )
+        # It changes nothing for the Retrieval Method while its Chunks are not cut again.
+        with patch.dict(OCR_TEXT, {name: ["Another text."] for name in OCR_TEXT}):
+            latest = self.pipeline_runs(methods=["retrieval"], overwrite_index=True)
+        self.assertEqual(
+            self.affected(methods=["retrieval"], overwrite_extraction=True), {latest["retrieval"]}
+        )
+        # Cutting them again gives the first text, or leaves the latest one when it fails.
+        self.pipeline_runs(methods=["prompted"], overwrite_extraction=True)
+        self.assertEqual(
+            self.affected(methods=["retrieval"], overwrite_index=True),
+            {old["retrieval"], latest["retrieval"]},
+        )
+
+    def test_affected_runs_count_those_changed_when_indexing_again_fails(self):
+        """The old Chunks then stay, and so does the text that is asked about."""
+        old = self.pipeline_runs(methods=["retrieval"])
+        with patch.dict(OCR_TEXT, {name: ["Another text."] for name in OCR_TEXT}):
+            self.pipeline_runs(methods=["prompted"], overwrite_extraction=True)
+        before = [f.created_at for f in self.store.run_findings(old["retrieval"])]
+        named = self.affected(methods=["retrieval"], overwrite_index=True)
+
+        with (
+            patch.object(
+                self.embedder, "embed_documents", side_effect=ConnectionError("down"), create=True
+            ),
+            patch("analysis.runs.utc_now", lambda: "later"),
+        ):
+            self.pipeline_runs(methods=["retrieval"], overwrite_index=True, overwrite_findings=True)
+
+        after = [f.created_at for f in self.store.run_findings(old["retrieval"])]
+        self.assertNotEqual(after, before)
+        self.assertEqual(named, {old["retrieval"]})
+
+    def test_affected_runs_refuses_what_the_pipeline_would_refuse(self):
+        for body, status in (
+            ({"dois": [NO_PDF]}, 400),
+            ({"prompt_numbers": {"stability": 99}}, 404),
+            ({"temperature": 9}, 422),
+        ):
+            with self.subTest(body):
+                response = self.http.post("/pipeline/affected-runs", json=body)
+                self.assertEqual(response.status_code, status, response.text)
 
     def test_conflicts_and_bad_scope(self):
         main.app.state.operations.status("analysis")["state"] = "running"

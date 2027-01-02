@@ -23,9 +23,10 @@ from .history_zip import (
     read_history_file,
     read_seed,
 )
-from .methods import PROMPTED_SETTINGS, MethodBuilder
+from .methods import PROMPTED_SETTINGS, MethodBuilder, TextChanges
 from .models import (
     ANSWER_FORMAT,
+    ASK_AGAIN_FIELD,
     ECONOMIC_ASSESSMENTS,
     NO_ASSESSMENT,
     NOT_SENT,
@@ -48,6 +49,8 @@ from .models import (
     RunState,
     Statement,
     StoredFinding,
+    StoredFindingsChoice,
+    check_ask_again,
     finding_key,
     json_schema_display,
     parameter_display,
@@ -91,14 +94,15 @@ from .retrieval_check import (
     prompted_findings,
 )
 from .retrieval_options import KEYWORD_SEARCH_FIELD, RetrievalOption
-from .runs import FINDING_ERRORS, AnalysisRunService, RunCancelled
-from .store import AnalysisStore, InMemoryAnalysisStore
+from .runs import FINDING_ERRORS, AnalysisRunService, RunCancelled, seed_in_use
+from .store import AnalysisStore, FindingRef, InMemoryAnalysisStore
 from .trial import PromptTrialRequest, PromptTrialResult, PromptTrialService, format_trial
 from .units import normalize_unit, normalize_value
 from .value_text import ValueFinder, value_in_text
 
 __all__ = [
     "ANSWER_FORMAT",
+    "ASK_AGAIN_FIELD",
     "CSV_COLUMNS",
     "DEFAULT_TOP_K",
     "ECONOMIC_ASSESSMENTS",
@@ -124,6 +128,7 @@ __all__ = [
     "ExportRefused",
     "FewShotExample",
     "FindingOutcome",
+    "FindingRef",
     "FindingStatus",
     "HistoryZipInvalid",
     "ImportConflict",
@@ -162,10 +167,13 @@ __all__ = [
     "SaveResult",
     "Statement",
     "StoredFinding",
+    "StoredFindingsChoice",
+    "TextChanges",
     "ValueFinder",
     "answer_schema",
     "answer_to_finding",
     "build_messages",
+    "check_ask_again",
     "comparable",
     "excluded_dois",
     "export_history",
@@ -192,6 +200,7 @@ __all__ = [
     "read_seed",
     "run_payload",
     "run_to_node",
+    "seed_in_use",
     "start",
     "value_in_text",
     "versions_used",

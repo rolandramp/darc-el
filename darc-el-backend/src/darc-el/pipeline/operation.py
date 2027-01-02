@@ -51,8 +51,9 @@ def start(
 
     `retrieval` is passed to the Workspace (see `Workspace.methods`). The work fills in
     `report`, so a caller that passes one can read it afterwards. The setup raises ValueError
-    when no requested Document has a PDF, a Prompt Set is invalid, the Chunk version is unknown or
-    `prompt_numbers` names a Property outside the request, PromptSetNotFound when a chosen Prompt
+    when no requested Document has a PDF, a Prompt Set is invalid, the Chunk version is unknown,
+    `prompt_numbers` names a Property outside the request or the seed given to ask again with is
+    used, PromptSetNotFound when a chosen Prompt
     Set Version does not exist, FileNotFoundError when the PDF source folder is missing,
     NotConfigured when an Analysis Method is
     not set up, and Unavailable when a store or model cannot be set up otherwise.
@@ -64,9 +65,10 @@ def start(
             pipeline = workspace.pipeline(retrieval)
             pipeline.check(request)
             dois, missing, _ = pipeline.scope(request)
+            seeded = pipeline.with_seed(request, dois)
 
         def work(operation: OperationInterface) -> dict[str, Any]:
-            finished = pipeline.run(request, _events(operation), operation.cancelled, report)
+            finished = pipeline.run(seeded, _events(operation), operation.cancelled, report)
             return {
                 "state": finished.state,
                 "message": f"Pipeline {finished.state}.",
@@ -95,6 +97,7 @@ def start(
                 "pipeline_id": report.id,
                 "dois": dois,
                 "missing_pdfs": missing,
+                **({"seed": seeded.seed} if seeded.ask_again else {}),
             },
         )
 

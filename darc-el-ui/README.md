@@ -168,7 +168,19 @@ There is one page for every Run Scope; there is no separate Corpus page.
 - **Pipeline:** start the full pipeline (`POST /pipeline`) for a Run Scope: **Ground Truth
   Documents** (the default, scope `ground_truth`), **Whole Corpus** (`corpus`) or **Selected
   Documents** (`custom`, the ticked DOIs are sent). Choose methods, Renditions (OCR, OCR with figures, pypdf; only OCR is ticked at first), Properties,
-  chat model, Chunk version and keyword search (both shown and sent only with the Retrieval Method; keyword search is off by default), overwrite options and whether to benchmark at the end. The optional **Model
+  chat model, Chunk version and keyword search (both shown and sent only with the Retrieval Method; keyword search is off by default), whether to extract and index again, and whether to benchmark at the end. Under
+  **Stored Findings** choose one of three:
+  - **Reuse stored Findings** (the default) asks only for missing ones.
+  - **Ask again and keep the old answers** (`ask_again`) gives the pipeline's runs an unused `seed`, which the start
+    message names, or the `seed` you enter under Model parameters (one prefilled from the registry and left as it
+    is does not count). One that a stored Finding of these runs
+    already has is refused. The runs are a separate configuration in the Benchmark; at `temperature` 0 their
+    answers will mostly be the same.
+  - **Ask again and replace the old answers** (`overwrite_findings`) also changes the older runs that share these
+    Findings, and their Benchmarks. The page first asks `POST /pipeline/affected-runs` which ones, names
+    them and starts only once you confirm. With none affected it starts at once.
+
+  The optional **Model
   parameters** (`temperature`, `max_tokens`, `top_p`, `reasoning_effort`, `seed`,
   `presence_penalty`, `top_k`) are prefilled from
   the chosen chat model's registry values (`GET /llm/registry`; a little JavaScript refills
@@ -204,7 +216,7 @@ There is one page for every Run Scope; there is no separate Corpus page.
   The table is shown in pages of 25 runs (or 10, 50 or all). Ticked runs stay ticked on other
   pages and every action includes them; the counter and the Delete confirmation say how many
   those are. A **Columns** menu shows and hides columns, here and on the Benchmark table; the
-  Model Parameters are hidden at first, and here also Chunk version and Not covered. Its button
+  Model Parameters are hidden at first (here except the seed), and here also Chunk version and Not covered. Its button
   says how many hidden columns differ between the rows, over all pages. The browser remembers the
   columns and page size, and the tab its page. All of this is JavaScript in the page; without it
   every run and column is shown. The CSV downloads always hold every column.
@@ -225,7 +237,8 @@ There is one page for every Run Scope; there is no separate Corpus page.
 
   Each run has a page that lists each Property Finding with its values, material,
   conditions, evidence quote, page and whether the quote was verified, filterable by
-  Property; it can be deleted there too. A Finding's DOI opens the
+  Property, and above them the run's `seed` and its failed Findings (the first 20) with their errors, such as a
+  `seed` that the Provider rejected; it can be deleted there too. A Finding's DOI opens the
   [page of that Document](#pdf-beside-the-ground-truth) in a new tab, and the page number before an
   evidence quote (`p5`) opens its PDF at that page. Evidence without a page number has no link, and
   for a Document deleted since the run the page says "No PDF for this Document".

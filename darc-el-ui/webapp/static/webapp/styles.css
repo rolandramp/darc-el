@@ -433,6 +433,10 @@ pre {
     gap: 0.3rem;
 }
 
+#finding-choices {
+    grid-column: 1 / -1; /* its long notes would stretch the boxes beside it */
+}
+
 #document-picker {
     margin-top: 0.8rem;
 }

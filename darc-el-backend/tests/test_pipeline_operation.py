@@ -5,7 +5,9 @@ import contextlib
 import csv
 import io
 import re
+import shutil
 import unittest
+from unittest.mock import patch
 
 import pipeline
 from analysis import PromptSetNotFound
@@ -16,7 +18,17 @@ from workspace import MemoryStorage
 import analyze_cli
 from tests.fakes import FakeModels, RecordingOperation, cli_workspace
 from tests.test_analysis_run_service import save_stricter
-from tests.test_pipeline import GROUND_TRUTH, NO_PDF, PROPERTIES, A, B, PipelineFixture, workspace
+from tests.test_pipeline import (
+    GROUND_TRUTH,
+    NO_PDF,
+    OCR_TEXT,
+    PROPERTIES,
+    A,
+    B,
+    PipelineFixture,
+    workspace,
+)
+from tests.typed import present
 
 STAGES = ["extraction", "indexing", "analysis", "benchmark"]
 
@@ -144,6 +156,114 @@ class PipelineOperationTest(PipelineFixture):
             with self.subTest(numbers), self.assertRaisesRegex(error, message):
                 self.launch(prompt_numbers=numbers)
 
+    def test_ask_again_gives_every_run_one_unused_seed_and_names_it(self):
+        self.launch().work(RecordingOperation())
+        before = {r.id: self.store.run_findings(r.id) for r in self.store.list_runs()}
+
+        launch = self.launch(ask_again=True)
+        operation = RecordingOperation()
+        launch.work(operation)
+
+        runs = [present(self.store.get_run(i)) for i in operation.fields["run_ids"]]
+        self.assertEqual([r.summary()["analysed"] for r in runs], [4, 4])
+        self.assertGreaterEqual(launch.reply["seed"], 1)
+        self.assertEqual([r.seed for r in runs], [launch.reply["seed"]] * 2)
+        self.assertEqual({i: self.store.run_findings(i) for i in before}, before)
+
+    def test_ask_again_refuses_a_used_seed_before_anything_runs(self):
+        self.launch(seed=7, methods=["prompted"]).work(RecordingOperation())
+        self.assertEqual(self.launch(ask_again=True, seed=8).reply["seed"], 8)
+        self.assertEqual(
+            self.launch(ask_again=True, seed=7, methods=["retrieval"]).reply["seed"], 7
+        )
+        texts = self.extracted / "ocr" / "plain"
+        # Also when the text is still to be extracted and may be the same again.
+        for change in (lambda: None, lambda: shutil.rmtree(texts)):
+            change()
+            with self.assertRaisesRegex(ValueError, "seed 7 "):
+                self.launch(ask_again=True, seed=7)
+        self.assertEqual(len(self.store.list_runs()), 1)
+
+    def test_ask_again_replaces_nothing_that_is_stored_while_the_pipeline_runs(self):
+        other = self.launch(methods=["prompted"], seed=7)
+        operation = RecordingOperation()
+
+        def store_the_same_findings(event):
+            if event["kind"] == "run":
+                other.work(RecordingOperation())
+
+        with patch.object(operation, "announce", store_the_same_findings):
+            self.launch(methods=["prompted"], ask_again=True, seed=7).work(operation)
+
+        run = present(self.store.get_run(operation.fields["run_ids"][0]))
+        self.assertEqual(run.summary()["failed"], 4)
+
+    def test_ask_again_knows_the_text_that_stale_chunks_were_cut_from(self):
+        self.launch(methods=["retrieval"], seed=7).work(RecordingOperation())
+        new_texts = {name: ["Another text."] for name in OCR_TEXT}
+        with patch.dict(OCR_TEXT, new_texts):
+            self.launch(methods=["prompted"], overwrite_extraction=True).work(RecordingOperation())
+        indexed = present(self.embedder).documents
+
+        with self.assertRaisesRegex(ValueError, "seed 7 "):
+            self.launch(ask_again=True, methods=["retrieval"], seed=7)
+
+        self.assertEqual(present(self.embedder).documents, indexed)
+
+    def test_ask_again_may_use_the_seed_of_an_old_text_when_its_chunks_are_cut_again(self):
+        self.launch(methods=["retrieval"], seed=7).work(RecordingOperation())
+        with patch.dict(OCR_TEXT, {name: ["Another text."] for name in OCR_TEXT}):
+            self.launch(methods=["prompted"], overwrite_extraction=True).work(RecordingOperation())
+
+        operation = RecordingOperation()
+        self.launch(ask_again=True, methods=["retrieval"], seed=7, overwrite_index=True).work(
+            operation
+        )
+
+        run = present(self.store.get_run(operation.fields["run_ids"][0]))
+        self.assertEqual(run.summary()["analysed"], 4)
+
+    def test_ask_again_loses_only_the_findings_of_a_document_that_cannot_be_indexed_again(self):
+        self.launch(methods=["retrieval"], seed=7).work(RecordingOperation())
+        before = {r.id: self.store.run_findings(r.id) for r in self.store.list_runs()}
+        new_texts = {"10.1039_D3MH02090H.pdf": ["Text A."], "10.1002_adfm.202204086.pdf": ["B."]}
+        with patch.dict(OCR_TEXT, new_texts):
+            self.launch(methods=["prompted"], overwrite_extraction=True).work(RecordingOperation())
+        embed = present(self.embedder).embed_documents
+
+        def fail_for_a(texts):
+            if any("Text A." in text for text in texts):
+                raise ConnectionError("down")
+            return embed(texts)
+
+        operation = RecordingOperation()
+        with patch.object(self.embedder, "embed_documents", fail_for_a):
+            self.launch(
+                methods=["retrieval", "prompted"], ask_again=True, seed=7, overwrite_index=True
+            ).work(operation)
+
+        runs = [present(self.store.get_run(i)) for i in operation.fields["run_ids"]]
+        self.assertEqual(
+            [(r.method.value, r.summary()["analysed"], r.summary()["failed"]) for r in runs],
+            [("retrieval", 2, 2), ("prompted", 4, 0)],
+        )
+        self.assertIn("seed 7", present(runs[0].outcomes[0].error))
+        self.assertEqual({i: self.store.run_findings(i) for i in before}, before)
+
+    def test_ask_again_asks_once_for_a_method_or_rendition_named_twice(self):
+        for twice in ({"methods": ["prompted"] * 2}, {"renditions": ["ocr"] * 2}):
+            with self.subTest(twice):
+                operation = RecordingOperation()
+                result = self.launch(**{"methods": ["prompted"], **twice}, ask_again=True).work(
+                    operation
+                )
+                self.assertEqual(result["state"], "completed")
+                self.assertEqual(len(operation.fields["run_ids"]), 1)
+
+    def test_ask_again_cannot_be_combined_with_overwriting_findings(self):
+        with self.assertRaisesRegex(ValueError, "overwrit"):
+            self.launch(ask_again=True, overwrite_findings=True)
+
     def test_retrieval_without_an_embedding_model_is_refused(self):
         self.embedder = None
         with self.assertRaises(NotConfigured):
@@ -219,6 +339,18 @@ class PipelineCliOutputTest(PipelineFixture):
             for row in csv.DictReader(io.StringIO(path.read_text(encoding="utf-8")))
         ]
         self.assertEqual(used, [older.tag] * 4)
+
+    def test_ask_again_prints_the_seed_that_every_run_records(self):
+        code, output = self.run_cli("--properties", "overpotential", "--ask-again")
+
+        self.assertEqual(code, 0, output)
+        [seed] = re.findall(r"^Asking again with seed (\d+)\.$", output, re.MULTILINE)
+        used = {
+            row["seed"]
+            for path in (self.root / "out").glob("run_*.csv")
+            for row in csv.DictReader(io.StringIO(path.read_text(encoding="utf-8")))
+        }
+        self.assertEqual(used, {seed})
 
     def test_an_unknown_prompt_set_version_exits_2_before_anything_runs(self):
         stderr = io.StringIO()

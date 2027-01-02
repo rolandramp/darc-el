@@ -42,6 +42,15 @@ RENDITIONS = [("ocr", "OCR"), ("ocr_figures", "OCR with figures"), ("pypdf", "py
 # The Run Scopes the start form offers; "custom" sends the picked DOIs instead of a scope.
 SCOPES = {"ground_truth", "corpus"}
 
+# What the start form offers to do with stored Findings: value, label. The first is the default.
+FINDING_CHOICES = [
+    ("reuse", "Reuse stored Findings"),
+    ("ask_again", "Ask again and keep the old answers"),
+    ("overwrite", "Ask again and replace the old answers"),
+]
+# How many failed Findings the run page lists.
+FAILED_SHOWN = 20
+
 # The runs table's scope filter: ?scope= value -> label. "all" shows every run.
 SCOPE_FILTERS = [
     ("all", "All"),
@@ -189,6 +198,7 @@ def _context(**extra: Any) -> dict[str, Any]:
         "properties": PROPERTIES,
         "methods": METHODS,
         "renditions": RENDITIONS,
+        "finding_choices": FINDING_CHOICES,
         **extra,
     }
 
@@ -219,7 +229,8 @@ def pipeline_payload(post) -> dict[str, Any]:
 
     ValueError when Selected Documents is chosen with none ticked, since the backend would
     otherwise quietly run the Ground Truth Documents, when a changed Model Parameter is out
-    of bounds, or when a Prompt Set Version is not a number. Only Model Parameters changed from their prefilled values are sent; one changed
+    of bounds, when a Prompt Set Version is not a number, or when asking again and keeping the old
+    answers with a seed changed to "not sent". Only Model Parameters changed from their prefilled values are sent; one changed
     to "not sent" is sent as null. The Chunk version and keyword search are sent only with the
     Retrieval Method, a chosen Prompt Set Version only for a ticked Property.
     """
@@ -230,7 +241,8 @@ def pipeline_payload(post) -> dict[str, Any]:
         "properties": post.getlist("properties") or [key for key, _ in PROPERTIES],
         "overwrite_extraction": "overwrite_extraction" in post,
         "overwrite_index": "overwrite_index" in post,
-        "overwrite_findings": "overwrite_findings" in post,
+        "overwrite_findings": post.get("findings") == "overwrite",
+        "ask_again": post.get("findings") == "ask_again",
         "benchmark": "benchmark" in post,
     }
     if scope == "custom":
@@ -252,7 +264,65 @@ def pipeline_payload(post) -> dict[str, Any]:
     if numbers:
         payload["prompt_numbers"] = numbers
     payload.update(overrides(post, CHAT_OVERRIDES, CHAT_NOT_SENT))
+    if payload["ask_again"] and payload.get("seed", "") is None:
+        raise ValueError(
+            "Asking again and keeping the old answers needs a seed: untick “not sent” next to Seed."
+        )
     return payload
+
+
+def overwrite_question(post, payload: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    """(question, error) to settle before a pipeline that overwrites Findings starts.
+
+    The question names the older runs that would change, and holds the posted fields, to post them
+    again with the confirmed run ids. None when no run is affected or exactly these are
+    confirmed."""
+    affected, error = _call("POST", "/pipeline/affected-runs", timeout=60.0, json=payload)
+    if error or not affected:
+        return None, error or "The affected runs could not be counted."
+    confirmed = ",".join(affected["run_ids"])
+    if not confirmed or post.get("confirmed_runs") == confirmed:
+        return None, None
+    fields = [
+        (name, value)
+        for name in post
+        if name not in ("csrfmiddlewaretoken", "confirmed_runs")
+        for value in post.getlist(name)
+    ]
+    return {**affected, "fields": fields, "confirmed": confirmed}, None
+
+
+def start_pipeline(request, context: dict[str, Any]) -> HttpResponse | None:
+    """Start the pipeline of the posted form and redirect; None when the page should first ask
+    the question now in the context."""
+    try:
+        payload = pipeline_payload(request.POST)
+    except ValueError as exc:
+        messages.error(request, str(exc))
+        return redirect("analysis")
+    if payload["overwrite_findings"]:
+        question, error = overwrite_question(request.POST, payload)
+        if error:
+            messages.error(request, error)
+            return redirect("analysis")
+        if question:
+            context["overwrite_question"] = question
+            return None
+    result, error = _call("POST", "/pipeline", json=payload)
+    if error:
+        messages.error(request, error)
+    else:
+        missing = result.get("missing_pdfs") or []
+        seed = result.get("seed")
+        messages.success(
+            request,
+            f"Pipeline {result.get('pipeline_id')} started for "
+            f"{len(result.get('dois') or [])} Documents"
+            + ("." if seed is None else f" with seed {seed}.")
+            + (f" No PDF for: {', '.join(missing)}." if missing else ""),
+        )
+    # Redirect, so the automatic reload does not post the form again.
+    return redirect("analysis")
 
 
 def picker_rows(
@@ -400,35 +470,19 @@ def analysis_page(request):
     if request.method == "POST":
         action = str(request.POST.get("action", "")).strip()
         if action == "start_pipeline":
-            try:
-                payload = pipeline_payload(request.POST)
-            except ValueError as exc:
-                messages.error(request, str(exc))
-                return redirect("analysis")
-            result, error = _call("POST", "/pipeline", json=payload)
-            if error:
-                messages.error(request, error)
-            else:
-                missing = result.get("missing_pdfs") or []
-                messages.success(
-                    request,
-                    f"Pipeline {result.get('pipeline_id')} started for "
-                    f"{len(result.get('dois') or [])} Documents."
-                    + (f" No PDF for: {', '.join(missing)}." if missing else ""),
-                )
-            # Redirect, so the automatic reload does not post the form again.
-            return redirect("analysis")
-        if action == "cancel_pipeline":
+            if response := start_pipeline(request, context):
+                return response
+        elif action == "cancel_pipeline":
             _, error = _call("POST", "/pipeline/cancel")
             if error:
                 messages.error(request, error)
             else:
                 messages.success(request, "Cancelling: the pipeline stops after the current step.")
             return redirect("analysis")
-        if action == "delete_runs":
+        elif action == "delete_runs":
             delete_runs(request, request.POST.getlist("run_ids"))
             return redirect("analysis")
-        if action == "benchmark":
+        elif action == "benchmark":
             context.update(benchmark_context(_ticked(request.POST.getlist("run_ids"))))
         else:
             context["action_error"] = f"Unknown action {action!r}."
@@ -490,6 +544,10 @@ def analysis_run_page(request, run_id: str):
             findings = [f for f in findings if f["property"] == property_filter]
         context["property_filter"] = property_filter
         context["findings"] = sorted(findings, key=lambda f: (f["doi"], f["property"]))
+        failed = data.get("failed") or []
+        context["failed_count"] = len(failed)
+        context["failed_shown"] = failed[:FAILED_SHOWN]
+        context["failed_more"] = len(failed[FAILED_SHOWN:])
         # Each Finding links to the Trace that produced it, a reused one to an earlier run's.
         context["show_traces"] = any(f.get("langfuse_trace_url") for f in context["findings"])
     return render(request, "webapp/analysis_run.html", context)

@@ -10,11 +10,14 @@ Documents are keyed by DOI.
 from __future__ import annotations
 
 import json
+from collections.abc import Collection
 from typing import Any
 
 from infra.neo4j import Neo4jStore, lock_document
+from vocabulary import AnalysisMethod, Property, Rendition
 
 from .models import RECORDED_PARAMETERS, AnalysisRun, StoredFinding
+from .store import FindingRef
 
 # PropertyFinding fields stored as plain node properties; the rest go in as JSON.
 _FINDING_SCALARS = (
@@ -225,6 +228,49 @@ class Neo4jAnalysisStore(Neo4jStore):
                 ]
             )
         return [node_to_finding(row) for row in rows]
+
+    def finding_refs(
+        self, dois: Collection[str], method: AnalysisMethod, rendition: Rendition
+    ) -> list[FindingRef]:
+        with self._session() as session:
+            return session.execute_read(
+                lambda tx: [
+                    FindingRef(
+                        key=record["key"],
+                        doi=record["doi"],
+                        property=Property(record["property"]),
+                        text_hash=record["text_hash"],
+                        run_ids=frozenset(record["run_ids"]),
+                    )
+                    for record in tx.run(
+                        """
+                        MATCH (d:Document)-[:HAS_FINDING]->(f:PropertyFinding)
+                        WHERE d.doi IN $dois AND f.method = $method AND f.rendition = $rendition
+                        OPTIONAL MATCH (r:AnalysisRun)-[:INCLUDES]->(f)
+                        RETURN f.key AS key, f.doi AS doi, f.property AS property,
+                               f.text_hash AS text_hash, collect(r.id) AS run_ids
+                        """,
+                        dois=list(dois),
+                        method=method.value,
+                        rendition=rendition.value,
+                    )
+                ]
+            )
+
+    def used_seeds(self) -> set[int]:
+        with self._session() as session:
+            return session.execute_read(
+                lambda tx: {
+                    record["seed"]
+                    for record in tx.run(
+                        """
+                        MATCH (r:AnalysisRun) WHERE r.seed IS NOT NULL RETURN r.seed AS seed
+                        UNION
+                        MATCH (f:PropertyFinding) WHERE f.seed IS NOT NULL RETURN f.seed AS seed
+                        """
+                    )
+                }
+            )
 
     def delete_run(self, run_id: str) -> int:
         """As AnalysisStore.delete_run, and also drops the Documents the removed Findings leave

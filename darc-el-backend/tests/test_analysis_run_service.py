@@ -16,6 +16,7 @@ from analysis import (
     PromptSetNotFound,
     PromptSetRepository,
     PropertyAsker,
+    StoredFindingsChoice,
     finding_key,
     finding_to_node,
     findings_to_csv,
@@ -266,6 +267,82 @@ class AnalysisRunServiceTest(RunFixture):
         run = self.service().run(request.model_copy(update={"overwrite": True}))
         self.assertEqual(run.summary()["analysed"], 2)
         self.assertGreater(len(self.client.calls), calls)
+
+    def test_ask_again_asks_for_everything_with_a_new_seed_and_changes_no_stored_finding(self):
+        old = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+        before = self.store.run_findings(old.id)
+        self.client = FakeChatClient(lambda messages, n: {"reported": False, "values": []})
+        again = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL], ask_again=True)
+
+        runs = [self.service().run(again) for _ in range(3)]
+
+        for run in runs:
+            self.assertEqual(run.summary(), {"total": 2, "analysed": 2, "reused": 0, "failed": 0})
+            self.assertGreaterEqual(present(run.seed), 1)
+            self.assertEqual({f.seed for f in self.store.run_findings(run.id)}, {run.seed})
+        self.assertEqual(len({run.seed for run in runs}), 3)
+        self.assertEqual({call["seed"] for call in self.client.calls}, {run.seed for run in runs})
+        self.assertEqual(self.store.run_findings(old.id), before)
+
+    def test_ask_again_never_picks_a_seed_that_a_stored_run_has(self):
+        # Also one of a run whose Findings all failed, which leaves no Finding with its seed.
+        self.client = FakeChatClient(lambda messages, n: "not json")
+        request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL], dois=[A], ask_again=True)
+        with patch("analysis.runs.SEEDS", range(1, 4)):
+            seeds = {self.service().run(request).seed for _ in range(3)}
+            self.assertEqual(seeds, {1, 2, 3})
+            with self.assertRaisesRegex(ValueError, "no unused seed"):
+                self.service().plan(request)
+
+    def test_ask_again_uses_a_seed_given_by_hand_unless_a_finding_it_would_reuse_has_it(self):
+        def request(seed, prop=Property.OVERPOTENTIAL, ask_again=True):
+            return AnalysisRunRequest(properties=[prop], seed=seed, ask_again=ask_again)
+
+        self.assertEqual(self.service().run(request(7)).seed, 7)
+        calls = len(self.client.calls)
+        with self.assertRaisesRegex(ValueError, "seed 7 "):
+            self.service().run(request(7))
+        self.assertEqual(len(self.client.calls), calls)
+        self.assertEqual(len(self.store.list_runs()), 1)
+
+        # The same seed is free for another Property and for a changed text.
+        self.assertEqual(
+            self.service().run(request(7, Property.STABILITY)).summary()["analysed"], 2
+        )
+        self.write("10.1039_D3MH02090H", "nothing now", "text_version: 2")
+        self.write("10.1002_adfm.202204086", "nor here", "text_version: 2")
+        self.assertEqual(self.service().run(request(7)).summary()["analysed"], 2)
+        # Without ask_again, a used seed still means reuse.
+        self.assertEqual(self.service().run(request(7, ask_again=False)).summary()["reused"], 2)
+
+    def test_ask_again_may_use_the_seed_of_a_finding_whose_text_is_gone(self):
+        request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL], dois=[A, B], seed=7)
+        self.service().run(request.model_copy(update={"dois": [A]}))
+        (self.root / "extracted" / "ocr" / "plain" / "10.1039_D3MH02090H.md").unlink()
+        run = self.service().run(request.model_copy(update={"ask_again": True}))
+        self.assertEqual([o.status for o in run.outcomes], ["failed", "analysed"])
+
+    def test_ask_again_fails_a_finding_rather_than_touch_one_stored_since_the_run_was_planned(self):
+        request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL], dois=[A], seed=7)
+        planned = self.service().plan(request.model_copy(update={"ask_again": True}))
+        other = self.service().run(request)
+        before = self.store.run_findings(other.id)
+
+        run = self.service().execute(*planned, StoredFindingsChoice.KEEP)
+
+        self.assertEqual([o.status for o in run.outcomes], ["failed"])
+        self.assertIn("seed 7", present(run.outcomes[0].error))
+        self.assertEqual(self.store.run_findings(other.id), before)
+        self.assertEqual(self.store.run_findings(run.id), [])
+
+    def test_ask_again_contradicts_overwriting_and_a_seed_that_is_not_sent(self):
+        contradictions: list[tuple[dict[str, Any], str]] = [
+            ({"overwrite": True}, "overwrit"),
+            ({"seed": None}, "not sent"),
+        ]
+        for contradiction, message in contradictions:
+            with self.subTest(contradiction), self.assertRaisesRegex(ValueError, message):
+                AnalysisRunRequest(ask_again=True, **contradiction)
 
     def test_changed_prompt_set_only_recomputes_its_property(self):
         request = AnalysisRunRequest(properties=[Property.OVERPOTENTIAL, Property.STABILITY])

@@ -100,6 +100,12 @@ class AnalysisRunOperationTest(RunFixture):
         self.assertEqual(again["summary"]["reused"], 2)
         self.assertEqual(overwritten["summary"]["analysed"], 2)
 
+    def test_ask_again_never_reuses_nor_replaces_a_stored_finding(self):
+        launch = self.launch(properties=["overpotential"], ask_again=True, seed=7)
+        self.launch(properties=["overpotential"], seed=7).work(RecordingOperation())
+        # Stored since the run was planned.
+        self.assertEqual(launch.work(RecordingOperation())["summary"]["failed"], 2)
+
     def test_cancelling_stops_after_the_finding_being_worked_on(self):
         operation = RecordingOperation(cancel_after=1)
         launch = self.launch(properties=["overpotential"])
@@ -173,6 +179,27 @@ class AnalyzeRunCliOutputTest(RunFixture):
         self.assertEqual(lines[3], f"completed: 2 analysed, 0 reused, 0 failed. Findings: {csv}")
         self.assertTrue(csv.exists())
         self.assertTrue((self.root / "runs" / f"{run_id}.json").exists())
+
+    def test_ask_again_prints_the_seed_that_the_run_records(self):
+        code, lines, _ = self.run_cli("--properties", "overpotential", "--ask-again")
+
+        self.assertEqual(code, 0)
+        [report] = (self.root / "runs").glob("*.json")
+        seed = json.loads(report.read_text(encoding="utf-8"))["seed"]
+        self.assertIsInstance(seed, int)
+        self.assertTrue(lines[0].endswith(f"prompted/ocr, m, asking again with seed {seed}"))
+
+    def test_ask_again_together_with_overwriting_findings_is_refused(self):
+        for command, overwrite in (("run", "--overwrite"), ("pipeline", "--overwrite-findings")):
+            stderr = io.StringIO()
+            with (
+                self.subTest(command),
+                contextlib.redirect_stderr(stderr),
+                self.assertRaises(SystemExit) as exit_,
+            ):
+                analyze_cli.build_parser().parse_args([command, "--ask-again", overwrite])
+            self.assertEqual(exit_.exception.code, 2)
+            self.assertIn("not allowed with argument", stderr.getvalue())
 
     def test_a_failed_finding_is_printed_with_its_error_and_exits_1(self):
         code, lines, _ = self.run_cli(
