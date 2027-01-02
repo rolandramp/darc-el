@@ -393,7 +393,9 @@ Property Finding, so charts can compare versions and settings by quality:
 `retrieval_value_recall` tells whether a missed value was missed by retrieval or by the model: with 1 there and 0 in
 `value_recall`, the model was shown every value and found none. It looks for the exact number with its unit next to it, in
 any unit ("0.31 V" for 310 mV). A value in a table that has the unit only in the header therefore counts as not shown,
-and so does a slightly different number that `value_recall` still accepts, so `value_recall` can be the higher one.
+and so does a slightly different number that `value_recall` still accepts. So does a performance loss that the paper
+writes as what is left ("91.3 % retention" for a loss of 8.7 %) or only in words ("no decay" for 0 %). `value_recall` is
+therefore often the higher one.
 Findings of the Prompted Method, which is shown every page, and those stored before the shown text was kept don't get
 this score; a run with "Ask again (ignore stored Findings)" makes new ones.
 
@@ -404,6 +406,26 @@ later Benchmark replaces the scores of an earlier one; a score that can't be cal
 Ground Truth, keeps its old value. The Benchmark waits until Langfuse has the scores, but at most 3 seconds for an
 answer and about 10 in all; when scores are missing for that or another reason, the backend logs one warning, and
 repeating the Benchmark can send the rest. The Benchmark's own report never depends on Langfuse, and stays the reference.
+
+To compare by score, as in Langfuse 4.107:
+
+- **Chart.** Under Dashboards > Widgets, create a widget of type Bar with From `Scores numeric`, Where
+  `scoreName:value_recall traceTags:overpotential traceTags:retrieval` and Aggregate `Avg` of `Value`. Always keep one
+  Property in the filter: `v2` of Overpotential and `v2` of Stability are different prompts. `Scores boolean` has
+  `reported_correct` and `evidence_verified`.
+  - To compare Prompt Set Versions, group by `Version` and filter to one configuration, or a bar averages all of them:
+    add `traceTags:"chunks:structure-1200-context" traceTags:"keywords:off" traceTags:"top_k:8"` and the model's tag.
+  - To compare Chunk Versions, Keyword Search or the number of Chunks, group by `Trace Tags` and filter to one Prompt Set
+    Version with `version:v2`. Each bar is one whole list of tags, which Langfuse sorts by name; the labels are cut off,
+    and the type Table shows more of them.
+  - Rendition, Model Parameters and embedding model are not in the tags, and Langfuse can't filter scores by them or by Session. Runs that
+    differ in them share a bar, and so do a Finding and the one that replaced it with "Ask again", whose older scores stay.
+    Only the chart's period can keep them apart; otherwise use the Benchmark.
+- **Prompt Set Versions.** The Metrics page of a prompt (Prompts > `overpotential` > Metrics) shows median latency, tokens and
+  the scores per version. Its speed and tokens include Prompt Trials, which have no scores.
+- **Values the model was shown but missed.** On the Tracing page, add `scores.value_recall:0 scores.retrieval_value_recall:1`
+  to the search bar, next to `isRootObservation:true`, which shows one row per Trace. That finds the Findings that missed
+  every value; `scores.value_recall:<1` also finds those that missed some. The page starts with the past day only.
 
 ```bash
 make env           # once per checkout: fills in the missing secrets and keys in .env
@@ -417,7 +439,10 @@ Langfuse: compose refuses to run without its secrets. Tracing is on only when `L
 backend container); empty the two keys in `.env` to turn it off (`make env` then leaves them
 empty), and copy the values of `LANGFUSE_INIT_PROJECT_PUBLIC_KEY` and
 `LANGFUSE_INIT_PROJECT_SECRET_KEY` into them to turn it on again. With the keys set but Langfuse not
-running, the backend logs one warning and works as usual; traces are dropped. The stack is heavy
+running, the backend works as usual and traces are dropped. It logs a warning at its start, one for each Benchmark, one for each
+run or Prompt Trial whose prompts can't be linked, and a "Failed to export spans batch" for every batch of lost traces.
+Started together with Langfuse, it can log the first one too, because Langfuse takes longer to start: later traces
+still arrive. The stack is heavy
 (upstream recommends 16 GiB RAM) and meant for local development only.
 `make langfuse-down` stops it and keeps its data volumes.
 
@@ -427,7 +452,8 @@ result links to its Trace, on the Prompt Set page and in the CLI. The backend
 builds the links from two variables, and shows none unless both are set: `LANGFUSE_UI_URL`, a
 Langfuse URL a browser can open (compose defaults it to `http://localhost:3000`; outside compose
 it falls back to `LANGFUSE_BASE_URL`), and `LANGFUSE_PROJECT_ID` (compose sets it from
-`LANGFUSE_INIT_PROJECT_ID`). A run that was traced stays linkable after tracing is turned off.
+`LANGFUSE_INIT_PROJECT_ID`). `make env` doesn't set `LANGFUSE_PROJECT_ID`, so for a link in the CLI, add it to `.env` with
+the value of `LANGFUSE_INIT_PROJECT_ID`. A run that was traced stays linkable after tracing is turned off.
 The UI's own `LANGFUSE_UI_URL` is only for the Monitor page.
 See [the backend README](darc-el-backend/README.md#langfuse-links) for details.
 

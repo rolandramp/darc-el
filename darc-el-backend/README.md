@@ -1295,6 +1295,26 @@ is true, and a Finding or a Prompt Trial's result to `.../traces/{trace_id}` whe
 The tracing keys don't matter for the links: a run traced earlier stays linkable after tracing
 is turned off.
 
+### Langfuse scores
+
+With tracing on, every Benchmark (`POST /benchmark`, the CLI and the pipeline) sends these scores for each Property
+Finding it scores, on the Trace in the Finding's `trace_id`: `reported_correct` and `evidence_verified` (boolean),
+`value_precision`, `value_recall` and, from the Finding's `shown_text`, `retrieval_value_recall` (0 to 1). What they mean
+and how to chart them is in [the main README](../README.md#tracing-with-langfuse). A score's id is
+`{trace_id}-{name}`, so a repeated Benchmark replaces it.
+
+Limits:
+
+- A Finding gets scores only when `own_trace` is true. Older ones share a Trace with the other Properties of the Document, and
+  a run that reuses them gets none either: `overwrite` makes new ones. The scores of a replaced Finding stay on its old Trace,
+  so Langfuse's averages then hold both answers, while the Benchmark only sees the new one.
+- A reused Finding opens no Trace. It keeps its own, in the Session of the run that made it, so the Session of a fully
+  reused run is empty.
+- Averages in Langfuse can differ from the Benchmark, which stays the reference: it leaves out few-shot Documents depending
+  on the runs compared, and sums the values of all Documents before dividing, while Langfuse averages one score per Document.
+- Langfuse shows OpenAI's default for a parameter that wasn't sent (`top_p: 1`). The real ones are in the call's metadata,
+  under `sent_parameters`.
+
 ### Benchmark metrics
 
 Runs are grouped by Analysis Method, Rendition, chat model, every recorded Model Parameter and the
