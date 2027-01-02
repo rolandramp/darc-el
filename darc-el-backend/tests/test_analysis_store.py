@@ -84,6 +84,14 @@ class StoreContract(RunFixtureMixin):
         self.store.save_run(run.model_copy(update={"keyword_search": True}))
         self.assertIs(present(self.store.get_run(run.id)).keyword_search, True)
 
+    def test_a_finding_keeps_the_text_the_model_was_shown(self):
+        run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+        finding = self.store.run_findings(run.id)[0]
+        shown = "[page 2]\nη = 310 mV"
+        self.store.save_finding(run.id, finding.model_copy(update={"shown_text": shown}))
+        self.assertEqual(present(self.store.get_finding(finding.key)).shown_text, shown)
+        self.assertIn(shown, [f.shown_text for f in self.store.run_findings(run.id)])
+
     def test_deleting_an_unknown_run_removes_nothing(self):
         run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
         self.assertEqual(self.store.delete_run("nope"), 0)

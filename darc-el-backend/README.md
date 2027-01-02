@@ -351,6 +351,7 @@ erDiagram
         string prompt_version
         string settings
         string text_hash
+        string shown_text
         bool reported
         bool verified
         string values_json
@@ -488,6 +489,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `seed`, `top_k` | int | Model Parameters. Null as for `temperature`. This `top_k` is the chat model's sampling parameter, not the number of Chunks in `settings`. |
 | `use_json_schema` | bool | Whether the answer's JSON schema was sent as `response_format` (the prompt always holds it). Null means not recorded; it then counts as on. |
 | `text_hash` | string | Hash of the text the answer comes from; for `retrieval` the text the chunks were cut from. Null for a text without `text_version`. |
+| `shown_text` | string | `retrieval` only: the passage the model was shown, about 10,000 characters, kept because the Chunks may be cut again before a Benchmark scores what retrieval found. Not in any API answer or CSV. Null for `prompted` and on older Findings. |
 | `reported` | bool | The Document reports the Property. |
 | `verified` | bool | Every evidence quote was found in the text. *Written, not read*: worked out again from the evidence. |
 | `values_json` | string (JSON) | List of `PropertyValue`: quantity, value, unit, normalized value, material, conditions, evidence (quote, page, verified, and `from_figure` when the quote was found only among [figure values](#figure-values)). |

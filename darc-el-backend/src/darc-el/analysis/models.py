@@ -309,6 +309,14 @@ class StoredFinding(RecordedParameters, PropertyFinding):
             "from when one Trace held every Property of a Document."
         ),
     )
+    shown_text: str | None = Field(
+        default=None,
+        exclude=True,  # about 10,000 characters: only the store writes it, no API answer holds it
+        description=(
+            "Retrieval Method: the passage the model was shown. None for the Prompted Method, "
+            "which is shown every page, and for Findings stored before it was kept."
+        ),
+    )
 
 
 # Which Documents a run was asked to cover: the whole Corpus, the Ground Truth

@@ -43,6 +43,7 @@ _FINDING_SCALARS = (
 def finding_to_node(finding: StoredFinding) -> dict[str, Any]:
     data = finding.model_dump(mode="json")
     node = {name: data[name] for name in _FINDING_SCALARS}
+    node["shown_text"] = finding.shown_text  # left out of every dump
     node["values_json"] = json.dumps(data["values"], ensure_ascii=False)
     node["statement_json"] = json.dumps(data["statement"], ensure_ascii=False)
     return node
@@ -52,6 +53,7 @@ def node_to_finding(node: dict[str, Any]) -> StoredFinding:
     data = {name: node.get(name) for name in _FINDING_SCALARS if name != "verified"}
     data["settings"] = data.get("settings") or ""  # Findings stored before Phase 3
     data["own_trace"] = bool(node.get("own_trace"))  # older Findings shared their Document's Trace
+    data["shown_text"] = node.get("shown_text")  # absent on Findings stored before it
     data["values"] = json.loads(node.get("values_json") or "[]")
     data["statement"] = json.loads(node.get("statement_json") or "null")
     return StoredFinding.model_validate(data)

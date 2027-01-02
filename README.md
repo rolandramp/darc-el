@@ -388,6 +388,14 @@ Property Finding, so charts can compare versions and settings by quality:
 | `value_precision` | Share of the found values (those with a normalized value) that match the Ground Truth |
 | `value_recall` | Share of the Ground Truth values that were found |
 | `evidence_verified` | Whether every evidence quote was found in the text |
+| `retrieval_value_recall` | Retrieval Method, Overpotential and Stability: share of the Ground Truth values that were in the text shown to the model |
+
+`retrieval_value_recall` tells whether a missed value was missed by retrieval or by the model: with 1 there and 0 in
+`value_recall`, the model was shown every value and found none. It looks for the exact number with its unit next to it, in
+any unit ("0.31 V" for 310 mV). A value in a table that has the unit only in the header therefore counts as not shown,
+and so does a slightly different number that `value_recall` still accepts, so `value_recall` can be the higher one.
+Findings of the Prompted Method, which is shown every page, and those stored before the shown text was kept don't get
+this score; a run with "Ask again (ignore stored Findings)" makes new ones.
 
 A score that can't be calculated is not sent: for a Property that wasn't assessed for the Document only
 `evidence_verified` is, and a Finding without quotes doesn't get that one. Failed and untraced Findings, those from when

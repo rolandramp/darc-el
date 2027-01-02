@@ -74,10 +74,10 @@ class SentScoresTest(unittest.TestCase):
     def setUp(self):
         self.traces = recording_traces(self)
 
-    def sent(self, *findings, run_ids=("r",)):
+    def sent(self, *findings, run_ids=("r",), ground_truth=None):
         """The scores that a Benchmark of runs with these Findings sends, by name."""
         self.traces.scores.clear()
-        service(*findings, run_ids=run_ids).benchmark(list(run_ids))
+        service(*findings, run_ids=run_ids, ground_truth=ground_truth).benchmark(list(run_ids))
         names = [score.name for score in self.traces.scores]
         self.assertEqual(len(names), len(set(names)), "a score was sent twice")
         return {score.name: score.value for score in self.traces.scores}
@@ -93,6 +93,49 @@ class SentScoresTest(unittest.TestCase):
         values = [value(300), value(310), value(999), value(5, normalized=False)]
         sent = self.sent(traced(A, Property.OVERPOTENTIAL, True, values))
         self.assertEqual((sent.get("value_precision"), sent.get("value_recall")), (0.6667, 0.5))
+
+    def test_a_retrieval_finding_gets_the_share_of_expected_values_it_was_shown(self):
+        # A has 300 and 250, and the model missed both.
+        for name, shown, share in (
+            ("all shown", "[page 2]\nη = 300 mV and 0.25 V", 1.0),
+            ("one shown", "[page 2]\nη = 300 mV at 10 mA cm-2", 0.5),
+            ("none shown", "[page 1]\nIntroduction", 0.0),
+        ):
+            with self.subTest(name):
+                sent = self.sent(traced(A, Property.OVERPOTENTIAL, False, shown_text=shown))
+                self.assertEqual(
+                    (sent.get("retrieval_value_recall"), sent.get("value_recall")), (share, 0.0)
+                )
+
+    def test_no_retrieval_score_without_the_shown_text_or_without_values_to_look_for(self):
+        shown = "η = 300 mV, Ea = 42 kJ/mol"
+        assessed = parse_ground_truth_rows(
+            [
+                ("doi", "Material", "Overpotential (mV)", "Activation Energy (kJ/mol)"),
+                (A, "A1", 300, 42),
+                (B, "B1", None, None),
+            ]
+        )
+        cases = {
+            "no shown text": traced(A, Property.OVERPOTENTIAL, False),
+            "values not scored": traced(A, Property.ACTIVATION_ENERGY, False, shown_text=shown),
+            "no values": traced(B, Property.OVERPOTENTIAL, False, shown_text=shown),
+            "not assessed": traced(A, Property.STABILITY, False, shown_text="stable for 300 h"),
+        }
+        for name, item in cases.items():
+            with self.subTest(name):
+                self.assertNotIn("retrieval_value_recall", self.sent(item, ground_truth=assessed))
+
+    def test_a_value_in_two_materials_counts_once_for_retrieval(self):
+        rows = [
+            ("doi", "Material", "Overpotential (mV)"),
+            (A, "A1", 300),
+            (None, "A2", 300),
+            (None, "A3", 250),
+        ]
+        item = traced(A, Property.OVERPOTENTIAL, False, shown_text="η = 300 mV")
+        sent = self.sent(item, ground_truth=parse_ground_truth_rows(rows))
+        self.assertEqual(sent.get("retrieval_value_recall"), 0.5)
 
     def test_a_value_score_with_nothing_to_divide_by_is_not_sent(self):
         not_comparable = value(5, normalized=False)
@@ -378,6 +421,12 @@ class ReceivedScoresTest(RealSdkTestCase):
 
 
 class TracingOffTest(DisabledTracingTestCase):
+    def test_the_shown_text_is_not_searched_for_scores_nobody_gets(self):
+        item = traced(A, Property.OVERPOTENTIAL, False, shown_text="η = 300 mV")
+        with patch("benchmark.scoring.ValueFinder") as finder:
+            service(item).benchmark(["r"])
+        finder.assert_not_called()
+
     def test_a_benchmark_sends_nothing_and_never_loads_langfuse(self):
         with self.assertNoLogs("infra.tracing"):
             report = service(OVERPOTENTIAL_OF_A).benchmark(["r"])

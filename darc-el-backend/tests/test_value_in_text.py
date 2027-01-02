@@ -1,5 +1,6 @@
 """Finding a Ground Truth value in a text: the number must be written with its unit."""
 
+import time
 import unittest
 
 from analysis import value_in_text
@@ -90,6 +91,25 @@ class ValueInTextTest(unittest.TestCase):
         self.found(CYCLES, 2000, "the 2000th cycle")
         self.found(CYCLES, 15000, "15 000 cycles")
         self.missing(CYCLES, 5000, "5000 rpm")
+
+    def test_a_number_with_a_thousands_separator_may_have_decimals(self):
+        for text in ("stable for 1,000.0 h", "stable for 1 000.0 h"):
+            self.found(HOURS, 1000, text)
+            self.missing(HOURS, 1, text)
+        self.found(HOURS, 1000.5, "stable for 1,000.5 h")
+
+    def test_a_list_without_spaces_may_end_in_a_decimal(self):
+        self.found(MV, 310, "310,350.5 mV")
+        self.found(MV, 350.5, "310,350.5 mV")
+
+    def test_a_long_list_of_numbers_without_the_unit_is_searched_quickly(self):
+        # Each more number doubled the time: 22 took seconds, 40 would take days.
+        numbers = [str(number) for number in range(300, 322)]
+        for separator in (", ", ",", " - "):
+            with self.subTest(separator):
+                started = time.monotonic()
+                self.missing(MV, 300, f"at positions {separator.join(numbers)} of the sample")
+                self.assertLess(time.monotonic() - started, 0.5)
 
     def test_percentages(self):
         self.found(LOSS, 8.7, "a loss of 8.7%")

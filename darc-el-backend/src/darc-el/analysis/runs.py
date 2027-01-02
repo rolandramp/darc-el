@@ -35,7 +35,7 @@ from .models import (
 from .prompt_links import PromptLinks
 from .prompt_sets import PromptSet, PromptSetRepository, PromptSetVersion
 from .prompted import PromptedMethod
-from .retrieval import RetrievalMethod, RetrievalSettings
+from .retrieval import RetrievalMethod, RetrievalSettings, passage
 from .store import AnalysisStore
 
 # Problems with one Document x Property; the run goes on. Anything else (model or
@@ -336,6 +336,7 @@ class AnalysisRunService:
             settings=run.settings,
             **run.recorded_parameters(),
             text_hash=text.text_hash,
+            shown_text=passage(result.retrieved) if result.retrieved else None,
             pages_asked=result.calls,
             pages_failed=result.failed_calls,
             duration_s=duration,

@@ -6,7 +6,7 @@ import json
 import sys
 import threading
 import uuid
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -444,7 +444,7 @@ class RecordingTraces:
     def warning(self, name: str, reason: str, metadata: dict[str, Any]) -> None:
         self.events.append(RecordedEvent(name, reason, dict(metadata)))
 
-    def send_scores(self, scores: Sequence[TraceScore]) -> None:
+    def send_scores(self, scores: Iterable[TraceScore]) -> None:
         self.scores.extend(scores)
 
     def _calls(self) -> list[Any]:

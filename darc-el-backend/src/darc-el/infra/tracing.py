@@ -12,7 +12,7 @@ import os
 import random
 import threading
 import time
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -352,14 +352,14 @@ class TraceScore:
     timestamp: str
 
 
-def send_scores(scores: Sequence[TraceScore]) -> None:
+def send_scores(scores: Iterable[TraceScore]) -> None:
     """Send the scores to Langfuse and wait until it has them. Sent again, a score replaces the one
     before, as long as its timestamp has the same date: Langfuse compares that, the name and the id.
 
     Not by the SDK's `create_score`: its queue tries every 15 scores three times, and a command
     waits for all of them before it exits. Here the first failed request is the last, and none is
     sent once SCORES_LIMIT_S is over. One warning says that scores are missing. Never raises. Does
-    nothing with tracing off."""
+    nothing with tracing off, and then doesn't iterate `scores` either."""
     client = _langfuse_client() if tracing_enabled() and _sdk_switched_on() else None
     if client is None:
         return

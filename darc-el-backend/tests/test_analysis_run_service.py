@@ -765,6 +765,22 @@ class ExportAndNodesTest(RunFixture):
         del old_finding["trace_id"]
         self.assertIsNone(node_to_finding(old_finding).trace_id)
 
+    def test_the_shown_text_round_trips_through_nodes(self):
+        finding = self.findings[0].model_copy(update={"shown_text": "[page 2]\nη = 310 mV"})
+        loaded = node_to_finding(finding_to_node(finding))
+        self.assertEqual(loaded.shown_text, "[page 2]\nη = 310 mV")
+
+    def test_a_finding_stored_before_it_kept_the_shown_text_loads_without_and_is_reused(self):
+        for finding in self.findings:
+            node = finding_to_node(finding.model_copy(update={"shown_text": "[page 1]\nx"}))
+            node.pop("shown_text", None)
+            self.store.save_finding(self.run_.id, node_to_finding(node))
+
+        again = self.service().run(AnalysisRunRequest(properties=self.run_.properties))
+
+        self.assertEqual(again.summary()["reused"], len(self.findings))
+        self.assertEqual({f.shown_text for f in self.store.run_findings(again.id)}, {None})
+
     def test_the_own_trace_flag_round_trips_through_nodes(self):
         finding = self.findings[0].model_copy(update={"trace_id": "abc123", "own_trace": True})
         self.assertIs(node_to_finding(finding_to_node(finding)).own_trace, True)
