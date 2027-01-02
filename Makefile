@@ -9,7 +9,7 @@ GROUND_TRUTH_REPLACE ?=
 RUN_SCRIPT = uv run --no-project python
 LANGFUSE_SERVICES = langfuse-web langfuse-worker langfuse-postgres langfuse-clickhouse langfuse-redis langfuse-minio
 
-.PHONY: help venv build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell env langfuse-env langfuse-up langfuse-logs langfuse-down lint lint-fix format-check types test test-ui-browser check hooks neo4j-test-up test-neo4j test-stack-up test-stack-down prompts-export prompts-import ground-truth-import clean release
+.PHONY: help venv build compose-build docker-build up run down recreate logs shell ui-up ui-logs ui-shell gpu-up gpu-logs gpu-shell embed-up embed-logs embed-shell ollama-up ollama-logs ollama-shell ocr-up ocr-logs ocr-shell strata-up strata-logs strata-shell env langfuse-env langfuse-up langfuse-logs langfuse-upgrade langfuse-down lint lint-fix format-check types test test-ui-browser check hooks neo4j-test-up test-neo4j test-stack-up test-stack-down prompts-export prompts-import ground-truth-import clean release
 
 help:
 	@echo "Available targets:"
@@ -45,6 +45,7 @@ help:
 	@echo "  make langfuse-env  - Alias for env"
 	@echo "  make langfuse-up   - Start the Langfuse profile (http://localhost:3000)"
 	@echo "  make langfuse-logs - Follow langfuse-web and langfuse-worker logs"
+	@echo "  make langfuse-upgrade - Pull the newest langfuse-web and langfuse-worker images and restart both on them (data volumes are kept)"
 	@echo "  make langfuse-down - Stop and remove the Langfuse containers (data volumes are kept)"
 	@echo "  make lint          - Run static analysis with Ruff"
 	@echo "  make lint-fix      - Run Ruff with auto-fixes"
@@ -159,6 +160,10 @@ langfuse-up:
 
 langfuse-logs:
 	$(COMPOSE) logs -f langfuse-web langfuse-worker
+
+langfuse-upgrade:
+	$(COMPOSE) --profile langfuse pull langfuse-web langfuse-worker
+	$(COMPOSE) --profile langfuse up -d langfuse-web langfuse-worker
 
 langfuse-down:
 	$(COMPOSE) --profile langfuse rm --stop --force $(LANGFUSE_SERVICES)

@@ -140,6 +140,7 @@ Available targets:
   .\make.ps1 langfuse-env  - Alias for env
   .\make.ps1 langfuse-up   - Start the Langfuse profile (http://localhost:3000)
   .\make.ps1 langfuse-logs - Follow langfuse-web and langfuse-worker logs
+  .\make.ps1 langfuse-upgrade - Pull the newest langfuse-web and langfuse-worker images and restart both on them (data volumes are kept)
   .\make.ps1 langfuse-down - Stop and remove the Langfuse containers (data volumes are kept)
   .\make.ps1 lint          - Run static analysis with Ruff
   .\make.ps1 lint-fix      - Run Ruff with auto-fixes
@@ -253,6 +254,10 @@ $targets = [ordered]@{
     'langfuse-env'  = { Invoke-Script @('scripts/fill_env.py') }
     'langfuse-up'   = { Invoke-Compose @('--profile', 'langfuse', 'up', 'langfuse-web', 'langfuse-worker') }
     'langfuse-logs' = { Invoke-Compose @('logs', '-f', 'langfuse-web', 'langfuse-worker') }
+    'langfuse-upgrade' = {
+        Invoke-Compose @('--profile', 'langfuse', 'pull', 'langfuse-web', 'langfuse-worker')
+        Invoke-Compose @('--profile', 'langfuse', 'up', '-d', 'langfuse-web', 'langfuse-worker')
+    }
     'langfuse-down' = { Invoke-Compose (@('--profile', 'langfuse', 'rm', '--stop', '--force') + $LangfuseServices) }
     'lint'          = { Invoke-Script @('scripts/check.py', 'lint') }
     'lint-fix'      = { Invoke-Native 'uv' (@('run', '--project', 'darc-el-backend', 'ruff', 'check', '--fix') + $LintPaths) }

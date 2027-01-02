@@ -445,6 +445,8 @@ Started together with Langfuse, it can log the first one too, because Langfuse t
 still arrive. The stack is heavy
 (upstream recommends 16 GiB RAM) and meant for local development only.
 `make langfuse-down` stops it and keeps its data volumes.
+`make langfuse-upgrade` pulls the newest web and worker images for `LANGFUSE_IMAGE_TAG` (default `4`) and restarts both
+on them in the background, also keeping the data.
 
 The Analysis page links each traced Analysis Run to its Langfuse Session and each Property
 Finding to the Trace that produced it (a reused Finding to its original Trace). A Prompt Trial's
