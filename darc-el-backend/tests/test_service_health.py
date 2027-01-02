@@ -150,7 +150,7 @@ class ProbeTests(unittest.TestCase):
         )
         urls = {check.name: check.url for check in checks}
         self.assertEqual(urls["Ollama"], "http://ollama:11434")
-        self.assertEqual(urls["Embedding Server (llama.cpp)"], "http://localhost:8201/health")
+        self.assertEqual(urls["Embedding Server (llama.cpp)"], "http://127.0.0.1:8201/health")
 
     def test_langfuse_reports_its_version_in_the_health_payload(self) -> None:
         [result] = self.run_checks(
@@ -173,9 +173,9 @@ class ProbeTests(unittest.TestCase):
     def test_llamacpp_servers_report_build_info_from_props(self) -> None:
         names = ["Embedding Server (llama.cpp)", "Chat LLM (llama.cpp)", "OCR Server (llama.cpp)"]
         builds = {
-            "http://localhost:8201/props": "b6123-0",
-            "http://localhost:1235/props": "b6123-1",
-            "http://localhost:8200/props": "b6123-2",
+            "http://127.0.0.1:8201/props": "b6123-0",
+            "http://127.0.0.1:1235/props": "b6123-1",
+            "http://127.0.0.1:8200/props": "b6123-2",
         }
 
         def handler(request: httpx.Request) -> httpx.Response:

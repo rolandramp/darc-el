@@ -130,9 +130,9 @@ default_model: mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M
 default_embedding_model: nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0
 default_ocr_model: ATH-MaaS/OvisOCR3-GGUF:Q4_K_M
 providers:
-  llama_cpp: {base_url: "http://darc-el-llama-cpp-backend:8080", profile: llamacpp}
-  llama_cpp_embed: {base_url: "http://darc-el-embed-backend:8080"}
-  llama_cpp_ocr: {base_url: "http://darc-el-ocr-backend:8080", profile: ocr}
+  llama_cpp: {base_url: "http://darc-el-llama-cpp-backend:8080", profile: llamacpp, router: true}
+  llama_cpp_embed: {base_url: "http://darc-el-embed-backend:8080", router: true}
+  llama_cpp_ocr: {base_url: "http://darc-el-ocr-backend:8080", profile: ocr, router: true}
   openai: {base_url: "https://api.openai.com/v1", api_key: "${OPENAI_API_KEY}", requires_key: true}
 models:
   mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M:
@@ -151,11 +151,44 @@ models:
   nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0:
     provider: llama_cpp_embed
     role: embedding
+    server:                   # llama.cpp options, only under a Provider with router: true
+      embedding: 'true'
+      pooling: mean
+      ctx-size: '2048'
+      batch-size: '2048'
+      ubatch-size: '2048'
+      threads: '6'
   ATH-MaaS/OvisOCR3-GGUF:Q4_K_M:
     provider: llama_cpp_ocr
     role: ocr
+    server:
+      hf-repo: prithivMLmods/ATH-MaaS-OvisOCR3-GGUF:Q4_K_M
+      mmproj-offload: 'false'
+      jinja: 'true'
+      ctx-size: '32768'
+      image-min-tokens: '1024'
+      image-max-tokens: '4096'
     parameters: {temperature: 0.0, max_tokens: 16384, request_timeout: 600}
 ```
+
+**llama.cpp routers.** A Provider with `router: true` is a llama.cpp server that starts without a
+model and loads the one a request names; a name it doesn't know is refused. The backend writes its
+settings file, `config/llama/<provider>.ini`, from the registry when it starts, and asks the router
+to reload a file that changed. **So the backend must start once before a llama.cpp container
+works**, also for use from the CLI only.
+
+- A router's models may have **server settings** under `server:`: llama.cpp's own options by their
+  long names, kept as text. Quote `'on'` and `'off'`, which YAML reads as booleans. Without `hf-repo`
+  or `model`, the model's name is the Hugging Face repository to load.
+- Refused are options that the backend or the router sets (`host`, `port`, `alias`, `api-key`,
+  `load-on-startup`, `models-*`), `hf-token`, and `#` or `;` in a setting. Whether llama.cpp knows
+  an option is not checked: a router refuses its whole file for one it doesn't know.
+- The registry's default model is loaded when the router starts, so a router can have only one. Any
+  other is loaded, and the first time downloaded, by its first request, within `request_timeout`.
+- A new router also needs a service in `compose.yml` that reads its file.
+
+Why each model has its settings is in
+[`../dockerimage/llama-cpp/README.md`](../dockerimage/llama-cpp/README.md).
 
 Each chat and OCR model declares its **Model Parameters** under `parameters:`. An OCR model has
 `temperature`, `max_tokens` and `request_timeout`, with the bounds below and no `null`. A chat
@@ -668,10 +701,10 @@ unreachable. The OCR model is the registry's `default_ocr_model` in
 
 ### llama.cpp caveat
 
-The OCR container starts llama.cpp with `--no-mmproj-offload`, which keeps the
+The OCR model's server setting `mmproj-offload: 'false'` keeps the
 vision encoder on CPU. CUDA flash attention produces degraded Qwen3.5/Qwen3-VL
 image embeddings (llama.cpp issue #29629), which changes OCR output on
-table-heavy pages. Do not remove that flag to "speed up" OCR.
+table-heavy pages. Do not remove that setting to "speed up" OCR.
 
 ## Extraction to Markdown
 
@@ -789,11 +822,11 @@ outcomes and a final summary.
 cd darc-el-backend
 uv run python src/extract_cli.py --source ../data --out ../extracted --method pypdf
 uv run python src/extract_cli.py --source ../data --out ../extracted --method ocr \
-  --ocr-base-url http://localhost:8200      # OCR container's host port
+  --ocr-base-url http://127.0.0.1:8200      # OCR container's host port
 uv run python src/extract_cli.py --source ../data --out ../extracted --method ocr_figures \
-  --ocr-base-url http://localhost:8200
+  --ocr-base-url http://127.0.0.1:8200
 # "Read figures": from the existing ocr files only
-uv run python src/extract_cli.py --figures-only --ocr-base-url http://localhost:8200
+uv run python src/extract_cli.py --figures-only --ocr-base-url http://127.0.0.1:8200
 ```
 
 `--method` accepts `pypdf` (the default), `ocr`, `ocr_figures` or `both` (`pypdf` and `ocr`). Add `--overwrite` to
@@ -1125,8 +1158,8 @@ and `make prompts-import` run the same commands. Both print what they did per Pr
 
    ```bash
    uv run python src/analyze_cli.py trial --doi 10.1039/D3MH02090H --property stability \
-     --rendition ocr --llm-base-url http://localhost:1235
-   # retrieval: add --method retrieval --embed-base-url http://localhost:8201
+     --rendition ocr --llm-base-url http://127.0.0.1:1235
+   # retrieval: add --method retrieval --embed-base-url http://127.0.0.1:8201
    # an older version: add --version 2 (default: the latest)
    ```
 
@@ -1154,39 +1187,39 @@ memory. Prompt Sets and the Ground Truth are always read from Neo4j, also with `
 uv run python src/analyze_cli.py documents
 
 # one Analysis Run: one method x one Rendition over Documents x Properties
-uv run python src/analyze_cli.py run --method prompted --rendition ocr --llm-base-url http://localhost:1235
+uv run python src/analyze_cli.py run --method prompted --rendition ocr --llm-base-url http://127.0.0.1:1235
 uv run python src/analyze_cli.py run --method retrieval --rendition ocr \
-  --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
+  --llm-base-url http://127.0.0.1:1235 --embed-base-url http://127.0.0.1:8201
 
 # index Rendition Chunks ahead of time (runs also index missing Documents themselves)
-uv run python src/analyze_cli.py index --rendition ocr --embed-base-url http://localhost:8201
+uv run python src/analyze_cli.py index --rendition ocr --embed-base-url http://127.0.0.1:8201
 # index, run, trial and pipeline take another Chunk version of config/chunking.yaml
-uv run python src/analyze_cli.py index --rendition ocr --chunking <name> --embed-base-url http://localhost:8201
+uv run python src/analyze_cli.py index --rendition ocr --chunking <name> --embed-base-url http://127.0.0.1:8201
 
 # run, trial and pipeline can also rank the Chunks by keyword
 uv run python src/analyze_cli.py run --method retrieval --rendition ocr --keyword-search \
-  --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
+  --llm-base-url http://127.0.0.1:1235 --embed-base-url http://127.0.0.1:8201
 
 # run and pipeline can use older Prompt Set Versions (default: the latest of each Property)
 uv run python src/analyze_cli.py run --prompt-versions stability=2,overpotential=3 \
-  --llm-base-url http://localhost:1235
+  --llm-base-url http://127.0.0.1:1235
 
 # run and pipeline can ask again and keep the stored Findings (see "Reuse" below)
-uv run python src/analyze_cli.py run --ask-again --llm-base-url http://localhost:1235
+uv run python src/analyze_cli.py run --ask-again --llm-base-url http://127.0.0.1:1235
 
 # score the newest completed run of each group (see "Benchmark metrics")
 uv run python src/analyze_cli.py benchmark --latest
 
 # how often retrieval finds known values and quotes (embedding model only, no chat model)
-uv run python src/analyze_cli.py retrieval-check --embed-base-url http://localhost:8201
+uv run python src/analyze_cli.py retrieval-check --embed-base-url http://127.0.0.1:8201
 # the same for another Chunk version of config/chunking.yaml
-uv run python src/analyze_cli.py retrieval-check --chunking <name> --embed-base-url http://localhost:8201
+uv run python src/analyze_cli.py retrieval-check --chunking <name> --embed-base-url http://127.0.0.1:8201
 # the same with keyword search on top (or: neighbours)
-uv run python src/analyze_cli.py retrieval-check --option keyword --embed-base-url http://localhost:8201
+uv run python src/analyze_cli.py retrieval-check --option keyword --embed-base-url http://127.0.0.1:8201
 
 # everything: PDFs -> Markdown -> Chunks -> 4 runs -> Benchmark
-uv run python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \
-  --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
+uv run python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://127.0.0.1:8200 \
+  --llm-base-url http://127.0.0.1:1235 --embed-base-url http://127.0.0.1:8201
 
 # the prompt history to and from a file (see Prompt Sets)
 uv run python src/analyze_cli.py prompts-export

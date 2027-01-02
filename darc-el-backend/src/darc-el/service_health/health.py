@@ -22,9 +22,9 @@ STRATA_PROVIDER = "strata"
 # The host ports docker-compose publishes; the backend container overrides them with service names.
 DEFAULT_HEALTH_URLS = {
     "NEO4J_HEALTH_URL": "http://localhost:7474/",
-    "EMBED_HEALTH_URL": "http://localhost:8201/health",
-    "LLM_HEALTH_URL": "http://localhost:1235/health",
-    "OCR_HEALTH_URL": "http://localhost:8200/health",
+    "EMBED_HEALTH_URL": "http://127.0.0.1:8201/health",
+    "LLM_HEALTH_URL": "http://127.0.0.1:1235/health",
+    "OCR_HEALTH_URL": "http://127.0.0.1:8200/health",
     "OLLAMA_HEALTH_URL": "http://localhost:6543/",
     "STRATA_HEALTH_URL": "http://localhost:1236/health",
     "LANGFUSE_HEALTH_URL": "http://localhost:3000/api/public/health",

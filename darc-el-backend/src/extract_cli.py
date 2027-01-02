@@ -3,8 +3,8 @@
 Example (from darc-el-backend/):
     uv run python src/extract_cli.py --source ../data --out ../extracted --method pypdf
     uv run python src/extract_cli.py --source ../data --out ../extracted --method ocr \\
-        --ocr-base-url http://localhost:8200
-    uv run python src/extract_cli.py --figures-only --ocr-base-url http://localhost:8200
+        --ocr-base-url http://127.0.0.1:8200
+    uv run python src/extract_cli.py --figures-only --ocr-base-url http://127.0.0.1:8200
 """
 
 from __future__ import annotations
@@ -59,7 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--ocr-base-url",
         default=None,
         help=(
-            "OCR llama.cpp server URL, e.g. http://localhost:8200 when the 'ocr' compose "
+            "OCR llama.cpp server URL, e.g. http://127.0.0.1:8200 when the 'ocr' compose "
             "profile runs on this machine. Without it the URL comes from --llm-config-path, "
             "whose container host names only resolve inside the compose network."
         ),

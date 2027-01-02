@@ -1,18 +1,61 @@
 # llama.cpp servers
 
 One Dockerfile builds the three llama.cpp services in `compose.yml`. Each is a
-thin wrapper around the upstream `ghcr.io/ggml-org/llama.cpp` image, and the
-service's `command` picks the model.
+thin wrapper around the upstream `ghcr.io/ggml-org/llama.cpp` image, started as a
+**router**: its `command` names no model but a settings file, which lists the
+models and their options.
 
-| Service | Variant | Host port | Model |
-| --- | --- | --- | --- |
-| `darc-el-llama-cpp-backend` (profile `llamacpp`) | `server-cuda` | 1235 | Ministral 3 3B Instruct |
-| `darc-el-ocr-backend` (profile `ocr`) | `server-cuda` | 8200 | OvisOCR3 |
-| `darc-el-embed-backend` | `server` (CPU) | 8201 | Nomic Embed v1.5 |
+| Service | Variant | Host port | Settings file in `config/llama/` | Model loaded at start |
+| --- | --- | --- | --- | --- |
+| `darc-el-llama-cpp-backend` (profile `llamacpp`) | `server-cuda` | 1235 | `llama_cpp.ini` | Ministral 3 3B Instruct |
+| `darc-el-ocr-backend` (profile `ocr`) | `server-cuda` | 8200 | `llama_cpp_ocr.ini` | OvisOCR3 |
+| `darc-el-embed-backend` | `server` (CPU) | 8201 | `llama_cpp_embed.ini` | Nomic Embed v1.5 |
 
 Each service sets `LLAMA_CPP_VARIANT` as a build arg in `compose.yml`. The arg
 has no default, so a service that leaves it out fails to build.
 `server-cuda` is CUDA 12 (the same image as `server-cuda12`).
+
+## Models and settings files
+
+The backend writes the settings files from the Model Registry
+(`config/llm_models.yaml`), one per Provider with `router: true`, named after it.
+Don't edit them: they are gitignored, and the backend replaces a file that
+differs when it starts. A model's options are its `server:` block in the
+registry, under llama.cpp's long option names; see
+[Model Registry](../../darc-el-backend/README.md#model-registry). The reasons for
+today's options are in the "Server settings" sections below.
+
+- **The backend must start once before a llama.cpp container works**, also for
+  use from the CLI only. Without its file a router exits with
+  `preset file does not exist`. In compose it is restarted until the backend has
+  written the file, and then comes up by itself.
+- The registry's default model is loaded at start. Another model of the same
+  router is loaded by the first request that names it, and replaces the loaded
+  one (`--models-max 1`). A model the router doesn't know is refused.
+- `GET /health` answers as soon as the router runs, not when the model is loaded
+  or downloaded. `GET /models` shows each model's state under `status`, and the
+  arguments it is started with.
+- A router also lists models it finds in its download cache, so the embedding
+  router lists Ministral: the two share a volume. Such a model runs without any
+  server settings. The OCR router lists `prithivMLmods/ATH-MaaS-OvisOCR3-GGUF:Q4_K_M`
+  this way, without the settings OCR needs: use the registered name.
+
+### Who can call a router
+
+A router has no key, and besides answering requests it deletes downloaded models
+(`DELETE /models`) and downloads others (`POST /models`). So:
+
+- The host ports are published on `127.0.0.1` only: other computers can't reach
+  them. The backend uses the compose network and needs no host port.
+- `--cors-origins localhost` refuses ordinary calls from other websites open in a
+  browser on this computer (403). It does not stop DNS rebinding, where a website
+  points its own name at `127.0.0.1`: llama.cpp accepts an `Origin` that matches
+  the `Host`. Only an API key would close that.
+- Programs on this computer and containers on the compose network can still make
+  these calls.
+
+Write `127.0.0.1` rather than `localhost` in URLs: Windows tries IPv6 first for
+`localhost`, which costs about 2 seconds per connection.
 
 ## Bumping llama.cpp
 
@@ -32,7 +75,7 @@ All three services run the same llama.cpp release, pinned by
    ```
 
 3. Re-check OCR output. Upstream support for new architectures can regress
-   between releases (see the OCR flags below).
+   between releases (see the OCR server settings below).
 
 To try another release for one build without changing the pin:
 `docker compose build --build-arg LLAMA_CPP_VERSION=vX.Y.Z <service>`.
@@ -44,11 +87,25 @@ docker build --build-arg LLAMA_CPP_VARIANT=server-cuda -t darc-el-llama-cpp-gpu 
 docker build --build-arg LLAMA_CPP_VARIANT=server      -t darc-el-llama-cpp-cpu dockerimage/llama-cpp
 ```
 
+The "Run standalone" commands below are run from the repository root and read the
+files in `config/llama/`, so the backend must have started once. In Git Bash on
+Windows, run `export MSYS_NO_PATHCONV=1` first; it otherwise rewrites the paths
+inside the container, and the router doesn't find its file.
+
 ## Chat: Ministral
 
+It has no server settings: llama.cpp's defaults are used.
+
+### Run standalone
+
 ```bash
-docker run --rm -p 1235:8080 --gpus all darc-el-llama-cpp-gpu \
-  -hf mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M --port 8080 --host 0.0.0.0
+docker run --rm --gpus all -p 127.0.0.1:1235:8080 \
+  -v darc-el-llamacpp-models:/root/.cache/llama.cpp \
+  -v "$PWD/config/llama:/etc/llama:ro" \
+  -e HF_HOME=/root/.cache/llama.cpp \
+  darc-el-llama-cpp-gpu \
+  --models-preset /etc/llama/llama_cpp.ini --models-max 1 \
+  --port 8080 --host 0.0.0.0 --cors-origins localhost
 ```
 
 ## OCR: OvisOCR3
@@ -75,36 +132,36 @@ single `mmproj` file, so llama.cpp's `--mmproj-auto` resolution is unambiguous.
 
 Both are cached in the `darc-el-ocr-models` volume on first start.
 
-### Required flags
+### Server settings
 
-| Flag | Why |
+| Setting | Why |
 | --- | --- |
-| `--no-mmproj-offload` | Works around llama.cpp issue #29629: CUDA flash attention produces degraded vision embeddings for Qwen3.5/Qwen3-VL, which changes OCR output on table-heavy pages. Running the 101M vision tower on CPU matches the reference to ~0.2%. |
-| `--jinja` | Enables the Qwen3.5 chat template so multimodal placeholders are rendered correctly. |
-| `-c 32768` | A dense page can consume up to `--image-max-tokens` image tokens plus a long generation. |
-| `--image-min-tokens 1024` | llama.cpp warns that Qwen-VL grounding accuracy degrades below 1024 image tokens. |
-| `--image-max-tokens 4096` | Caps the dynamic-resolution image token budget so one page cannot exhaust the context. |
+| `mmproj-offload: 'false'` | Works around llama.cpp issue #29629: CUDA flash attention produces degraded vision embeddings for Qwen3.5/Qwen3-VL, which changes OCR output on table-heavy pages. Running the 101M vision tower on CPU matches the reference to ~0.2%. |
+| `jinja: 'true'` | Enables the Qwen3.5 chat template so multimodal placeholders are rendered correctly. |
+| `ctx-size: '32768'` | A dense page can consume up to `image-max-tokens` image tokens plus a long generation. |
+| `image-min-tokens: '1024'` | llama.cpp warns that Qwen-VL grounding accuracy degrades below 1024 image tokens. A 200 DPI page lands near 3800, so this only lifts very small inputs and never conflicts with the 4096 cap. |
+| `image-max-tokens: '4096'` | Caps the dynamic-resolution image token budget so one page cannot exhaust the context. |
 
-Do not remove `--no-mmproj-offload` as an optimisation. Accuracy measured in
+Do not remove `mmproj-offload: 'false'` as an optimisation. Accuracy measured in
 issue #29629 degraded by 3.5% mean relative embedding error and up to 0.64
 worst-token cosine with CUDA flash attention enabled.
 
 ### Run standalone
 
 ```bash
-docker run --rm --gpus all -p 8200:8080 \
+docker run --rm --gpus all -p 127.0.0.1:8200:8080 \
   -v darc-el-ocr-models:/root/.cache/llama.cpp \
+  -v "$PWD/config/llama:/etc/llama:ro" \
   -e HF_HOME=/root/.cache/llama.cpp \
   darc-el-llama-cpp-gpu \
-  -hf prithivMLmods/ATH-MaaS-OvisOCR3-GGUF:Q4_K_M \
-  --no-mmproj-offload --jinja -c 32768 --image-max-tokens 4096 \
-  --port 8080 --host 0.0.0.0
+  --models-preset /etc/llama/llama_cpp_ocr.ini --models-max 1 \
+  --port 8080 --host 0.0.0.0 --cors-origins localhost
 ```
 
-Then check readiness:
+Then check that the model's `status` is `loaded`:
 
 ```bash
-curl -f http://localhost:8200/health
+curl -s http://127.0.0.1:8200/models
 ```
 
 ### Smoke test
@@ -116,7 +173,7 @@ mirrors the backend's `POST /ocr` call looks like this:
 PROMPT=$(uv run --no-project python -c "import json;print(json.dumps(open('prompts/document_markdown.txt').read()))")
 IMG=$(base64 -w0 page.png)
 
-curl -s http://localhost:8200/v1/chat/completions \
+curl -s http://127.0.0.1:8200/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d "{
     \"model\": \"ATH-MaaS/OvisOCR3-GGUF:Q4_K_M\",
@@ -162,18 +219,18 @@ llama.cpp; the full 8,192-token context needs Dynamic NTK-Aware RoPE scaling,
 which this server does not use. The backend chunks documents at 1,200
 characters (~300 tokens), so 2,048 is ample.
 
-### Required flags
+### Server settings
 
-| Flag | Why |
+| Setting | Why |
 | --- | --- |
-| `--embedding` | Restricts the server to the embedding endpoint. |
-| `--pooling mean` | Nomic Embed uses mean pooling. |
-| `-c 2048` | Matches the default context of these GGUF files; larger chunks would be truncated. |
-| `-b 2048` | Allows a full 2,048-token input in one logical batch. |
-| `-ub 2048` | The physical batch must hold a whole input for a non-causal encoder. |
-| `-t 6` | Caps CPU threads so bulk ingestion does not starve Neo4j and the backend. |
+| `embedding: 'true'` | Restricts the server to the embedding endpoint. |
+| `pooling: mean` | Nomic Embed uses mean pooling. |
+| `ctx-size: '2048'` | Matches the default context of these GGUF files; larger chunks would be truncated. |
+| `batch-size: '2048'` | Allows a full 2,048-token input in one logical batch. |
+| `ubatch-size: '2048'` | The physical batch must hold a whole input for a non-causal encoder. Otherwise llama.cpp caps the logical batch at the default physical one (512) and warns. |
+| `threads: '6'` | Half the physical cores, so bulk ingestion does not starve Neo4j and the backend. Measured: about 2,900 tokens/s at 12 threads. |
 
-`--embd-normalize` is left at its default (L2 norm), which is what Nomic Embed
+`embd-normalize` is left at its default (L2 norm), which is what Nomic Embed
 expects.
 
 ### Task prefixes
@@ -192,20 +249,20 @@ and the Retrieval Method embeds its queries. Do not call the endpoint from elsew
 ### Run standalone
 
 ```bash
-docker run --rm -p 8201:8080 \
+docker run --rm -p 127.0.0.1:8201:8080 \
   -v darc-el-llamacpp-models:/root/.cache/llama.cpp \
+  -v "$PWD/config/llama:/etc/llama:ro" \
   -e HF_HOME=/root/.cache/llama.cpp \
   darc-el-llama-cpp-cpu \
-  -hf nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0 \
-  --embedding --pooling mean -c 2048 -b 2048 -ub 2048 -t 6 \
-  --port 8080 --host 0.0.0.0
+  --models-preset /etc/llama/llama_cpp_embed.ini --models-max 1 \
+  --port 8080 --host 0.0.0.0 --cors-origins localhost
 ```
 
-Then check readiness and dimensions:
+Then check that the model's `status` is `loaded`, and the dimensions:
 
 ```bash
-curl -f http://localhost:8201/health
-curl -s http://localhost:8201/v1/embeddings \
+curl -s http://127.0.0.1:8201/models
+curl -s http://127.0.0.1:8201/v1/embeddings \
   -H "Content-Type: application/json" \
   -d '{"model":"nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0","input":["search_document: test"]}'
 ```

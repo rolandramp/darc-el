@@ -18,6 +18,7 @@ from infra.llm_registry import LlmRegistryFile, parse_registry
 
 import main
 from tests.fakes import CHAT_PARAMETERS, OCR_PARAMETERS
+from tests.paths import REPO_ROOT
 
 
 def registry():
@@ -298,6 +299,61 @@ class ServerStartTests(unittest.TestCase):
         self.assertIn("chat_router", logs.output[0])
         self.assertTrue((self.folder / "ocr_router.ini").is_file())
         self.assertEqual(len(self.requests), 2)
+
+
+class ComposeTests(unittest.TestCase):
+    """The repository's compose.yml and Model Registry, which otherwise meet only when the stack
+    runs."""
+
+    def setUp(self):
+        compose = yaml.safe_load((REPO_ROOT / "compose.yml").read_text(encoding="utf-8"))
+        self.services = {
+            name: service
+            for name, service in compose["services"].items()
+            if service.get("build", {}).get("context") == "./dockerimage/llama-cpp"
+        }
+        self.assertEqual(len(self.services), 3)
+        path = REPO_ROOT / "config" / "llm_models.yaml"
+        self.config = LlmRegistryFile(path, secrets_path="unused").load()
+
+    def test_every_llama_cpp_service_reads_the_file_of_its_provider(self):
+        written = {
+            httpx.URL(provider.base_url).host: f"/etc/llama/{name}.ini"
+            for name, provider in self.config.providers.items()
+            if provider.router
+        }
+        read = {
+            name: dict(zip(service["command"], service["command"][1:])).get("--models-preset")
+            for name, service in self.services.items()
+        }
+        self.assertEqual(read, written)
+
+    def test_the_routers_see_nothing_else_of_the_config_folder(self):
+        for name, service in self.services.items():
+            with self.subTest(service=name):
+                cache, *others = service["volumes"]
+                self.assertRegex(cache, r"^darc-el-[a-z]+-models:/root/\.cache/llama\.cpp$")
+                self.assertEqual(others, ["./config/llama:/etc/llama:ro"])
+
+    def test_a_router_started_before_its_file_exists_is_started_again(self):
+        for name, service in self.services.items():
+            with self.subTest(service=name):
+                self.assertEqual(service.get("restart"), "unless-stopped")
+
+    def test_other_computers_and_web_pages_cannot_manage_the_routers(self):
+        # A router deletes and downloads models for anyone who can call it, without a key.
+        for name, service in self.services.items():
+            with self.subTest(service=name):
+                for port in service["ports"]:
+                    self.assertRegex(port, r"^127\.0\.0\.1:\d+:8080$")
+                options = dict(zip(service["command"], service["command"][1:]))
+                self.assertEqual(options.get("--cors-origins"), "localhost")
+
+    def test_the_settings_that_silently_change_results_reach_the_routers(self):
+        # Without an error, others give worse OCR of tables and other embedding vectors.
+        files = router_files(self.config)
+        self.assertIn(b"\nmmproj-offload = false\n", files["llama_cpp_ocr"])
+        self.assertIn(b"\npooling = mean\n", files["llama_cpp_embed"])
 
 
 if __name__ == "__main__":

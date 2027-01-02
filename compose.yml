@@ -137,6 +137,15 @@ services:
       timeout: 5s
       retries: 5
       start_period: 600s
+  # The three llama.cpp services (OCR, chat, embeddings) are routers: they start without a
+  # model and read their models and options from config/llama/<provider>.ini, which the
+  # backend writes from config/llm_models.yaml. Without that file they exit, and `restart`
+  # tries again until the backend has written it. Mount only that folder: config/ also holds
+  # the API keys, and a mounted single file would miss its replacement by a rename.
+  # A router also deletes and downloads models for anyone who can call it, without a key. So
+  # the ports are published on this computer only, and --cors-origins refuses ordinary calls
+  # from other websites (not DNS rebinding, see the README below).
+  # Why each model has its options: dockerimage/llama-cpp/README.md.
   darc-el-ocr-backend:
     # OCR is a separate profile on purpose: two llama.cpp servers competing for
     # the same GPU can exhaust VRAM on small cards. Start it explicitly with
@@ -151,7 +160,7 @@ services:
     container_name: darc-el-ocr-llm
     restart: unless-stopped
     ports:
-      - "8200:8080"
+      - "127.0.0.1:8200:8080"
     deploy:
       resources:
         reservations:
@@ -161,34 +170,25 @@ services:
               capabilities: ["gpu"]
     volumes:
       - darc-el-ocr-models:/root/.cache/llama.cpp
+      - ./config/llama:/etc/llama:ro
     environment:
       - HF_HOME=/root/.cache/llama.cpp
     command:
-      - "-hf"
-      - "prithivMLmods/ATH-MaaS-OvisOCR3-GGUF:Q4_K_M"
-      # Vision tower stays on CPU: CUDA flash attention corrupts Qwen3.5 image
-      # embeddings (llama.cpp issue #29629). See dockerimage/llama-cpp/README.md.
-      - "--no-mmproj-offload"
-      - "--jinja"
-      - "-c"
-      - "32768"
-      # llama.cpp warns that Qwen-VL grounding accuracy degrades below 1024 image
-      # tokens. A 200 DPI page lands near 3800, so this only lifts very small
-      # inputs; it never fights the 4096 cap.
-      - "--image-min-tokens"
-      - "1024"
-      - "--image-max-tokens"
-      - "4096"
+      - "--models-preset"
+      - "/etc/llama/llama_cpp_ocr.ini"
+      - "--models-max"
+      - "1"
       - "--port"
       - "8080"
       - "--host"
       - "0.0.0.0"
+      - "--cors-origins"
+      - "localhost"
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3
-      # First start downloads ~750 MB of weights into the volume.
       start_period: 600s
   darc-el-llama-cpp-backend:
     profiles: ["llamacpp"]
@@ -201,7 +201,7 @@ services:
     container_name: darc-el-llama-cpp-llm
     restart: unless-stopped
     ports:
-      - "1235:8080"
+      - "127.0.0.1:1235:8080"
     # GPU: Reserve/enable GPUs for this service.
     # comment out if you want to run on CPU only.
     deploy:
@@ -214,10 +214,20 @@ services:
     # Persistent volume for downloaded models: map to the image cache dir used by llama.cpp
     volumes:
       - darc-el-llamacpp-models:/root/.cache/llama.cpp
+      - ./config/llama:/etc/llama:ro
     environment:
       - HF_HOME=/root/.cache/llama.cpp
-    # Pass only the server networking arguments; model selection now comes from app-side config.
-    command: ["-hf", "mistralai/Ministral-3-3B-Instruct-2512-GGUF:Q4_K_M", "--port", "8080", "--host", "0.0.0.0"]
+    command:
+      - "--models-preset"
+      - "/etc/llama/llama_cpp.ini"
+      - "--models-max"
+      - "1"
+      - "--port"
+      - "8080"
+      - "--host"
+      - "0.0.0.0"
+      - "--cors-origins"
+      - "localhost"
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"]
       interval: 30s
@@ -298,43 +308,29 @@ services:
     container_name: darc-el-embed-llm
     restart: unless-stopped
     ports:
-      - "8201:8080"
+      - "127.0.0.1:8201:8080"
     volumes:
       # Share the llama.cpp GGUF cache so every local model lives in one volume.
       - darc-el-llamacpp-models:/root/.cache/llama.cpp
+      - ./config/llama:/etc/llama:ro
     environment:
       - HF_HOME=/root/.cache/llama.cpp
     command:
-      - "-hf"
-      - "nomic-ai/nomic-embed-text-v1.5-GGUF:Q8_0"
-      - "--embedding"
-      - "--pooling"
-      - "mean"
-      # These GGUF files default to 2048 tokens in llama.cpp; the full
-      # 8192-token context needs Dynamic NTK-aware RoPE scaling, which this
-      # server does not use. Backend chunks are ~300 tokens, so 2048 is ample.
-      - "-c"
-      - "2048"
-      - "-b"
-      - "2048"
-      # Match the physical micro-batch to the logical batch; otherwise llama.cpp
-      # caps n_batch at the default n_ubatch (512) and warns.
-      - "-ub"
-      - "2048"
-      # Half the physical cores: bulk ingestion would otherwise saturate the
-      # CPU and starve Neo4j and the backend. Measured ~2,900 tokens/s at 12.
-      - "-t"
-      - "6"
+      - "--models-preset"
+      - "/etc/llama/llama_cpp_embed.ini"
+      - "--models-max"
+      - "1"
       - "--port"
       - "8080"
       - "--host"
       - "0.0.0.0"
+      - "--cors-origins"
+      - "localhost"
     healthcheck:
       test: ["CMD-SHELL", "curl -f http://localhost:8080/health || exit 1"]
       interval: 30s
       timeout: 10s
       retries: 3
-      # First start downloads ~146 MB of weights into the shared volume.
       start_period: 300s
 
 volumes:

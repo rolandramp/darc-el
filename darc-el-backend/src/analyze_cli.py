@@ -3,18 +3,18 @@
 Examples (from darc-el-backend/, with the gpu compose profile up):
     uv run python src/analyze_cli.py documents
     uv run python src/analyze_cli.py trial --doi 10.1039/D3MH02090H --property overpotential \\
-        --rendition ocr --llm-base-url http://localhost:1235
-    uv run python src/analyze_cli.py run --rendition ocr --llm-base-url http://localhost:1235
-    uv run python src/analyze_cli.py index --rendition ocr --embed-base-url http://localhost:8201
+        --rendition ocr --llm-base-url http://127.0.0.1:1235
+    uv run python src/analyze_cli.py run --rendition ocr --llm-base-url http://127.0.0.1:1235
+    uv run python src/analyze_cli.py index --rendition ocr --embed-base-url http://127.0.0.1:8201
     uv run python src/analyze_cli.py run --method retrieval --rendition ocr \\
-        --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
+        --llm-base-url http://127.0.0.1:1235 --embed-base-url http://127.0.0.1:8201
     uv run python src/analyze_cli.py benchmark --latest
-    uv run python src/analyze_cli.py retrieval-check --embed-base-url http://localhost:8201
+    uv run python src/analyze_cli.py retrieval-check --embed-base-url http://127.0.0.1:8201
     uv run python src/analyze_cli.py retrieval-check --chunking window-1200-150 \\
-        --embed-base-url http://localhost:8201
-    uv run python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://localhost:8200 \\
-        --llm-base-url http://localhost:1235 --embed-base-url http://localhost:8201
-    uv run python src/analyze_cli.py run --prompt-versions stability=2 --llm-base-url http://localhost:1235
+        --embed-base-url http://127.0.0.1:8201
+    uv run python src/analyze_cli.py pipeline --renditions ocr,pypdf --ocr-base-url http://127.0.0.1:8200 \\
+        --llm-base-url http://127.0.0.1:1235 --embed-base-url http://127.0.0.1:8201
+    uv run python src/analyze_cli.py run --prompt-versions stability=2 --llm-base-url http://127.0.0.1:1235
     uv run python src/analyze_cli.py prompts-export --file ../backup/prompts.zip
     uv run python src/analyze_cli.py prompts-import --file ../backup/prompts.zip
     uv run python src/analyze_cli.py ground-truth-import --file ../data/ground_truth/ground_truth.xlsx
@@ -72,7 +72,7 @@ def _add_model_options(parser: argparse.ArgumentParser, one_method: bool = True)
         "--llm-base-url",
         default=None,
         help=(
-            "Chat server URL, e.g. http://localhost:1235 for the compose llama.cpp server. "
+            "Chat server URL, e.g. http://127.0.0.1:1235 for the compose llama.cpp server. "
             "Without it the URL comes from --llm-config-path, whose container host names "
             "only resolve inside the compose network."
         ),
@@ -185,7 +185,7 @@ def _add_storage_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--embed-base-url",
         default=None,
-        help="Embedding server URL for the retrieval method, e.g. http://localhost:8201. "
+        help="Embedding server URL for the retrieval method, e.g. http://127.0.0.1:8201. "
         "Without it the URL comes from --llm-config-path.",
     )
 
@@ -310,7 +310,7 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument(
         "--embed-base-url",
         default=None,
-        help="Embedding server URL, e.g. http://localhost:8201. "
+        help="Embedding server URL, e.g. http://127.0.0.1:8201. "
         "Without it the URL comes from --llm-config-path.",
     )
     check.add_argument("--llm-config-path", default=str(REPO_ROOT / "config" / "llm_models.yaml"))
@@ -355,7 +355,7 @@ def build_parser() -> argparse.ArgumentParser:
     pipeline.add_argument(
         "--ocr-base-url",
         default=None,
-        help="OCR server URL, e.g. http://localhost:8200. Without it the URL comes from "
+        help="OCR server URL, e.g. http://127.0.0.1:8200. Without it the URL comes from "
         "--llm-config-path.",
     )
     pipeline.add_argument("--overwrite-extraction", action="store_true")

@@ -42,7 +42,8 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE).
 - `darc-el-analysis/` contains the notebook `co2data.ipynb`. It uses the backend's `.venv` as its kernel: run
   `uv sync --project darc-el-backend` once, then pick `darc-el-backend/.venv` as the kernel in VS Code
 - `compose.yml` builds and runs backend + UI together with Neo4j and LLM providers
-- `config/` holds the model registry (`llm_models.yaml`), the DOI overrides for Property
+- `config/` holds the model registry (`llm_models.yaml`), the llama.cpp settings files that the
+  backend writes from it (`llama/`, git-ignored), the DOI overrides for Property
   Analysis and the prompt history (`prompts/prompt-sets.zip`) that fills a fresh Neo4j database
 - `data/` holds the PDFs; `extracted/` the
   Markdown Renditions, run exports and benchmark reports (both are git-ignored)
@@ -199,13 +200,14 @@ Neo4j]
   (embeddings) and OvisOCR3 (OCR); the chat model is a run parameter.
 
 Quick start, with the stack running (`docker compose --profile llamacpp up -d`, plus the
-`ocr` profile when PDFs still need OCR):
+`ocr` profile when PDFs still need OCR; the backend must have started once, because it writes
+the settings files of the llama.cpp containers):
 
 ```bash
 cd darc-el-backend
 uv run python src/analyze_cli.py pipeline --renditions ocr,pypdf \
-  --ocr-base-url http://localhost:8200 --llm-base-url http://localhost:1235 \
-  --embed-base-url http://localhost:8201
+  --ocr-base-url http://127.0.0.1:8200 --llm-base-url http://127.0.0.1:1235 \
+  --embed-base-url http://127.0.0.1:8201
 ```
 
 or `POST http://localhost:8000/pipeline` and poll `GET /pipeline/status`. Prompt tailoring,
@@ -303,6 +305,17 @@ If you want to rebuild before starting:
 docker compose up --build
 ```
 
+The three llama.cpp containers (chat, OCR, embeddings) start without a model and read their models
+and options from `config/llama/`. The backend writes those files from the Model Registry when it
+starts, so **it must start once before a llama.cpp container works**. Until then the containers
+restart, and they come up by themselves once the files exist. See
+[`dockerimage/llama-cpp/README.md`](dockerimage/llama-cpp/README.md#models-and-settings-files).
+
+After an update, run `docker compose up -d --build darc-el-backend darc-el-ui` first, then your usual
+command. `config/` is read from the checkout but the code is in the images. An older backend image can
+refuse the new registry, and then no llama.cpp container gets its settings file. An older UI image can
+drop settings it doesn't know when the Models page is saved.
+
 To start up everything with Llama.cpp:
 
 ```bash
@@ -318,7 +331,8 @@ docker compose --profile ocr up -d darc-el-ocr-backend
 ```
 
 The first start downloads roughly 750 MB of weights into the `darc-el-ocr-models`
-volume, so allow up to a few minutes before `GET /health` on port 8200 responds.
+volume, so allow up to a few minutes before the first page is read. `GET /health` on port 8200
+already answers while the model loads; `GET /models` there shows its `status`.
 The backend does not depend on this profile; `POST /ocr` returns an actionable
 error until the container is running.
 
@@ -475,11 +489,15 @@ After starting the stack, verify UI and service functionality:
 - DARC-EL UI (Django): http://localhost:8081
 - Neo4j Browser: http://localhost:7474
 - Neo4j Bolt: bolt://localhost:7687
-- Embedding API (nomic-embed-text-v1.5, CPU): http://localhost:8201
+- Embedding API (nomic-embed-text-v1.5, CPU): http://127.0.0.1:8201
 - Ollama API (legacy fallback, `ollama` profile): http://localhost:6543
-- OCR API (OvisOCR3, `ocr` profile): http://localhost:8200
+- OCR API (OvisOCR3, `ocr` profile): http://127.0.0.1:8200
+- Chat API (Ministral, `llamacpp` profile): http://127.0.0.1:1235
 - Strata chat API (`strata` profile): http://localhost:1236
 - Langfuse UI (tracing, `langfuse` profile): http://localhost:3000
+
+The three llama.cpp APIs (embedding, OCR, chat) can be reached from this computer only: see
+[Who can call a router](dockerimage/llama-cpp/README.md#who-can-call-a-router).
 
 For backend endpoints, LLM client configuration and upload behavior, see [`darc-el-backend/README.md`](darc-el-backend/README.md). Its [Checks and tests](darc-el-backend/README.md#checks-and-tests) section covers `make check`, the test suites, the throwaway Neo4j and the test stack.
 
