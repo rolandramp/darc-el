@@ -15,6 +15,7 @@ from infra.llm_probe import (
 )
 from infra.llm_registry import LlmRegistryFile, registry_document, validation_message
 from infra.probe_client import probe_client
+from infra.registry_save import save_registry
 from infra.version import backend_version
 from pydantic import BaseModel, Field, ValidationError
 
@@ -126,22 +127,41 @@ def get_llm_registry(request: Request) -> dict[str, Any]:
         "Replaces the whole registry and makes it live at once, without a restart. Refused, "
         "with nothing written, when the registry is invalid (for example a default model that "
         "is not registered) or when the file changed since `base_revision`. Keys of removed "
-        "Providers are deleted from the secrets file."
+        "Providers are deleted from the secrets file.\n\n"
+        "The llama.cpp routers (Providers with `router: true`) whose settings file changes reload "
+        "it first. When one refuses a setting, everything is undone. One that can't be reached "
+        "doesn't stop the save: `warnings` in the reply names it, and its settings are unchecked. "
+        "The next save without a running operation asks it again; if it then refuses settings that "
+        "an earlier save stored, that is a warning too, unless this save changes its file as well. "
+        "A save that changes or removes a router's model, or moves a default model on a router, "
+        "is refused while a Background Operation runs; during such a save none can start."
     ),
     responses={
-        400: {"description": "The registry is invalid."},
-        409: {"description": "The file changed since it was loaded."},
+        400: {"description": "The registry is invalid, or a router refused a server setting."},
+        409: {
+            "description": (
+                "The file changed since it was loaded, another save is under way, or a running "
+                "operation may be using a model that the save would stop."
+            )
+        },
         503: {"description": "The config folder is not writable."},
     },
 )
 def save_llm_registry(request: Request, payload: RegistrySave) -> dict[str, Any]:
     registry_file = _registry_file(request)
     try:
-        registry_file.save(payload.registry, payload.base_revision)
+        warnings = save_registry(
+            registry_file,
+            payload.registry,
+            payload.base_revision,
+            live=_service(request),
+            operations=request.app.state.operations,
+            transport=_transport(request),
+            go_live=lambda: _reload(request, registry_file),
+        )
     except OSError as exc:
-        raise _writable(f"write the registry: {exc}") from exc
-    _reload(request, registry_file)
-    return _registry_payload(registry_file)
+        raise _writable(f"save the registry: {exc}") from exc
+    return _registry_payload(registry_file) | {"warnings": warnings}
 
 
 @router.post(

@@ -307,7 +307,7 @@ docker compose up --build
 
 The three llama.cpp containers (chat, OCR, embeddings) start without a model and read their models
 and options from `config/llama/`. The backend writes those files from the Model Registry when it
-starts, so **it must start once before a llama.cpp container works**. Until then the containers
+starts and when the registry is saved, so **it must start once before a llama.cpp container works**. Until then the containers
 restart, and they come up by themselves once the files exist. See
 [`dockerimage/llama-cpp/README.md`](dockerimage/llama-cpp/README.md#models-and-settings-files).
 

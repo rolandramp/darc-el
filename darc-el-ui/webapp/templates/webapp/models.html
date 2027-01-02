@@ -13,7 +13,7 @@
 
 {% for message in messages %}
 <section class="card notice">
-    <p class="{% if message.tags == 'error' %}error{% else %}success{% endif %}">{{ message }}</p>
+    <p class="{% if message.tags == 'error' or message.tags == 'warning' %}{{ message.tags }}{% else %}success{% endif %}">{{ message }}</p>
 </section>
 {% endfor %}
 

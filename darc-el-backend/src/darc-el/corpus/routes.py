@@ -149,7 +149,7 @@ def read_pdf(request: Request, doi: str) -> PdfResponse:
     responses={
         400: {"description": "Not a DOI."},
         404: {"description": "No such Document."},
-        409: {"description": "A Background Operation is running."},
+        409: {"description": "A Background Operation or a save of server settings is running."},
     },
 )
 def delete_document(request: Request, doi: str) -> dict[str, Any]:

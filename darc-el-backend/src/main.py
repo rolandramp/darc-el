@@ -30,7 +30,7 @@ async def lifespan(app: FastAPI):
     registry_file = getattr(app.state, "llm_registry_file", None)
     if registry_file is not None:
         update_routers_at_start(
-            registry_file.routers_folder,
+            registry_file,
             app.state.llm_client_service,
             app.state.llm_probe_transport,
         )

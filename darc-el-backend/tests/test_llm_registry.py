@@ -11,6 +11,7 @@ import httpx
 import yaml
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from infra.background_operations import BackgroundOperations
 from infra.errors import Conflict, NotConfigured, NotFound, install_error_handlers
 from infra.llm import LLMRegistryFileConfig, OpenAIClientService, resolve_api_key
 from infra.llm_probe import listed_model_names, probe_providers, registry_status
@@ -710,6 +711,7 @@ class RegistryRouteTests(unittest.TestCase):
         app.state.llm_registry_file = self.file
         app.state.llm_client_service = self.file.client_service(environ={})
         app.state.llm_probe_transport = httpx.MockTransport(fake_endpoints)
+        app.state.operations = BackgroundOperations()
         self.app = app
         self.client = TestClient(app)
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -74,6 +75,12 @@ class LlmRegistryFile:
 
     def __init__(self, path: str | Path, secrets_path: str | Path | None = None) -> None:
         self.path = Path(path)
+        # Held during a save, which can take a while (see `infra.registry_save`).
+        self.saving = threading.Lock()
+        # Routers that have not confirmed the settings file in the folder since it was written, by
+        # Provider name, with the earlier contents that they may still run. One that was started
+        # meanwhile runs the file in the folder, which the backend doesn't notice.
+        self.unconfirmed_router_files: dict[str, list[bytes | None]] = {}
         configured = os.getenv(SECRETS_PATH_ENV, "").strip()
         if secrets_path is not None:
             self.secrets_path = Path(secrets_path)
@@ -113,28 +120,37 @@ class LlmRegistryFile:
     def revision(self) -> str:
         return text_revision(self.read_text())
 
-    def save(self, raw: Any, base_revision: str) -> tuple[LLMRegistryFileConfig, str]:
-        """Replace the registry. Returns the saved registry and its new revision.
-
-        Raises RegistryConflict when the file is no longer at base_revision and ValueError when
-        raw is not a valid registry; nothing is written then. Keys of Providers that are gone
-        are removed from the secrets file.
-        """
+    def check(self, raw: Any, base_revision: str) -> LLMRegistryFileConfig:
+        """The registry that a save of raw would write. Raises RegistryConflict when the file is no
+        longer at base_revision and ValueError when raw is not a valid registry."""
         current = self.revision()
         if current != base_revision:
             raise RegistryConflict(
                 f"{self.path.name} changed since it was opened "
                 f"(revision {current}, not {base_revision}); reload the page and edit again"
             )
-        config = parse_registry(raw)
+        return parse_registry(raw)
+
+    def save(self, raw: Any, base_revision: str) -> tuple[LLMRegistryFileConfig, str]:
+        """Replace the registry. Returns the saved registry and its new revision.
+
+        Raises what `check` raises, and OSError when a file can't be written; nothing is changed
+        then. Keys of Providers that are gone are removed from the secrets file.
+        """
+        config = self.check(raw, base_revision)
         text = REGISTRY_HEADER + yaml.safe_dump(
             registry_document(config), sort_keys=False, allow_unicode=True
         )
-        write_atomically(self.path, text.encode("utf-8"))
         secrets = self.secrets()
         kept = {name: key for name, key in secrets.items() if name in config.providers}
+        before = self.path.read_bytes()
+        write_atomically(self.path, text.encode("utf-8"))
         if kept != secrets:
-            self._write_secrets(kept)
+            try:
+                self._write_secrets(kept)
+            except OSError:
+                write_atomically(self.path, before)
+                raise
         return config, text_revision(text)
 
     # -- the secrets

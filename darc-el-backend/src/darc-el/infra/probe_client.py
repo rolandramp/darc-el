@@ -40,7 +40,9 @@ def _refuse_slow_container_lookup(request: httpx.Request) -> None:
         raise httpx.ConnectError(f"no running container is named {host}", request=request)
 
 
-def probe_client(timeout: float, transport: httpx.BaseTransport | None = None) -> httpx.Client:
+def probe_client(
+    timeout: float | httpx.Timeout, transport: httpx.BaseTransport | None = None
+) -> httpx.Client:
     """A client for probes, which gives up soon on a container that is not running. With a
     `transport` of its own, as tests give, no host name is looked up."""
     hooks: list[Callable[..., Any]] = [_refuse_slow_container_lookup] if transport is None else []

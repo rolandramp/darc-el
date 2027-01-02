@@ -2,6 +2,7 @@ import asyncio
 import io
 import threading
 import unittest
+from unittest.mock import patch
 
 from infra.background_operations import (
     BackgroundOperations,
@@ -10,6 +11,34 @@ from infra.background_operations import (
     OperationBusy,
     PrintingOperation,
 )
+
+
+class KeepOutTest(unittest.TestCase):
+    def test_keeping_operations_out_and_starting_one_cannot_both_succeed(self):
+        """An operation that is asked for between the check and the taking has to wait for both."""
+        operations = BackgroundOperations()
+        outcome = []
+
+        def start():
+            try:
+                with operations.reserve("analysis"):
+                    outcome.append("started")
+            except OperationBusy:
+                outcome.append("refused")
+
+        starting = threading.Thread(target=start)
+        check = operations.busy
+
+        def slow_check():
+            found = check()
+            if threading.current_thread() is not starting:
+                starting.start()
+                starting.join(0.2)  # long enough to get in between, if nothing holds it back
+            return found
+
+        with patch.object(operations, "busy", slow_check), operations.keep_out("A save"):
+            starting.join(5)
+        self.assertEqual(outcome, ["refused"])
 
 
 class BackgroundOperationsTest(unittest.IsolatedAsyncioTestCase):

@@ -20,7 +20,8 @@ has no default, so a service that leaves it out fails to build.
 The backend writes the settings files from the Model Registry
 (`config/llm_models.yaml`), one per Provider with `router: true`, named after it.
 Don't edit them: they are gitignored, and the backend replaces a file that
-differs when it starts. A model's options are its `server:` block in the
+differs when it starts or the registry is saved, and then has the router reload
+it. A model's options are its `server:` block in the
 registry, under llama.cpp's long option names; see
 [Model Registry](../../darc-el-backend/README.md#model-registry). The reasons for
 today's options are in the "Server settings" sections below.

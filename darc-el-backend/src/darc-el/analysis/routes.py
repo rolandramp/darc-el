@@ -536,7 +536,7 @@ def get_analysis_run_findings_csv(request: Request, run_id: str) -> Response:
     ),
     responses={
         404: {"description": "Unknown run."},
-        409: {"description": "A Background Operation is running."},
+        409: {"description": "A Background Operation or a save of server settings is running."},
         502: {"description": "Neo4j failed."},
     },
 )

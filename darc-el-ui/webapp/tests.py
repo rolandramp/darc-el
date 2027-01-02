@@ -3720,6 +3720,30 @@ class ModelsPageTest(SimpleTestCase):
         self.assertEqual(saved["default_model"], "cloud-chat")
         self.assertNotIn("default_ocr_model", saved)
 
+    def test_a_warning_about_a_router_is_shown_beside_the_success(self):
+        warning = "The router 'local' did not confirm its settings"
+        self.backend({("PUT", "/llm/registry"): (200, {**REGISTRY_PAYLOAD, "warnings": [warning]})})
+        response = self.post(action="delete_model", model="cloud-chat")
+        self.assertContains(response, '<p class="success">Removed the model cloud-chat.</p>')
+        self.assertContains(
+            response, f'<p class="warning">{warning.replace("'", "&#x27;")}</p>', html=False
+        )
+
+    def test_a_save_waits_while_the_routers_reload(self):
+        # The backend waits up to 65 s for the routers, and as long again to undo a refused save.
+        self.backend()
+        timeouts = []
+        fake = analysis_views.httpx.Client
+
+        def client(timeout=None):
+            timeouts.append(timeout)
+            return fake
+
+        with patch.object(analysis_views.httpx, "Client", client):
+            self.post(action="delete_model", model="cloud-chat")
+        sent = [method for method, _, _ in self.calls]
+        self.assertGreater(timeouts[sent.index("PUT")], 2 * 65)
+
     def test_add_provider_never_puts_the_key_in_the_registry(self):
         self.backend({("PUT", "/llm/providers/mistral/secret"): (200, REGISTRY_PAYLOAD)})
         response = self.post(

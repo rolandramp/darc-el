@@ -15,7 +15,8 @@ import logging
 import sys
 import threading
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Generator, Iterable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any, Protocol, TextIO, TypeVar
 
@@ -252,6 +253,8 @@ class BackgroundOperations:
         self._cancels: dict[str, threading.Event] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._reserved: str | None = None
+        self._kept_out_by: str | None = None
+        self._taking = threading.Lock()  # checking and taking are one step, on any thread
 
     def status(self, kind: str) -> dict[str, Any]:
         """The live status of the current or last operation of this kind."""
@@ -267,7 +270,10 @@ class BackgroundOperations:
         return self.status(kind).get("state") == "running"
 
     def busy(self) -> str | None:
-        """Name of the operation that is running or being set up, if any."""
+        """Name of what is running or being set up, if anything: an operation, or what keeps
+        operations out."""
+        if self._kept_out_by is not None:
+            return self._kept_out_by
         if self._reserved is not None:
             return KINDS[self._reserved].running_name
         for kind, spec in KINDS.items():
@@ -278,14 +284,30 @@ class BackgroundOperations:
     def reserve(self, kind: str) -> Slot:
         """Hold the single operation slot while a operation is set up; raise OperationBusy if it is taken.
 
-        Checking and taking happen in one step on the event loop, so two requests cannot both
-        get past it while one of them is still awaiting its setup.
+        Checking and taking happen in one step, so two requests cannot both get past it while one
+        of them is still awaiting its setup.
         """
-        busy = self.busy()
-        if busy:
-            raise OperationBusy(f"{busy} is running")
-        self._reserved = kind
+        with self._taking:
+            busy = self.busy()
+            if busy:
+                raise OperationBusy(f"{busy} is running")
+            self._reserved = kind
         return Slot(self, kind)
+
+    @contextmanager
+    def keep_out(self, name: str, reason: str = "") -> Generator[None]:
+        """Let no operation start during the block, for work that would break one. Raises
+        OperationBusy when one is running or being set up; `reason` ends its message. May be used
+        on any thread."""
+        with self._taking:
+            busy = self.busy()
+            if busy:
+                raise OperationBusy(f"{busy} is running{reason}")
+            self._kept_out_by = name
+        try:
+            yield
+        finally:
+            self._kept_out_by = None
 
     async def launch(
         self,

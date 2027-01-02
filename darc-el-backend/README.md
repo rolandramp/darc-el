@@ -75,6 +75,10 @@ docker compose up -d --build --force-recreate darc-el-backend
 - `GET /services/health` probes every service in the compose stack now and returns each one's state (`up`, `loading`, `down`, `not running`, `unreachable`), detail and live version, in the Monitor page's order; the Backend API row is built without a request. A container whose name Docker does not resolve within 0.5 s counts as not running; `GET /llm/status` gives up on one as soon.
 - `GET /llm/status` probes every Provider now and returns its Provider Status (`available`, `unreachable`, `not configured`) and the models it lists; keys are only described.
 - `GET`, `PUT /llm/registry` read and save the Model Registry (with `base_revision`; a save is live at once).
+  A save answers 400 for an invalid registry or a server setting that a llama.cpp router refuses, and
+  409 when the file changed since `base_revision`, another save is under way, or a running operation
+  may be using a model the save would stop; nothing is saved then. `warnings` in the reply names the
+  routers that could not be asked, or refused settings that an earlier save stored (see [Model Registry](#model-registry)).
 - `POST /llm/providers/{name}/probe` tests a Provider, saved or not, and lists its models.
 - `PUT`, `DELETE /llm/providers/{name}/secret` store or forget a Provider's API key in the secrets file.
 - `POST /upload` adds PDFs to the corpus as Documents, optionally starting Text Extraction.
@@ -173,16 +177,37 @@ models:
 
 **llama.cpp routers.** A Provider with `router: true` is a llama.cpp server that starts without a
 model and loads the one a request names; a name it doesn't know is refused. The backend writes its
-settings file, `config/llama/<provider>.ini`, from the registry when it starts, and asks the router
-to reload a file that changed. **So the backend must start once before a llama.cpp container
+settings file, `config/llama/<provider>.ini`, from the registry when it starts and on every save, and
+asks the router to reload a file that changed. **So the backend must start once before a llama.cpp container
 works**, also for use from the CLI only.
 
 - A router's models may have **server settings** under `server:`: llama.cpp's own options by their
   long names, kept as text. Quote `'on'` and `'off'`, which YAML reads as booleans. Without `hf-repo`
   or `model`, the model's name is the Hugging Face repository to load.
 - Refused are options that the backend or the router sets (`host`, `port`, `alias`, `api-key`,
-  `load-on-startup`, `models-*`), `hf-token`, and `#` or `;` in a setting. Whether llama.cpp knows
-  an option is not checked: a router refuses its whole file for one it doesn't know.
+  `load-on-startup`, `models-*`), `hf-token`, and `#` or `;` in a setting.
+- **A save asks llama.cpp about the other options.** llama.cpp checks their names, not their values: a
+  wrong value shows only when the model is loaded. The routers whose file changes reload it before the registry
+  is written. If one refuses a setting, the save answers 400 with llama.cpp's message, and the registry
+  and all router files are as before. A router that can't be reached, or has no API key it needs,
+  doesn't stop the save: the reply has a warning that its settings were not checked. If one is
+  wrong, that router stops at its next start and says so in its log.
+- **A router that missed a reload while it was running keeps its old settings.** Every later save
+  without a running operation asks it again until it answers. If it then refuses settings that an
+  earlier save stored, the save gives a warning, or a 400 if it changes that router's file too. Until it answers, the backend doesn't know
+  which settings it runs, so during an operation it can refuse a harmless save, such as a new model on
+  that router. A restart of the backend forgets the missed reload, and then a save during an operation,
+  even one that only adds a model, can stop a model in use. To prevent that, restart the router, or
+  change one of its settings, before the next operation.
+- **A save never stops a model that a Background Operation may be using**, apart from that case. A router stops a running
+  model when its settings change, when it is removed, and when `load-on-startup` moves, that is, when
+  another model of the router becomes the default. While an operation runs, such a save answers 409
+  with the operation and the models. During such a save no operation can start, and no Document or
+  Analysis Run can be deleted. Everything else
+  can be saved at any time: new models, request parameters, keys and other Providers. The backend
+  doesn't see Prompt Trials and CLI runs, so a save can interrupt those.
+- A router Provider removed from the registry keeps its settings file, because its container still
+  reads it.
 - The registry's default model is loaded when the router starts, so a router can have only one. Any
   other is loaded, and the first time downloaded, by its first request, within `request_timeout`.
 - A new router also needs a service in `compose.yml` that reads its file.

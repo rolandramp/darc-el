@@ -64,6 +64,9 @@ NEW_PARAMETERS = {"use_json_schema": True}
 STATE_BADGES = {"available": "status-ok", "not configured": "status-warn"}
 # Probing calls every Provider with a 5 s timeout, in parallel.
 STATUS_TIMEOUT = 30.0
+# A save waits until the llama.cpp routers have reloaded, up to 65 s, and as long again when it is
+# undone.
+SAVE_TIMEOUT = 150.0
 
 
 class ChangeRefused(ValueError):
@@ -397,8 +400,11 @@ REGISTRY_CHANGES: dict[str, Callable[[Any], Callable[[dict[str, Any]], str]]] = 
 }
 
 
-def _save_change(base_revision: str, change: Callable[[dict[str, Any]], str]):
-    """(message, None) when saved, (None, error) otherwise."""
+def _save_change(
+    request, base_revision: str, change: Callable[[dict[str, Any]], str]
+) -> tuple[str | None, str | None]:
+    """(message, None) when saved, (None, error) otherwise. The backend's warnings about a saved
+    change are shown on the page."""
     data, error = _call("GET", "/llm/registry")
     if error:
         return None, error
@@ -409,11 +415,16 @@ def _save_change(base_revision: str, change: Callable[[dict[str, Any]], str]):
         message = change(registry)
     except ChangeRefused as exc:
         return None, str(exc)
-    _, error = _call(
-        "PUT", "/llm/registry", json={"registry": registry, "base_revision": base_revision}
+    saved, error = _call(
+        "PUT",
+        "/llm/registry",
+        timeout=SAVE_TIMEOUT,
+        json={"registry": registry, "base_revision": base_revision},
     )
     if error:
         return None, error
+    for warning in saved.get("warnings", []):
+        messages.warning(request, warning)
     return message, None
 
 
@@ -440,7 +451,7 @@ def _post(request):
         except ChangeRefused as exc:
             _report(request, None, str(exc))
             return redirect("models")
-        message, error = _save_change(base_revision, change)
+        message, error = _save_change(request, base_revision, change)
         if not error and action == "add_provider" and str(post.get("api_key", "")).strip():
             name = str(post.get("name", "")).strip().lower()
             _, key_error = _call(
