@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
 
 from corpus import RenditionStore
 from ground_truth import GroundTruth
@@ -30,9 +32,10 @@ from .models import (
     finding_key,
     parameters_recorded,
 )
+from .prompt_links import PromptLinks
 from .prompt_sets import PromptSet, PromptSetRepository, PromptSetVersion
 from .prompted import PromptedMethod
-from .retrieval import RetrievalMethod
+from .retrieval import RetrievalMethod, RetrievalSettings, passage
 from .store import AnalysisStore
 
 # Problems with one Document x Property; the run goes on. Anything else (model or
@@ -44,31 +47,57 @@ class RunCancelled(Exception):
     pass
 
 
-# An Analysis Run's Trace of one Document: its name, and the metadata key holding the DOI.
-TRACE_NAME = "analysis"
-TRACE_DOI_KEY = "doi"
+@dataclass(frozen=True)
+class TracedConfiguration:
+    """What a Document x Property is asked with, as its Trace shows it. `parameters` are the
+    model's effective Model Parameters (None: not sent; for `use_json_schema`, not recorded);
+    `prompt_version` is the Prompt Set Version's tag; `retrieval` is None for the Prompted
+    Method."""
+
+    method: AnalysisMethod
+    rendition: Rendition
+    model: str
+    parameters: dict[str, object]
+    prompt_version: str
+    prompt_number: int
+    retrieval: RetrievalSettings | None
 
 
-def trace_metadata(
+def property_trace(
+    name: str,
     doi: str,
-    method: AnalysisMethod,
-    rendition: Rendition,
-    model: str,
+    prop: Property,
+    configuration: TracedConfiguration,
     *,
-    parameters: dict[str, object],
-    prompt_versions: dict[Property, str],
-) -> dict[str, object]:
-    """What a Trace of one Document's chat calls records: the Document, the Analysis Method,
-    the model and its effective Model Parameters (None: not sent; for `use_json_schema`, not
-    recorded), and the Prompt Set versions."""
-    return {
-        TRACE_DOI_KEY: doi,
-        "method": method.value,
-        "rendition": rendition.value,
-        "model": model,
-        **parameters,
-        "prompt_versions": {prop.value: version for prop, version in prompt_versions.items()},
-    }
+    prompt: tracing.PromptLink | None,
+    run_id: str | None = None,
+    extra_tags: Sequence[str] = (),
+) -> AbstractContextManager[tracing.OpenObservation]:
+    """The Trace of one Document x Property, in the Session of the Analysis Run `run_id` if given,
+    with its calls linked to the Langfuse prompt `prompt`.
+
+    Langfuse's charts group by the whole list of tags, so one list is one configuration: keep the
+    order fixed, and nothing in it that changes per Document."""
+    method, model = configuration.method.value, configuration.model
+    retrieval = configuration.retrieval
+    return tracing.trace_scope(
+        name,
+        input={"doi": doi, "property": prop.value},
+        version=f"v{configuration.prompt_number}",
+        session_id=run_id,
+        metadata={
+            **({} if run_id is None else {"run_id": run_id}),
+            "doi": doi,
+            "method": method,
+            "rendition": configuration.rendition.value,
+            "model": model,
+            **configuration.parameters,
+            "prompt_version": configuration.prompt_version,
+            **(retrieval.metadata() if retrieval else {}),
+        },
+        tags=[*extra_tags, method, model, prop.value, *(retrieval.tags() if retrieval else [])],
+        prompt=prompt,
+    )
 
 
 class AnalysisRunService:
@@ -186,29 +215,20 @@ class AnalysisRunService:
         should_stop: Callable[[], bool] = lambda: False,
     ) -> AnalysisRun:
         """Analyse every Document x Property; the run's state and outcomes are saved as it goes."""
+        links = PromptLinks(self.prompt_sets, run.prompt_numbers)
         run.state, run.message = "running", "Run in progress."
         self.store.save_run(run)
         try:
             method = self.methods.build(run.method, asker, run.chunk_version, run.keyword_search)
             for doi in run.dois:
-                # One Trace per Document, in the run's Session. This runs in the operation's
-                # worker thread, so the Trace holds every call the method makes for it.
-                with tracing.trace_scope(
-                    TRACE_NAME,
-                    session_id=run.id,
-                    metadata=self._trace_metadata(run, doi),
-                    tags=[run.method.value, run.model],
-                ) as trace_id:
-                    for prop in run.properties:
-                        if should_stop():
-                            raise RunCancelled
-                        outcome = self._one(
-                            run, method, doi, prompt_sets[prop], overwrite, trace_id
-                        )
-                        run.outcomes.append(outcome)
-                        self.store.save_run(run)
-                        if on_progress:
-                            on_progress(run, outcome)
+                for prop in run.properties:
+                    if should_stop():
+                        raise RunCancelled
+                    outcome = self._one(run, method, doi, prompt_sets[prop], links, overwrite)
+                    run.outcomes.append(outcome)
+                    self.store.save_run(run)
+                    if on_progress:
+                        on_progress(run, outcome)
         except RunCancelled:
             run.state, run.message = "cancelled", "Run cancelled."
         except Exception as exc:
@@ -224,33 +244,18 @@ class AnalysisRunService:
         self.store.save_run(run)
         return run
 
-    @staticmethod
-    def _trace_metadata(run: AnalysisRun, doi: str) -> dict[str, object]:
-        """The run's identity and the Model Parameters recorded on it, for a Document's Trace."""
-        return {
-            "run_id": run.id,
-            **trace_metadata(
-                doi,
-                run.method,
-                run.rendition,
-                run.model,
-                parameters=run.recorded_parameters(),
-                prompt_versions=run.prompt_versions,
-            ),
-        }
-
     def _one(
         self,
         run: AnalysisRun,
         method: PromptedMethod | RetrievalMethod,
         doi: str,
         prompt_set: PromptSet,
+        links: PromptLinks,
         overwrite: bool,
-        trace_id: str | None = None,
     ) -> FindingOutcome:
-        """One Document x Property. A Finding it creates records `trace_id`, the Trace it was
-        made in; a reused one keeps the Trace that produced it. The key holds the hash of the text
-        the method uses, so a changed text is asked about again."""
+        """One Document x Property. Asking the model is one Trace, whose id the new Finding
+        records; a reused Finding opens none and keeps the one that produced it. The key holds the
+        hash of the text the method uses, so a changed text is asked about again."""
         prop = prompt_set.property
         if not parameters_recorded(run.max_tokens):
             raise RuntimeError("the run has no recorded Model Parameters")
@@ -294,8 +299,29 @@ class AnalysisRunService:
                 figure_values=text.figure_values,
             )
 
+        prompt, waited_s = links.get(prop)
+        started += waited_s
         try:
-            result = method.find(doi, run.rendition, prompt_set)
+            # Opened in the operation's worker thread, which makes the calls. The errors are
+            # caught outside it: one that leaves the block marks the Trace as an error.
+            with property_trace(
+                "analysis",
+                doi,
+                prop,
+                TracedConfiguration(
+                    method=run.method,
+                    rendition=run.rendition,
+                    model=run.model,
+                    parameters=run.recorded_parameters(),
+                    prompt_version=run.prompt_versions[prop],
+                    prompt_number=run.prompt_numbers[prop],
+                    retrieval=method.retrieval,
+                ),
+                prompt=prompt,
+                run_id=run.id,
+            ) as trace:
+                result = method.find(doi, run.rendition, prompt_set)
+                trace.set_output(result.finding.model_dump(mode="json"))
         except FINDING_ERRORS as exc:
             return failed(exc, text.figure_values)
         duration = round(time.monotonic() - started, 2)
@@ -310,11 +336,13 @@ class AnalysisRunService:
             settings=run.settings,
             **run.recorded_parameters(),
             text_hash=text.text_hash,
+            shown_text=passage(result.retrieved) if result.retrieved else None,
             pages_asked=result.calls,
             pages_failed=result.failed_calls,
             duration_s=duration,
             created_at=utc_now(),
-            trace_id=trace_id,
+            trace_id=trace.id,
+            own_trace=trace.id is not None,
         )
         self.store.save_finding(run.id, stored)
         return FindingOutcome(

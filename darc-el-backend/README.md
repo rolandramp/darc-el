@@ -102,7 +102,9 @@ Property Analysis (see [Property Analysis](#property-analysis)):
 - `GET /prompt-sets/download.zip` and `POST /prompt-sets/upload.zip` export and import the whole
   prompt history, every version of every Property (see [Prompt Sets](#prompt-sets)).
 - `POST /analysis/trial` runs a Prompt Set Version on one Document (Prompt Trial; nothing
-  stored): the one numbered `version`, or the latest when `version` is left out.
+  stored): the one numbered `version`, or the latest when `version` is left out. The result carries
+  `trace_id`, `null` when untraced, and `langfuse_trace_url`, `null` without a link (see
+  [Langfuse links](#langfuse-links)).
 - `POST /analysis/runs`, `GET /analysis/status`, `POST /analysis/runs/cancel` run an Analysis Run in the background.
   `prompt_numbers` picks the Prompt Set Version per Property (see [Prompt Sets](#prompt-sets)).
 - `GET /analysis/runs`, `GET /analysis/runs/{id}`, `GET /analysis/runs/{id}/findings`, `GET /analysis/runs/{id}/findings.csv` read stored runs and Property Findings.
@@ -349,6 +351,7 @@ erDiagram
         string prompt_version
         string settings
         string text_hash
+        string shown_text
         bool reported
         bool verified
         string values_json
@@ -486,6 +489,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `seed`, `top_k` | int | Model Parameters. Null as for `temperature`. This `top_k` is the chat model's sampling parameter, not the number of Chunks in `settings`. |
 | `use_json_schema` | bool | Whether the answer's JSON schema was sent as `response_format` (the prompt always holds it). Null means not recorded; it then counts as on. |
 | `text_hash` | string | Hash of the text the answer comes from; for `retrieval` the text the chunks were cut from. Null for a text without `text_version`. |
+| `shown_text` | string | `retrieval` only: the passage the model was shown, about 10,000 characters, kept because the Chunks may be cut again before a Benchmark scores what retrieval found. Not in any API answer or CSV. Null for `prompted` and on older Findings. |
 | `reported` | bool | The Document reports the Property. |
 | `verified` | bool | Every evidence quote was found in the text. *Written, not read*: worked out again from the evidence. |
 | `values_json` | string (JSON) | List of `PropertyValue`: quantity, value, unit, normalized value, material, conditions, evidence (quote, page, verified, and `from_figure` when the quote was found only among [figure values](#figure-values)). |
@@ -494,6 +498,7 @@ Properties marked *written, not read* are set by the backend, but no code reads 
 | `duration_s` | float | Time spent on this Finding. |
 | `created_at` | string (ISO time) | When the Finding was stored. |
 | `trace_id` | string | The Langfuse Trace whose calls produced the Finding. A reused Finding keeps it; an overwritten one gets the new Trace. Null when untraced or unknown. |
+| `own_trace` | bool | Whether that Trace holds this Finding only. False when untraced. Null on older Findings, which means no: their Trace holds every Property of the Document. |
 
 **`AnalysisRun`** (model: `AnalysisRun` in [`src/darc-el/analysis/models.py`](src/darc-el/analysis/models.py))
 
@@ -1108,7 +1113,7 @@ and `make prompts-import` run the same commands. Both print what they did per Pr
 
 1. Pick a Document and Property, and run a Prompt Trial. It prints the Finding, every
    value with its quote and page, whether each quote was verified, and the Ground Truth
-   values next to it:
+   values next to it, and ends with the link to its Langfuse Trace when there is one:
 
    ```bash
    uv run python src/analyze_cli.py trial --doi 10.1039/D3MH02090H --property stability \
@@ -1277,9 +1282,10 @@ embedding container and Neo4j. Without them, a request for it gets 400 and only
 
 ### Langfuse links
 
-The backend builds the Analysis page's Langfuse links; the UI only renders them. A run links to
-`{LANGFUSE_UI_URL}/project/{LANGFUSE_PROJECT_ID}/sessions/{run_id}` when its `traced` is true,
-and a Finding to `.../traces/{trace_id}` when it has a `trace_id`. Both need the two variables:
+The backend builds the Langfuse links of the Analysis and Prompt Set pages; the UI only renders them.
+A run links to `{LANGFUSE_UI_URL}/project/{LANGFUSE_PROJECT_ID}/sessions/{run_id}` when its `traced`
+is true, and a Finding or a Prompt Trial's result to `.../traces/{trace_id}` when it has a
+`trace_id`. All need the two variables:
 
 | Variable | Meaning |
 | --- | --- |
@@ -1288,6 +1294,26 @@ and a Finding to `.../traces/{trace_id}` when it has a `trace_id`. Both need the
 
 The tracing keys don't matter for the links: a run traced earlier stays linkable after tracing
 is turned off.
+
+### Langfuse scores
+
+With tracing on, every Benchmark (`POST /benchmark`, the CLI and the pipeline) sends these scores for each Property
+Finding it scores, on the Trace in the Finding's `trace_id`: `reported_correct` and `evidence_verified` (boolean),
+`value_precision`, `value_recall` and, from the Finding's `shown_text`, `retrieval_value_recall` (0 to 1). What they mean
+and how to chart them is in [the main README](../README.md#tracing-with-langfuse). A score's id is
+`{trace_id}-{name}`, so a repeated Benchmark replaces it.
+
+Limits:
+
+- A Finding gets scores only when `own_trace` is true. Older ones share a Trace with the other Properties of the Document, and
+  a run that reuses them gets none either: `overwrite` makes new ones. The scores of a replaced Finding stay on its old Trace,
+  so Langfuse's averages then hold both answers, while the Benchmark only sees the new one.
+- A reused Finding opens no Trace. It keeps its own, in the Session of the run that made it, so the Session of a fully
+  reused run is empty.
+- Averages in Langfuse can differ from the Benchmark, which stays the reference: it leaves out few-shot Documents depending
+  on the runs compared, and sums the values of all Documents before dividing, while Langfuse averages one score per Document.
+- Langfuse shows OpenAI's default for a parameter that wasn't sent (`top_p: 1`). The real ones are in the call's metadata,
+  under `sent_parameters`.
 
 ### Benchmark metrics
 

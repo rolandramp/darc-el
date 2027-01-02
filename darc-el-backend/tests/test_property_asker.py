@@ -15,7 +15,12 @@ from analysis import (
 )
 from vocabulary import Property, Quantity
 
-from tests.fakes import CHAT_PARAMETERS, FakeChatClient, config_prompt_set_map
+from tests.fakes import (
+    CHAT_PARAMETERS,
+    FakeChatClient,
+    config_prompt_set_map,
+    recording_traces,
+)
 
 PROMPT_SETS = config_prompt_set_map()
 OVERPOTENTIAL = PROMPT_SETS[Property.OVERPOTENTIAL]
@@ -288,6 +293,95 @@ class PropertyAskerTest(unittest.TestCase):
         with self.assertRaises(RuntimeError) as caught:
             asker(client).ask(OVERPOTENTIAL, "text")
         self.assertNotIsInstance(caught.exception, AskError)
+
+
+class UntracedCallTest(unittest.TestCase):
+    def test_the_request_holds_nothing_for_langfuse(self):
+        client = FakeChatClient(lambda messages, n: "nonsense" if n == 1 else GOOD)
+        asker(client, top_k=20).ask(OVERPOTENTIAL, "text", page=4)
+        for call in client.calls:
+            self.assertEqual(
+                set(call),
+                {
+                    "model",
+                    "messages",
+                    "max_tokens",
+                    "timeout",
+                    "temperature",
+                    "extra_body",
+                    "response_format",
+                },
+            )
+
+
+class TracedCallTest(unittest.TestCase):
+    """What a Trace shows of the calls of one `ask`, when calls are traced."""
+
+    def setUp(self):
+        self.traces = recording_traces(self)
+
+    def test_a_call_is_named_after_the_property_with_its_page_and_attempt(self):
+        client = FakeChatClient(lambda messages, n: "nonsense" if n == 1 else GOOD)
+        asker(client).ask(OVERPOTENTIAL, "text", page=4)
+        self.assertEqual([call.get("name") for call in client.calls], ["overpotential"] * 2)
+        metadata = [call["metadata"] for call in client.calls]
+        self.assertEqual([(m["page"], m["attempt"]) for m in metadata], [(4, 1), (4, 2)])
+
+    def test_attempts_are_counted_over_every_kind_of_repeat(self):
+        busy = StatusError("busy", 503)
+        client = FakeChatClient(lambda messages, n: {1: busy, 2: "nonsense", 3: busy}.get(n, GOOD))
+        asker(client, sleep=lambda seconds: None).ask(OVERPOTENTIAL, "text")
+        self.assertEqual([call["metadata"]["attempt"] for call in client.calls], [1, 2, 3, 4])
+        self.assertNotIn("page", client.calls[0]["metadata"])  # none was given
+
+    def test_a_call_shows_exactly_the_parameters_it_was_sent_with(self):
+        client = FakeChatClient(lambda messages, n: (None, "length") if n == 1 else GOOD)
+        asker(client, max_tokens=100, temperature=None, seed=0, top_k=20).ask(OVERPOTENTIAL, "text")
+        self.assertEqual(
+            [call["metadata"].get("sent_parameters") for call in client.calls],
+            [
+                {"max_tokens": 100, "seed": 0, "top_k": 20},
+                {"max_tokens": 400, "seed": 0, "top_k": 20},
+            ],
+        )
+
+    def unusable(self, *replies, **changes):
+        """The `unusable-answer` events of an `ask` that gets these replies, then a good one, as
+        (reason, metadata)."""
+        client = FakeChatClient(lambda messages, n: [*replies, GOOD][n - 1])
+        asker(client, sleep=lambda seconds: None, **changes).ask(OVERPOTENTIAL, "text", page=4)
+        self.assertEqual({event.name for event in self.traces.events}, {"unusable-answer"})
+        return [(event.reason, event.metadata) for event in self.traces.events]
+
+    def test_invalid_json_adds_an_event_with_the_reason(self):
+        ((reason, metadata),) = self.unusable("nonsense")
+        self.assertIn("not JSON", reason)
+        self.assertEqual(metadata, {"page": 4, "attempt": 1, "finish_reason": "stop"})
+
+    def test_an_answer_that_does_not_fit_the_schema_adds_an_event(self):
+        ((reason, _),) = self.unusable({"reported": "perhaps", "values": []})
+        self.assertIn("does not fit the schema", reason)
+
+    def test_an_empty_answer_adds_an_event(self):
+        ((reason, metadata),) = self.unusable("")
+        self.assertIn("empty answer", reason)
+        self.assertEqual(metadata["finish_reason"], "stop")
+
+    def test_a_cut_off_answer_adds_an_event_with_the_budget_it_used(self):
+        # Strata's 502 for a cut-off answer counts as one too.
+        strata = StatusError("Error code: 502 - incomplete (finish_reason=length)", 502)
+        busy = StatusError("busy", 503)
+        first, second = self.unusable((None, "length"), busy, strata, max_tokens=100, retries=2)
+        self.assertIn("all 100 tokens", first[0])
+        self.assertEqual(first[1], {"page": 4, "attempt": 1, "finish_reason": "length"})
+        self.assertIn("all 400 tokens", second[0])
+        self.assertEqual(second[1], {"page": 4, "attempt": 3, "finish_reason": "length"})
+
+    def test_the_last_unusable_answer_adds_an_event_too(self):
+        client = FakeChatClient(lambda messages, n: "nonsense")
+        with self.assertRaises(AskError):
+            asker(client, retries=1).ask(OVERPOTENTIAL, "text")
+        self.assertEqual([event.metadata["attempt"] for event in self.traces.events], [1, 2])
 
 
 class FakeProvider:

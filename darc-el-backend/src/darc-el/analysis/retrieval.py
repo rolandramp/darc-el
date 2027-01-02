@@ -7,11 +7,13 @@ in reading order and labelled with their page, go to the model in a single call.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from corpus import RenditionStore, SourceText
 from indexing import ChunkSet, ChunkStore, ChunkVersion, RenditionIndexService, RetrievedChunk
+from infra import tracing
 from vocabulary import Rendition
 
 from .asker import PropertyAsker
@@ -22,18 +24,43 @@ from .retrieval_options import KEYWORD_REVISION, with_keywords
 DEFAULT_TOP_K = 8
 
 
-def retrieval_settings(
-    embedding_model: str,
-    version: ChunkVersion,
-    top_k: int = DEFAULT_TOP_K,
-    keyword_search: bool = False,
-) -> str:
-    """Everything besides model and Prompt Set that changes what Retrieval finds. Keyword search
-    adds to it only when it is on, so that Findings made without it stay reusable."""
-    settings = f"top_k={top_k};chunks={version.settings};embedding={embedding_model}"
-    if keyword_search:
-        settings += f";keyword_search=on;keyword_search_revision={KEYWORD_REVISION}"
-    return settings
+@dataclass(frozen=True)
+class RetrievalSettings:
+    """How the Retrieval Method searches: everything besides model and Prompt Set that changes what
+    it finds."""
+
+    chunk_set: ChunkSet
+    top_k: int = DEFAULT_TOP_K
+    keyword_search: bool = False
+
+    def recorded(self) -> str:
+        """The settings as runs and Findings record them, which decides what is reused. Keyword
+        search adds to it only when it is on, so that Findings made without it stay reusable."""
+        version, model = self.chunk_set.version, self.chunk_set.embedding_model
+        settings = f"top_k={self.top_k};chunks={version.settings};embedding={model}"
+        if self.keyword_search:
+            settings += f";keyword_search=on;keyword_search_revision={KEYWORD_REVISION}"
+        return settings
+
+    def tags(self) -> list[str]:
+        """The settings as a Trace's tags."""
+        return [
+            f"chunks:{self.chunk_set.version.name}",
+            f"top_k:{self.top_k}",
+            f"keywords:{'on' if self.keyword_search else 'off'}",
+        ]
+
+    def metadata(self) -> dict[str, object]:
+        """The settings as a Trace's metadata, one key each: together they can pass the 200
+        characters Langfuse keeps of a value. `top_k` alone is the chat model's sampling
+        parameter."""
+        return {
+            "chunk_version": self.chunk_set.version.name,
+            "chunk_settings": self.chunk_set.version.settings,
+            "retrieval_top_k": self.top_k,
+            "keyword_search": self.keyword_search,
+            "embedding_model": self.chunk_set.embedding_model,
+        }
 
 
 def passage(chunks: list[RetrievedChunk]) -> str:
@@ -80,40 +107,58 @@ class RetrievalMethod:
         self.embedder = embedder  # EmbeddingService or anything with embed_query() and model_name
         self.chunks = chunks
         self.renditions = renditions
-        self.chunk_set = ChunkSet(version=version, embedding_model=embedder.model_name)
         self.indexer = indexer
-        self.top_k = top_k
-        self.keyword_search = keyword_search
+        self.retrieval = RetrievalSettings(
+            ChunkSet(version=version, embedding_model=embedder.model_name), top_k, keyword_search
+        )
 
     def source_text(self, doi: str, rendition: Rendition) -> SourceText:
         """The text the Chunks that `find` searches were cut from: an older one than the
         Rendition's when they are Stale. Creates a missing Chunk set first; FileNotFoundError
-        when that fails."""
+        when that fails or gives no Chunks."""
         self._ensure_indexed(doi, rendition)
-        return self.chunks.source_text(doi, rendition, self.chunk_set)
+        return self.chunks.source_text(doi, rendition, self.retrieval.chunk_set)
 
     def retrieve(
         self, doi: str, rendition: Rendition, prompt_set: PromptSet
     ) -> list[RetrievedChunk]:
-        self._ensure_indexed(doi, rendition)
-        vectors = query_vectors(self.embedder, prompt_set)
-        limit = self.top_k
-        if self.keyword_search:  # it ranks every Chunk again, not only the closest ones
-            limit = self.chunks.count(doi, rendition, self.chunk_set)
-        ranked = rank_chunks(self.chunks, doi, rendition, self.chunk_set, vectors, limit)
-        if self.keyword_search:
-            ranked = with_keywords(ranked, prompt_set.retrieval_queries)
-        return sorted(ranked[: self.top_k], key=lambda c: c.index)  # reading order
+        """The Chunks to show the model, in reading order; the search is a step of the Trace now
+        open, if any. Creates a missing Chunk set first."""
+        count = self._ensure_indexed(doi, rendition)
+        settings = self.retrieval
+        with tracing.trace_step(
+            "retrieval",
+            "retriever",
+            input=prompt_set.retrieval_queries,
+            metadata={**settings.metadata(), "chunks_ranked": count},
+        ) as step:
+            vectors = query_vectors(self.embedder, prompt_set)
+            # Keyword search ranks every Chunk again, not only the closest ones.
+            limit = count if settings.keyword_search else settings.top_k
+            ranked = rank_chunks(self.chunks, doi, rendition, settings.chunk_set, vectors, limit)
+            if settings.keyword_search:
+                ranked = with_keywords(ranked, prompt_set.retrieval_queries)
+            sent = ranked[: settings.top_k]
+            # `score` is the vector score. With keyword search the order is that of the fused
+            # ranking, so a Chunk can rank above one with a higher score.
+            step.set_output(
+                [{"rank": rank, **chunk.model_dump()} for rank, chunk in enumerate(sent, 1)]
+            )
+        return sorted(sent, key=lambda c: c.index)  # reading order
 
-    def _ensure_indexed(self, doi: str, rendition: Rendition) -> None:
-        """Create a missing Chunk set. An existing one is used as it is, also a Stale one."""
-        if self.chunks.count(doi, rendition, self.chunk_set):
-            return
+    def _ensure_indexed(self, doi: str, rendition: Rendition) -> int:
+        """Create a missing Chunk set. An existing one is used as it is, also a Stale one. Gives
+        the number of Chunks in it."""
+        if count := self.chunks.count(doi, rendition, self.retrieval.chunk_set):
+            return count
         if self.indexer is None:
             raise FileNotFoundError(f"{doi} has no {rendition.value} Chunks: index it first")
         outcome = self.indexer.index(doi, rendition)
         if outcome.status == "failed":
             raise FileNotFoundError(outcome.error or f"indexing {doi} failed")
+        if not outcome.chunk_count:  # a Rendition without text
+            raise FileNotFoundError(f"{doi} has no {rendition.value} Chunks to search")
+        return outcome.chunk_count
 
     def find(self, doi: str, rendition: Rendition, prompt_set: PromptSet, **_: Any) -> MethodResult:
         retrieved = self.retrieve(doi, rendition, prompt_set)

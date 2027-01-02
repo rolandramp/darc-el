@@ -48,11 +48,14 @@ def _workspace(request: Request) -> AbstractContextManager[Any]:
         "It uses the version of the Property's Prompt Set named by `version`, or the latest "
         "when that is empty; use it to tailor them."
     ),
-    response_description="Finding, expected Ground Truth values and per-page answers.",
+    response_description=(
+        "Finding, expected Ground Truth values, per-page answers and, when traced, the Langfuse "
+        "Trace and its link."
+    ),
     responses={
         400: {"description": "Invalid Prompt Set or unknown Chunk version."},
         404: {
-            "description": "No Markdown Rendition of that kind, no Prompt Set, "
+            "description": "No Markdown Rendition of that kind or none with text, no Prompt Set, "
             "or no version with that number."
         },
         502: {

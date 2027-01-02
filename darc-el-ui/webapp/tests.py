@@ -2981,6 +2981,29 @@ class PromptsPageTest(PromptsBackendTestCase):
         )
         self.assertContains(response, "not assessed for this Document")
 
+    def trial_page(self, result):
+        self.backend({("POST", "/analysis/trial"): (200, result)})
+        return self.client.post(
+            reverse("prompt_set_trial", args=["stability"]),
+            {"doi": "10.1/a", "version": "", "rendition": "ocr", "method": "prompted"},
+        )
+
+    def test_the_heading_of_a_trial_result_links_to_its_trace(self):
+        url = "https://langfuse.example/project/p1/traces/t-trial"
+        response = self.trial_page({**self.TRIAL_RESULT, "langfuse_trace_url": url})
+        heading = response.content.decode().split('<h3 class="section-title">Result')[1]
+        self.assertIn(
+            f'<a href="{url}" target="_blank" rel="noopener">Trace ↗</a>',
+            heading.split("</h3>")[0],
+        )
+
+    def test_a_trial_result_without_a_link_shows_none(self):
+        # None when untraced or not configured; absent from an older backend.
+        for result in ({**self.TRIAL_RESULT, "langfuse_trace_url": None}, self.TRIAL_RESULT):
+            response = self.trial_page(result)
+            self.assertContains(response, "stable for 120 h")
+            self.assertNotContains(response, "Trace ↗")
+
     def test_failed_trial_shows_why(self):
         self.backend({("POST", "/analysis/trial"): NEO4J_DOWN})
         response = self.client.post(

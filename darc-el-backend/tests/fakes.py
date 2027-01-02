@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 import uuid
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -16,6 +18,7 @@ import httpx2
 import openai
 from ground_truth import InMemoryGroundTruthStore
 from indexing import ChunkSet, ChunkVersion, ChunkVersions
+from infra.tracing import TraceScore
 
 # Model Parameters for tests, as a registry entry would give them.
 CHAT_PARAMETERS: dict[str, Any] = {
@@ -331,7 +334,34 @@ def parameter_registry(**models):
 
 
 @dataclass
+class RecordedEvent:
+    """One `tracing.trace_warning`."""
+
+    name: str
+    reason: str
+    metadata: dict[str, Any]
+
+
+@dataclass
+class RecordedStep:
+    """One `tracing.trace_step`, and what its block gets: `set_output`, as `tracing.OpenObservation`."""
+
+    name: str
+    kind: str
+    input: Any
+    metadata: dict[str, Any]
+    calls_before: int  # how many calls the client had got when the step was over
+    output: Any = None
+    error: str | None = None  # of the exception that left the block: marks the step as an error
+
+    def set_output(self, output: Any) -> None:
+        self.output = output
+
+
+@dataclass
 class RecordedScope:
+    """One scope, and what its block gets: `id` and `set_output`, as `tracing.OpenObservation`."""
+
     name: str
     session_id: str | None
     metadata: dict[str, Any]
@@ -339,15 +369,30 @@ class RecordedScope:
     thread: int = 0
     calls: list[dict[str, Any]] = field(default_factory=list)
     trace_id: str = ""
+    input: Any = None
+    version: str | None = None
+    output: Any = None
+    error: str | None = None  # of the exception that left the block: marks the Trace as an error
+
+    @property
+    def id(self) -> str:
+        return self.trace_id
+
+    def set_output(self, output: Any) -> None:
+        self.output = output
 
 
 class RecordingTraces:
-    """Stands in for `infra.tracing.trace_scope`: records each scope it is given and, when told a
-    client, the calls that client got while the scope was open. Each scope yields a new Trace
-    id, kept on its RecordedScope."""
+    """Stands in for `infra.tracing.trace_scope`, `trace_step`, `trace_warning` and `send_scores`:
+    records each scope it is given and, when told a client, the calls that client got while the scope was open.
+    Each scope yields a new Trace id, kept on its RecordedScope with the output or the error of its block. `events`
+    holds every event, `steps` every step and `scores` every score, whatever scope was open."""
 
     def __init__(self, client: Any | None = None) -> None:
         self.scopes: list[RecordedScope] = []
+        self.events: list[RecordedEvent] = []
+        self.steps: list[RecordedStep] = []
+        self.scores: list[TraceScore] = []
         self._client = client
 
     @contextmanager
@@ -355,10 +400,13 @@ class RecordingTraces:
         self,
         name: str,
         *,
+        input: Any = None,
+        version: str | None = None,
         session_id: str | None = None,
         metadata: dict[str, Any] | None = None,
         tags: Sequence[str] = (),
-    ) -> Generator[str]:
+        prompt: Any = None,
+    ) -> Generator[RecordedScope]:
         scope = RecordedScope(
             name,
             session_id,
@@ -366,13 +414,38 @@ class RecordingTraces:
             list(tags),
             threading.get_ident(),
             trace_id=uuid.uuid4().hex,
+            input=input,
+            version=version,
         )
         self.scopes.append(scope)
         before = len(self._calls())
         try:
-            yield scope.trace_id
+            yield scope
+        except BaseException as error:
+            scope.error = str(error)
+            raise
         finally:
             scope.calls = self._calls()[before:]
+
+    @contextmanager
+    def step(
+        self, name: str, kind: str, *, input: Any = None, metadata: dict[str, Any] | None = None
+    ) -> Generator[RecordedStep]:
+        step = RecordedStep(name, kind, input, dict(metadata or {}), calls_before=0)
+        self.steps.append(step)
+        try:
+            yield step
+        except BaseException as error:
+            step.error = str(error)
+            raise
+        finally:
+            step.calls_before = len(self._calls())
+
+    def warning(self, name: str, reason: str, metadata: dict[str, Any]) -> None:
+        self.events.append(RecordedEvent(name, reason, dict(metadata)))
+
+    def send_scores(self, scores: Iterable[TraceScore]) -> None:
+        self.scores.extend(scores)
 
     def _calls(self) -> list[Any]:
         if self._client is None:
@@ -384,14 +457,72 @@ class RecordingTraces:
 
 
 def recording_traces(test: Any, client: Any | None = None) -> RecordingTraces:
-    """Patch `infra.tracing.trace_scope` with a recorder for the rest of `test`."""
+    """For the rest of `test`, calls count as traced and `infra.tracing` records to a recorder."""
     from infra import tracing
 
     traces = RecordingTraces(client)
-    patcher = patch.object(tracing, "trace_scope", traces)
-    patcher.start()
-    test.addCleanup(patcher.stop)
+    for patcher in (
+        patch.object(tracing, "trace_scope", traces),
+        patch.object(tracing, "trace_step", traces.step),
+        patch.object(tracing, "trace_warning", traces.warning),
+        patch.object(tracing, "send_scores", traces.send_scores),
+        patch.object(tracing, "calls_are_traced", lambda: True),
+        # Would ask a Langfuse server; tests/test_prompt_links.py has one.
+        patch.object(tracing, "link_prompts", lambda prompts: {}),
+    ):
+        patcher.start()
+        test.addCleanup(patcher.stop)
     return traces
+
+
+class JsonRequestHandler(BaseHTTPRequestHandler):
+    """Base of a LocalServer's handlers: JSON in, JSON out, and nothing logged."""
+
+    def body(self) -> Any:
+        return json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+
+    def answer(self, status: int, body: Any) -> None:
+        self.answer_raw(status, json.dumps(body).encode())
+
+    def answer_raw(self, status: int, data: bytes) -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def log_message(self, format: str, *args: Any) -> None:
+        pass
+
+
+class _QuietServer(ThreadingHTTPServer):
+    """Prints nothing when a client has hung up, as one that timed out has: it would land in the
+    output of whatever test runs by then."""
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        if not isinstance(sys.exception(), ConnectionError):
+            super().handle_error(request, client_address)
+
+
+class LocalServer:
+    """An HTTP server on this machine, at `url`, answering with `handler` until it is closed."""
+
+    def __init__(self, handler: type[JsonRequestHandler]) -> None:
+        self._server = _QuietServer(("127.0.0.1", 0), handler)
+        self.url = f"http://127.0.0.1:{self._server.server_port}"
+        threading.Thread(target=self._server.serve_forever, args=(0.01,), daemon=True).start()
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+def use_langfuse_server(test: Any, server: LocalServer) -> None:
+    """For the rest of `test`, LANGFUSE_BASE_URL is this server, which is closed at the end."""
+    test.addCleanup(server.close)
+    env = patch.dict("os.environ", {"LANGFUSE_BASE_URL": server.url})
+    env.start()
+    test.addCleanup(env.stop)
 
 
 class InMemoryPromptSetRepository:

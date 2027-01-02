@@ -20,11 +20,14 @@ _TAG = re.compile(r"<[^<>]+>")
 _LATEX_COMMAND = re.compile(r"\\(?:[a-zA-Z]+|[^a-zA-Z])")
 _LATEX_SYNTAX = re.compile(r"[\s$^_{}~]+")
 
-_THOUSANDS = r"\d{1,3}(?:(?:,\d{3})+|(?: 000)+)(?!\d)"
+_THOUSANDS = r"\d{1,3}(?:(?:,\d{3})+|(?: 000)+)(?!\d)(?:\.\d+)?"
 _NUMBER = rf"(?:{_THOUSANDS}|\d+(?:\.\d+)?)"
 _MARGIN = rf"\s*(?:±|\+/-)\s*{_NUMBER}"
 _SEPARATOR = r"\s*(?:,\s*(?:and|or)\b|,|;|/|&|-|\band\b|\bor\b|\bto\b)\s*[≈∼<>]?\s*"
-_LIST = rf"(?<![\d.])(?<!\d,)({_NUMBER}(?:{_MARGIN})?(?:{_SEPARATOR}{_NUMBER}(?:{_MARGIN})?)*)"
+# Atomic, `(?>`: a list can be split up in many ways, and trying them all when no unit follows takes
+# twice as long with each number. Only odd spellings lose a reading by it, such as "1,310 000 min".
+# Known limit: without spaces, a margin takes the value after it: "310±5,350.5 h" gives no 350.5.
+_LIST = rf"(?<![\d.])(?<!\d,)((?>{_NUMBER}(?:{_MARGIN})?(?:{_SEPARATOR}{_NUMBER}(?:{_MARGIN})?)*))"
 
 # What follows a voltage that is a slope, a scan rate or another "per" quantity.
 _PER = r"(?!\s*(?:/\s*[A-Za-z]|per\b|dec(?:ade)?\b|[sh]\s?-\s?1))"

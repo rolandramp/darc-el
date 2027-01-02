@@ -49,9 +49,7 @@ def finding_payload(finding: StoredFinding) -> dict[str, Any]:
     """A Finding as the HTTP interface shows it: its fields and, when it has a Trace and the
     links are configured, the link to the Langfuse Trace that produced it."""
     payload = finding.model_dump(mode="json")
-    payload["langfuse_trace_url"] = (
-        tracing.trace_url(finding.trace_id) if finding.trace_id else None
-    )
+    payload["langfuse_trace_url"] = tracing.trace_url(finding.trace_id)
     return payload
 
 

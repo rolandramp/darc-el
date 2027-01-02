@@ -196,6 +196,7 @@ class AnalysisRouteTest(RunFixture):
 
     def test_the_status_of_a_started_traced_run_has_its_link(self):
         self.links_on()
+        recording_traces(self)  # the real trace_scope would send to Langfuse's cloud
         with (
             patch.object(tracing, "calls_are_traced", return_value=True),
             self.http,
@@ -251,6 +252,18 @@ class AnalysisRouteTest(RunFixture):
         header = after.splitlines()[0]
         self.assertEqual(header, before.splitlines()[0])
         self.assertNotIn("trace", header)
+
+    def test_the_findings_and_their_csv_do_not_hold_the_text_the_model_was_shown(self):
+        run = self.service().run(AnalysisRunRequest(properties=[Property.OVERPOTENTIAL]))
+        for finding in self.store.run_findings(run.id):
+            shown = finding.model_copy(update={"shown_text": "the passage shown"})
+            self.store.save_finding(run.id, shown)
+        for name in ("findings", "findings.csv"):
+            with self.subTest(name):
+                answer = self.http.get(f"/analysis/runs/{run.id}/{name}")
+                self.assertEqual(answer.status_code, 200)
+                self.assertNotIn("shown_text", answer.text)
+                self.assertNotIn("the passage shown", answer.text)
 
     def test_store_failure_is_502(self):
         main.app.state.workspace = lambda: self.workspace(BrokenStorage())

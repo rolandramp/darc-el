@@ -195,6 +195,12 @@ class RetrievalMethodTest(RetrievalFixture):
         self.assertEqual(value.evidence.page, 2)
         self.assertIn(2, [c.page for c in result.retrieved])
 
+    def test_keyword_search_ranks_every_chunk_of_a_set_it_has_just_created(self):
+        method = self.methods.build(AnalysisMethod.RETRIEVAL, self.asker(), keyword_search=True)
+        assert isinstance(method, RetrievalMethod)
+        retrieved = method.retrieve(DOI, Rendition.OCR, PROMPT_SETS[Property.OVERPOTENTIAL])
+        self.assertEqual([c.page for c in retrieved], [1, 2, 3])
+
     def test_a_missing_set_is_created_beside_the_others_and_an_existing_one_is_used_as_it_is(self):
         prompt_set = PROMPT_SETS[Property.OVERPOTENTIAL]
         self.method().retrieve(DOI, Rendition.OCR, prompt_set)
@@ -284,6 +290,31 @@ class RetrievalRunAndTrialTest(RetrievalFixture):
         self.assertEqual([o.status for o in run.outcomes], ["failed", "analysed"])
         self.assertIn("did not answer within 600 s", present(run.outcomes[0].error))
         self.assertEqual(len(self.client.calls), 2)
+
+    def test_a_finding_keeps_the_text_the_model_was_shown_with_the_retrieval_method_only(self):
+        store = InMemoryAnalysisStore()
+        service = AnalysisRunService(
+            self.renditions, config_prompt_sets(), self.asker, store, methods=self.methods
+        )
+        for method in AnalysisMethod:
+            with self.subTest(method):
+                run = service.run(
+                    AnalysisRunRequest(
+                        method=method, properties=[Property.OVERPOTENTIAL], dois=[DOI]
+                    )
+                )
+                [finding] = store.run_findings(run.id)
+                if method is AnalysisMethod.PROMPTED:
+                    self.assertIsNone(finding.shown_text)
+                    continue
+                self.assertEqual(
+                    finding.shown_text,
+                    "[page 1]\nIntroduction about catalysts in general.\n\n"
+                    "[page 2]\nThe overpotential of S-FeCo is η = 310 mV at 10 mA cm-2.\n\n"
+                    "[page 3]\nThe stability test ran for 275 h without loss.",
+                )
+                sent = last_passage(self.client.calls[-1]["messages"])
+                self.assertIn(present(finding.shown_text), sent)
 
     def test_a_run_on_stale_chunks_reuses_and_one_after_indexing_again_asks(self):
         def write(value, *frontmatter):

@@ -13,16 +13,17 @@ from ground_truth import ExpectedFinding, GroundTruth
 from indexing import CHUNKING_FIELD, RetrievedChunk
 from infra import tracing
 from infra.doi import normalize_doi
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, computed_field
 from vocabulary import AnalysisMethod, Property, Rendition
 
 from .asker import PropertyAsker
 from .methods import MethodBuilder
 from .models import Evidence, PropertyFinding
+from .prompt_links import PromptLinks
 from .prompt_sets import PromptSetRepository
 from .prompted import PageOutcome
 from .retrieval_options import KEYWORD_SEARCH_FIELD
-from .runs import trace_metadata
+from .runs import TracedConfiguration, property_trace
 
 
 class PromptTrialRequest(BaseModel):
@@ -69,6 +70,15 @@ class PromptTrialResult(BaseModel):
     )
     back_matter_from: int | None = None
     duration_s: float
+    trace_id: str | None = Field(
+        default=None, description="The Langfuse Trace of this trial; None when untraced."
+    )
+
+    @computed_field
+    @property
+    def langfuse_trace_url(self) -> str | None:
+        """The page of that Trace: None unless the trial was traced and the links are configured."""
+        return tracing.trace_url(self.trace_id)
 
 
 class PromptTrialService:
@@ -104,19 +114,28 @@ class PromptTrialService:
         method = self.methods.build(request.method, asker, request.chunking, request.keyword_search)
 
         started = time.monotonic()
-        with tracing.trace_scope(
+        method.source_text(doi, request.rendition)  # fails without text, before a Trace opens
+        links = PromptLinks(self.prompt_sets, {request.property: version.number})
+        prompt, waited_s = links.get(request.property)
+        started += waited_s
+        with property_trace(
             "prompt-trial",
-            metadata=trace_metadata(
-                doi,
-                request.method,
-                request.rendition,
-                asker.model,
+            doi,
+            request.property,
+            TracedConfiguration(
+                method=request.method,
+                rendition=request.rendition,
+                model=asker.model,
                 parameters=asker.recorded_parameters(),
-                prompt_versions={request.property: version.tag},
+                prompt_version=version.tag,
+                prompt_number=version.number,
+                retrieval=method.retrieval,
             ),
-            tags=["prompt-trial", request.method.value, asker.model],
-        ):
+            prompt=prompt,
+            extra_tags=["prompt-trial"],
+        ) as trace:
             result = method.find(doi, request.rendition, prompt_set, on_page=on_page)
+            trace.set_output(result.finding.model_dump(mode="json"))
         return PromptTrialResult(
             doi=doi,
             property=request.property,
@@ -133,6 +152,7 @@ class PromptTrialService:
             retrieved=result.retrieved,
             back_matter_from=result.back_matter_from,
             duration_s=round(time.monotonic() - started, 2),
+            trace_id=trace.id,
         )
 
     def _expected(self, doi: str, prop: Property) -> ExpectedFinding | None:
@@ -200,4 +220,6 @@ def format_trial(result: PromptTrialResult) -> str:
         lines.append(f"EXPECTED  reported={expected.reported}")
         for quantity, numbers in expected.values.items():
             lines.append(f"  {quantity.value}: {', '.join(_number(n) for n in numbers)}")
+    if result.langfuse_trace_url:
+        lines.append(f"Trace: {result.langfuse_trace_url}")
     return "\n".join(lines)

@@ -130,6 +130,8 @@ def merge_findings(doi: str, prop: Property, parts: list[PropertyFinding]) -> Pr
 
 
 class PromptedMethod:
+    retrieval = None  # it searches nothing: the model is asked about every page
+
     def __init__(self, asker: PropertyAsker, renditions: RenditionStore) -> None:
         self.asker = asker
         self.renditions = renditions
@@ -143,8 +145,14 @@ class PromptedMethod:
         return cached
 
     def source_text(self, doi: str, rendition: Rendition) -> SourceText:
-        """The text `find` puts to the model. FileNotFoundError without the Rendition."""
-        return self._read(doi, rendition).source_text
+        """The text `find` puts to the model. FileNotFoundError without the Rendition, or when no
+        page of it has text: "not reported" would be a claim about a text the model never saw."""
+        document = self._read(doi, rendition)
+        if not document.pages:
+            raise FileNotFoundError(
+                f"the {rendition.value} Rendition of {doi} has no page with text to analyse"
+            )
+        return document.source_text
 
     def find(
         self,
@@ -181,6 +189,7 @@ class PromptedMethod:
 
     def _ask_page(self, prompt_set: PromptSet, page: Page) -> PageOutcome:
         try:
-            return PageOutcome(page=page.number, answer=self.asker.ask(prompt_set, page.text))
+            answer = self.asker.ask(prompt_set, page.text, page=page.number)
+            return PageOutcome(page=page.number, answer=answer)
         except AskError as exc:
             return PageOutcome(page=page.number, error=str(exc))
