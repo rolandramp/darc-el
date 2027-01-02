@@ -1,5 +1,7 @@
 import importlib
+import shutil
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -15,7 +17,7 @@ ocr_request = importlib.import_module("text_extraction")
 main = importlib.import_module("main")
 backend_version = importlib.import_module("infra.version").backend_version
 
-LLM_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "llm_models.yaml"
+REPO_REGISTRY = Path(__file__).resolve().parents[2] / "config" / "llm_models.yaml"
 # The repository's registry, without whatever keys this machine's secrets file holds.
 NO_SECRETS = Path(__file__).resolve().parent / "no_llm_secrets.yaml"
 LlmRegistryFile = importlib.import_module("infra.llm_registry").LlmRegistryFile
@@ -23,7 +25,12 @@ LlmRegistryFile = importlib.import_module("infra.llm_registry").LlmRegistryFile
 
 class MainOrchestrationTests(unittest.TestCase):
     def setUp(self):
-        registry_file = LlmRegistryFile(LLM_CONFIG_PATH, secrets_path=NO_SECRETS)
+        # A copy: the server's start writes the llama.cpp routers' files next to the registry.
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        registry_path = Path(shutil.copy(REPO_REGISTRY, directory.name))
+        registry_file = LlmRegistryFile(registry_path, secrets_path=NO_SECRETS)
+        self.addCleanup(setattr, main.app.state, "llm_registry_file", None)
         main.initialize_app_state(main.app, registry_file)
         # No real network: every Provider answers with one listed model.
         main.app.state.llm_probe_transport = httpx.MockTransport(

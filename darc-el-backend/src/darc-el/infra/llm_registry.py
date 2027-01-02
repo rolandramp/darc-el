@@ -20,6 +20,7 @@ from infra.llm import LLMRegistryFileConfig, OpenAIClientService, validation_mes
 from pydantic import ValidationError
 
 SECRETS_FILE_NAME = "llm_secrets.yaml"
+ROUTERS_FOLDER_NAME = "llama"
 SECRETS_PATH_ENV = "LLM_SECRETS_PATH"
 REGISTRY_HEADER = (
     "# The Model Registry. The backend rewrites this file when it is edited on the UI's Models\n"
@@ -80,6 +81,11 @@ class LlmRegistryFile:
             self.secrets_path = Path(configured)
         else:
             self.secrets_path = self.path.with_name(SECRETS_FILE_NAME)
+
+    @property
+    def routers_folder(self) -> Path:
+        """Where the llama.cpp routers' settings files go (see `infra.llama_routers`)."""
+        return self.path.with_name(ROUTERS_FOLDER_NAME)
 
     # -- the registry
 

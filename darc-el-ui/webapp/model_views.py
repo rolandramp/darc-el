@@ -254,10 +254,16 @@ def _form_role_and_parameters(post) -> tuple[str, dict[str, Any] | None]:
     return role, _form_parameters(post, role)
 
 
-def _model_entry(provider: str, role: str, parameters: dict[str, Any] | None) -> dict[str, Any]:
+def _model_entry(
+    provider: str, role: str, parameters: dict[str, Any] | None, saved: dict[str, Any]
+) -> dict[str, Any]:
+    """A model's entry from the form. The form has no field for the server settings of a model
+    that is `saved` already, so they are kept."""
     entry: dict[str, Any] = {"provider": provider}
     if role:
         entry["role"] = role
+    if "server" in saved:
+        entry["server"] = saved["server"]
     if parameters is not None:
         entry["parameters"] = parameters
     return entry
@@ -285,6 +291,9 @@ def _update_provider(post) -> Callable[[dict[str, Any]], str]:
     def change(registry: dict[str, Any]) -> str:
         if name not in registry["providers"]:
             raise ChangeRefused(f"No Provider named {name}.")
+        # The form has no field for it.
+        if "router" in registry["providers"][name]:
+            entry["router"] = registry["providers"][name]["router"]
         registry["providers"][name] = entry
         return f"Saved the Provider {name}."
 
@@ -320,12 +329,13 @@ def _add_models(post) -> Callable[[dict[str, Any]], str]:
         if not names:
             raise ChangeRefused("Tick a listed model or type a model name.")
         for name in names:
-            owner = registry["models"].get(name, {}).get("provider")
+            saved = registry["models"].get(name, {})
+            owner = saved.get("provider")
             if owner and owner != provider:
                 raise ChangeRefused(f"The model {name} is already registered under {owner}.")
             # each model gets its own copy of the parameters
             copy = dict(parameters) if parameters is not None else None
-            registry["models"][name] = _model_entry(provider, role, copy)
+            registry["models"][name] = _model_entry(provider, role, copy, saved)
         return f"Added to {provider}: {', '.join(names)}."
 
     return change
@@ -341,7 +351,7 @@ def _save_model(post) -> Callable[[dict[str, Any]], str]:
         model = registry["models"].get(name)
         if model is None:
             raise ChangeRefused(f"No model named {name}.")
-        registry["models"][name] = _model_entry(model["provider"], role, parameters)
+        registry["models"][name] = _model_entry(model["provider"], role, parameters, model)
         return f"Saved {name}: role {role or 'any'}."
 
     return change

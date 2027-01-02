@@ -18,6 +18,9 @@ CLAUDE.md
 config/llm_secrets.yaml
 config/.llm_secrets.yaml.tmp
 config/.llm_models.yaml.tmp
+# The llama.cpp routers' settings files, written by the backend from config/llm_models.yaml.
+config/llama/*.ini
+config/llama/.*.ini.tmp
 darc-el-backend/uv.lock
 darc-el-ui/uv.lock
 # Django's development server creates it empty; the UI stores nothing.

@@ -3748,6 +3748,39 @@ class ModelsPageTest(SimpleTestCase):
         self.assertContains(response, "must be a name like OPENAI_API_KEY")
         self.assertFalse(any(method == "PUT" for method, _, _ in self.calls))
 
+    def router_backend(self):
+        """`local` as a llama.cpp router, with server settings on its chat model."""
+        payload = json.loads(json.dumps(REGISTRY_PAYLOAD))
+        payload["registry"]["providers"]["local"]["router"] = True
+        payload["registry"]["models"]["local-chat"]["server"] = {"ctx-size": "8192"}
+        self.backend({("GET", "/llm/registry"): (200, payload)})
+
+    def test_saving_a_provider_keeps_that_it_is_a_router(self):
+        self.router_backend()
+        self.post(action="update_provider", name="local", base_url="http://moved:8080")
+        self.assertEqual(
+            self.saved_registry()["providers"]["local"],
+            {"base_url": "http://moved:8080", "router": True},
+        )
+
+    def test_saving_a_model_keeps_its_server_settings(self):
+        self.router_backend()
+        self.post(action="save_model", model="local-chat", role="embedding")
+        self.assertEqual(
+            self.saved_registry()["models"]["local-chat"],
+            {"provider": "local", "role": "embedding", "server": {"ctx-size": "8192"}},
+        )
+
+    def test_adding_a_registered_model_again_keeps_its_server_settings(self):
+        self.router_backend()
+        self.post(action="add_models", provider="local", manual="local-chat, new", role="embedding")
+        models = self.saved_registry()["models"]
+        self.assertEqual(
+            models["local-chat"],
+            {"provider": "local", "role": "embedding", "server": {"ctx-size": "8192"}},
+        )
+        self.assertEqual(models["new"], {"provider": "local", "role": "embedding"})
+
     def test_delete_provider_removes_its_models(self):
         self.backend()
         self.post(action="delete_provider", name="cloud")

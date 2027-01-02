@@ -23,8 +23,17 @@ if str(PACKAGE_ROOT) not in sys.path:
 async def lifespan(app: FastAPI):
     repo_root = Path(__file__).resolve().parents[2]
     load_dotenv(dotenv_path=repo_root / ".env", override=False)
+    from infra.llama_routers import update_routers_at_start  # type: ignore[import-not-found]
     from infra.tracing import tracing_active  # type: ignore[import-not-found]
 
+    # After .env is loaded, because a router's API key may come from it.
+    registry_file = getattr(app.state, "llm_registry_file", None)
+    if registry_file is not None:
+        update_routers_at_start(
+            registry_file.routers_folder,
+            app.state.llm_client_service,
+            app.state.llm_probe_transport,
+        )
     with tracing_active():
         yield
 

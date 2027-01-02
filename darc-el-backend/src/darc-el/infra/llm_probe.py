@@ -29,7 +29,7 @@ class ProviderProbe(BaseModel):
     listing: bool = Field(default=False, description="Whether the endpoint returned a model list.")
 
 
-def _headers(key: ApiKey) -> dict[str, str]:
+def auth_headers(key: ApiKey) -> dict[str, str]:
     if not key.value:
         return {}
     return {
@@ -39,7 +39,7 @@ def _headers(key: ApiKey) -> dict[str, str]:
     }
 
 
-def _error_detail(response: httpx.Response) -> str:
+def error_detail(response: httpx.Response) -> str:
     try:
         payload = response.json()
     except Exception:
@@ -86,7 +86,7 @@ def probe_provider(
         )
     url = f"{normalize_base_url(provider.base_url)}/models"
     try:
-        response = client.get(url, headers=_headers(key))
+        response = client.get(url, headers=auth_headers(key))
     except httpx.HTTPError as exc:
         hint = (
             f"; start it with `docker compose --profile {provider.profile} up`"
@@ -97,15 +97,15 @@ def probe_provider(
     if response.status_code in (401, 403):
         return ProviderProbe(
             state="unreachable",
-            detail=f"rejected the API key ({response.status_code}): {_error_detail(response)}",
+            detail=f"rejected the API key ({response.status_code}): {error_detail(response)}",
         )
     if response.status_code == 503:
         # llama.cpp answers 503 "Loading model" until the weights are in memory.
-        return ProviderProbe(state="unreachable", detail=_error_detail(response) or "503")
+        return ProviderProbe(state="unreachable", detail=error_detail(response) or "503")
     if not response.is_success:
         return ProviderProbe(
             state="unreachable",
-            detail=f"GET /models returned {response.status_code}: {_error_detail(response)}",
+            detail=f"GET /models returned {response.status_code}: {error_detail(response)}",
         )
     try:
         names = listed_model_names(response.json())

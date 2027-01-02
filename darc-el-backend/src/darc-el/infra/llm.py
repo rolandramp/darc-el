@@ -8,6 +8,10 @@ page lives in the secrets file next to it, which wins over the environment varia
 
 A Provider that needs a key and has none is not configured: it is never called.
 
+A Provider with `router: true` is a llama.cpp server that loads the model a request names. Its
+models may have server settings (`server:`): llama.cpp's own options by their long names, kept as
+text. Whether llama.cpp knows an option is not checked here.
+
 Each chat and OCR model declares its Model Parameters in a `parameters:` block whose keys depend
 on its role. The registry is the only place these values live: the code holds no defaults, so a
 chat or OCR model without all of its parameters makes the registry invalid. A chat
@@ -71,6 +75,10 @@ class ProviderDefinition(BaseModel):
     requires_key: bool = False
     profile: str | None = Field(
         default=None, description="The compose profile that starts this Provider, if any."
+    )
+    router: bool = Field(
+        default=False,
+        description="Whether it is a llama.cpp router whose settings file the backend writes.",
     )
 
     @field_validator("base_url")
@@ -179,15 +187,101 @@ def parameters_class(role: str | None) -> type[ChatParameters] | type[OcrParamet
     return OcrParameters if role == "ocr" else ChatParameters
 
 
+LINE_BREAK = re.compile(r"[\r\n]")
+# llama.cpp accepts an option's other spellings in a settings file too, so they are refused with
+# the long name: the short option and the environment variable.
+CONTROLLED_SETTING = re.compile(
+    r"host|LLAMA_ARG_HOST|port|LLAMA_ARG_PORT|alias|a|LLAMA_ARG_ALIAS|api-key|LLAMA_API_KEY"
+    r"|load-on-startup|__PRESET_LOAD_ON_STARTUP|models-.*|LLAMA_ARG_MODELS_.*"
+)
+TOKEN_SETTINGS = ("hf-token", "hft", "HF_TOKEN")
+# The settings that say where a model comes from are read here, so they have one spelling.
+LONG_NAMES = {
+    "hf": "hf-repo",
+    "hfr": "hf-repo",
+    "LLAMA_ARG_HF_REPO": "hf-repo",
+    "m": "model",
+    "LLAMA_ARG_MODEL": "model",
+}
+# Other sources, among them llama.cpp's shortcuts for a model (`gpt-oss-20b-default`).
+OTHER_SOURCE = re.compile(
+    r"docker-repo|dr|LLAMA_ARG_DOCKER_REPO|model-url|mu|LLAMA_ARG_MODEL_URL"
+    r"|(embd|fim|gpt-oss|vision)-.*-(default|spec)"
+)
+# llama.cpp reads the rest of the line as a comment, also inside a value, and has no escape.
+COMMENT = re.compile(r"[#;]")
+
+
+def _setting_text(value: Any) -> str:
+    """A key or value of a server setting as text: YAML's booleans as llama.cpp writes them."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (str, int, float)):
+        return str(value)
+    raise ValueError("must be text, a number, true or false")
+
+
+def _server_setting(raw_key: Any, raw_value: Any) -> tuple[str, str]:
+    """One server setting, without the spaces around it. Raises ValueError, naming the key, for
+    one that can't stand in a router's settings file or is not the registry's to set."""
+    key = _setting_text(raw_key)
+    name = f"the server setting {key.strip()!r}"
+    try:
+        value = _setting_text(raw_value)
+    except ValueError as exc:
+        raise ValueError(f"the value of {name} {exc}") from None
+    if LINE_BREAK.search(key) or LINE_BREAK.search(value):
+        raise ValueError(f"{name} must not contain a line break")
+    if COMMENT.search(key) or COMMENT.search(value):
+        raise ValueError(f"{name} must not contain '#' or ';', where llama.cpp starts a comment")
+    key, value = key.strip(), value.strip()
+    if not key:
+        raise ValueError(f"the key of {name} must not be empty")
+    if any(character in key for character in "[]="):
+        raise ValueError(f"the key of {name} must not contain '[', ']' or '='")
+    if CONTROLLED_SETTING.fullmatch(key):
+        raise ValueError(f"{name} is controlled by the backend or the router")
+    if key in TOKEN_SETTINGS:
+        raise ValueError(f"{name} is refused, because server settings are shown and recorded")
+    if key in LONG_NAMES:
+        raise ValueError(f"{name} must be written as {LONG_NAMES[key]!r}")
+    if OTHER_SOURCE.fullmatch(key):
+        raise ValueError(
+            f"{name} is not supported: give the model's source as 'hf-repo' or 'model'"
+        )
+    if not value:
+        raise ValueError(f"the value of {name} must not be empty")
+    return key, value
+
+
 class ModelDefinition(BaseModel):
-    """One model: the Provider that serves it, optionally what it is used for, and its Model
-    Parameters (required for chat and OCR models, refused for embedding models)."""
+    """One model: the Provider that serves it, optionally what it is used for, its server settings
+    (only for a router's model) and its Model Parameters (required for chat and OCR models,
+    refused for embedding models)."""
 
     model_config = ConfigDict(extra="forbid")
 
     provider: str
     role: ModelRole | None = None
+    server: dict[str, str] | None = Field(
+        default=None, description="llama.cpp options of a router's model, by their long names."
+    )
     parameters: ModelParameters | None = None
+
+    @field_validator("server", mode="before")
+    @classmethod
+    def validate_server(cls, value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        settings: dict[str, str] = {}
+        for raw_key, raw_value in value.items():
+            key, text = _server_setting(raw_key, raw_value)
+            if key in settings:
+                raise ValueError(f"the server setting {key!r} is given twice")
+            settings[key] = text
+        return settings or None
 
     @model_validator(mode="before")
     @classmethod
@@ -207,11 +301,18 @@ class ModelDefinition(BaseModel):
             raise ValueError(validation_message(exc, prefix="parameters")) from exc
         return data | {"parameters": parameters}
 
+    @property
+    def states_its_source(self) -> bool:
+        """Whether its server settings say where it comes from; otherwise its name does, as the
+        Hugging Face repository."""
+        return not {"hf-repo", "model"}.isdisjoint(self.server or ())
+
 
 class LLMRegistryFileConfig(BaseModel):
     """The registry file: Providers, models and the three default models."""
 
-    model_config = ConfigDict(extra="forbid")
+    # Without the input, a refused key or token stays out of the log of a failed start.
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
 
     default_model: str
     default_embedding_model: str
@@ -260,6 +361,27 @@ class LLMRegistryFileConfig(BaseModel):
                     f"model '{model_name}' names the Provider '{model.provider}', "
                     "which is not registered"
                 )
+            if model_name == "*" or "]" in model_name or LINE_BREAK.search(model_name):
+                raise ValueError(
+                    f"the model name {model_name!r} must not be '*' or contain ']' or a line break"
+                )
+            router = self.providers[model.provider].router
+            if router and COMMENT.search(model_name) and not model.states_its_source:
+                raise ValueError(
+                    f"the model name {model_name!r} contains '#' or ';', where llama.cpp starts a "
+                    "comment, so it can't be the repository to load: set 'hf-repo' or 'model' "
+                    "under its `server:`"
+                )
+            if model.server is None:
+                continue
+            if not router:
+                raise ValueError(
+                    f"model '{model_name}' has `server` settings, but its Provider "
+                    f"'{model.provider}' has no `router: true`"
+                )
+            # The name is the default, so stating it is no special setting.
+            if model.server.get("hf-repo") == model_name:
+                model.server = {k: v for k, v in model.server.items() if k != "hf-repo"} or None
         for field, (label, role) in DEFAULT_LABELS.items():
             model_name = getattr(self, field)
             if model_name is None:
@@ -270,6 +392,14 @@ class LLMRegistryFileConfig(BaseModel):
             if model.role is not None and model.role != role:
                 raise ValueError(
                     f"the {label} '{model_name}' has the role {model.role}, not {role}"
+                )
+        for name, provider in self.providers.items():
+            defaults = sorted(self.default_names().intersection(self.models_of(name)))
+            if provider.router and len(defaults) > 1:
+                raise ValueError(
+                    f"the router '{name}' can load only one default model at its start, not "
+                    f"{' and '.join(repr(model) for model in defaults)}: keep one of them "
+                    "there and use other Providers for the rest"
                 )
         return self
 

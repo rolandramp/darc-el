@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import tempfile
+import traceback
 import unittest
 from pathlib import Path
 
@@ -13,7 +14,7 @@ from fastapi.testclient import TestClient
 from infra.errors import Conflict, NotConfigured, NotFound, install_error_handlers
 from infra.llm import LLMRegistryFileConfig, OpenAIClientService, resolve_api_key
 from infra.llm_probe import listed_model_names, probe_providers, registry_status
-from infra.llm_registry import LlmRegistryFile, parse_registry
+from infra.llm_registry import LlmRegistryFile, parse_registry, registry_document
 from infra.routes import router
 
 from tests.typed import present
@@ -301,6 +302,207 @@ class ModelParameterTests(unittest.TestCase):
     def test_parameters_of_an_unregistered_model(self):
         with self.assertRaisesRegex(ValueError, "model 'nowhere' is not registered"):
             parse_registry(registry()).chat_parameters("nowhere")
+
+
+def router_registry(server=None, name="local-chat"):
+    """The registry with `local` as a router and, when given, server settings on its chat model."""
+    raw = registry(default_model=name)
+    raw["providers"]["local"]["router"] = True
+    raw["models"][name] = raw["models"].pop("local-chat")
+    raw["models"]["local-embed"]["provider"] = "cloud"  # a router has one default model
+    if server is not None:
+        raw["models"][name]["server"] = server
+    return raw
+
+
+class ServerSettingsTests(unittest.TestCase):
+    def server(self, settings):
+        return parse_registry(router_registry(settings)).models["local-chat"].server
+
+    def refusal(self, raw):
+        with self.assertRaises(ValueError) as caught:
+            parse_registry(raw)
+        return str(caught.exception)
+
+    def test_values_written_by_hand_are_kept_as_text(self):
+        written = yaml.safe_load("{jinja: true, mmap: false, ctx-size: 16384, flash-attn: 'off'}")
+        self.assertEqual(
+            self.server(written),
+            {"jinja": "true", "mmap": "false", "ctx-size": "16384", "flash-attn": "off"},
+        )
+
+    def test_spaces_around_keys_and_values_are_dropped(self):
+        self.assertEqual(self.server({" ctx-size ": " 4096 "}), {"ctx-size": "4096"})
+
+    def test_an_hf_repo_equal_to_the_models_name_is_no_setting(self):
+        self.assertIsNone(self.server({"hf-repo": "local-chat"}))
+        self.assertEqual(self.server({"hf-repo": "local-chat", "ctx-size": "1"}), {"ctx-size": "1"})
+        self.assertEqual(self.server({"hf-repo": "org/other"}), {"hf-repo": "org/other"})
+
+    def test_empty_server_settings_are_none(self):
+        self.assertIsNone(self.server({}))
+
+    def test_server_settings_without_a_router_are_refused(self):
+        raw = router_registry({"ctx-size": "1"})
+        raw["providers"]["local"]["router"] = False
+        message = self.refusal(raw)
+        for part in ("local-chat", "server", "'local'", "router: true"):
+            self.assertIn(part, message)
+
+    def test_unusable_keys_and_values_are_refused_naming_the_model_and_the_key(self):
+        for key, value, reason in (
+            (" ", "1", "empty"),
+            ("ctx-size", "  ", "empty"),
+            ("ctx-size", None, "empty"),
+            ("ctx-size", ["1"], "must be text"),
+            ("ctx\nsize", "1", "line break"),
+            ("ctx-size", "1\nport = 2", "line break"),
+            ("ctx-size", "1\r", "line break"),
+            ("[ctx", "1", "must not contain"),
+            ("ctx]", "1", "must not contain"),
+            ("ctx=size", "1", "must not contain"),
+            # llama.cpp reads the rest of the line as a comment.
+            ("#ctx-size", "1", "must not contain"),
+            (";ctx-size", "1", "must not contain"),
+            ("chat-template", "a#b", "must not contain"),
+            ("chat-template", "a;b", "must not contain"),
+        ):
+            with self.subTest(key=key, value=value):
+                message = self.refusal(router_registry({key: value}))
+                self.assertIn("local-chat", message)
+                self.assertIn(repr(key.strip()), message)
+                self.assertIn(reason, message)
+
+    def test_keys_the_backend_or_the_router_controls_are_refused(self):
+        # With llama.cpp's other spellings of the same options, which a preset accepts too.
+        for key in (
+            "host",
+            "LLAMA_ARG_HOST",
+            "port",
+            "LLAMA_ARG_PORT",
+            "alias",
+            "a",
+            "LLAMA_ARG_ALIAS",
+            "api-key",
+            "LLAMA_API_KEY",
+            "load-on-startup",
+            "__PRESET_LOAD_ON_STARTUP",
+            "models-max",
+            "models-preset",
+            "LLAMA_ARG_MODELS_MAX",
+        ):
+            with self.subTest(key=key):
+                message = self.refusal(router_registry({key: "1"}))
+                self.assertIn("local-chat", message)
+                self.assertIn(f"'{key}'", message)
+                self.assertIn("controlled by", message)
+
+    def test_a_token_is_refused_without_repeating_it(self):
+        for key in ("hf-token", "hft", "HF_TOKEN"):
+            with self.subTest(key=key):
+                message = self.refusal(router_registry({key: "hf_abc123"}))
+                self.assertIn("local-chat", message)
+                self.assertIn(f"'{key}'", message)
+                self.assertIn("recorded", message)
+                self.assertNotIn("hf_abc123", message)
+
+    def test_a_refused_token_is_not_in_the_traceback_of_a_failed_start(self):
+        raw = router_registry({"hf-token": "hf_abc123"})
+        try:
+            parse_registry(raw)
+        except ValueError as exc:
+            shown = "".join(traceback.format_exception(exc))
+        self.assertIn("'hf-token'", shown)
+        self.assertNotIn("hf_abc123", shown)
+
+    def test_other_spellings_of_the_models_source_are_refused_naming_the_long_one(self):
+        # Beside the default hf-repo, llama.cpp would ignore them or use them by chance.
+        for key, long_name in (
+            ("hf", "hf-repo"),
+            ("hfr", "hf-repo"),
+            ("LLAMA_ARG_HF_REPO", "hf-repo"),
+            ("m", "model"),
+            ("LLAMA_ARG_MODEL", "model"),
+        ):
+            with self.subTest(key=key):
+                message = self.refusal(router_registry({key: "x"}))
+                self.assertIn("local-chat", message)
+                self.assertIn(f"'{key}'", message)
+                self.assertIn(f"'{long_name}'", message)
+
+    def test_sources_beside_hf_repo_and_model_are_refused(self):
+        # The default hf-repo would stand beside them, so llama.cpp would be given two sources.
+        for key in (
+            "docker-repo",
+            "dr",
+            "LLAMA_ARG_DOCKER_REPO",
+            "model-url",
+            "mu",
+            "LLAMA_ARG_MODEL_URL",
+            # llama.cpp's shortcuts for a model of its own choice
+            "embd-gemma-default",
+            "fim-qwen-7b-spec",
+            "gpt-oss-20b-default",
+            "vision-gemma-4b-default",
+        ):
+            with self.subTest(key=key):
+                message = self.refusal(router_registry({key: "x"}))
+                for part in ("local-chat", f"'{key}'", "'hf-repo' or 'model'"):
+                    self.assertIn(part, message)
+
+    def test_a_name_llama_cpp_would_cut_needs_its_own_source(self):
+        for name in ("org/chat#long", "org/chat;v2"):
+            with self.subTest(name=name):
+                for server in (None, {"ctx-size": "1"}):
+                    message = self.refusal(router_registry(server, name=name))
+                    self.assertIn(repr(name), message)
+                    self.assertIn("hf-repo", message)
+                for source in ({"hf-repo": "org/chat"}, {"model": "/models/chat.gguf"}):
+                    config = parse_registry(router_registry(source, name=name))
+                    self.assertEqual(config.models[name].server, source)
+
+    def test_a_shortcut_that_names_no_model_is_allowed(self):
+        self.assertEqual(self.server({"spec-default": True}), {"spec-default": "true"})
+
+    def test_a_name_with_a_comment_character_is_fine_without_a_router(self):
+        raw = registry()
+        raw["models"]["org/chat#long"] = {"provider": "cloud"}
+        self.assertIn("org/chat#long", parse_registry(raw).models)
+
+    def test_a_key_given_twice_is_refused(self):
+        message = self.refusal(router_registry({"ctx-size": "1", " ctx-size ": "2"}))
+        self.assertIn("local-chat", message)
+        self.assertIn("'ctx-size' is given twice", message)
+
+    def test_two_default_models_on_one_router_are_refused_naming_both(self):
+        # Both would be loaded at start, and a router that holds one model then exits.
+        raw = router_registry()
+        raw["models"]["local-embed"]["provider"] = "local"
+        message = self.refusal(raw)
+        for part in ("'local'", "'local-chat'", "'local-embed'"):
+            self.assertIn(part, message)
+
+    def test_a_model_that_is_the_default_of_two_roles_is_one_model(self):
+        raw = router_registry()
+        raw["models"]["both"] = {"provider": "local"}
+        raw |= {"default_model": "both", "default_embedding_model": "both"}
+        self.assertEqual(parse_registry(raw).default_names(), {"both"})
+
+    def test_model_names_a_section_cannot_hold_are_refused(self):
+        for name in ("*", "a]b", "a\nb"):
+            with self.subTest(name=name):
+                self.assertIn(repr(name), self.refusal(router_registry(name=name)))
+
+    def test_a_saved_registry_keeps_router_and_server(self):
+        document = registry_document(parse_registry(router_registry({"ctx-size": 4096})))
+        self.assertIs(document["providers"]["local"]["router"], True)
+        self.assertEqual(document["models"]["local-chat"]["server"], {"ctx-size": "4096"})
+        self.assertEqual(
+            registry_document(parse_registry(yaml.safe_load(yaml.safe_dump(document)))), document
+        )
+
+    def test_a_registry_without_them_is_written_as_before(self):
+        self.assertEqual(registry_document(parse_registry(registry())), registry())
 
 
 class ApiKeyTests(unittest.TestCase):
